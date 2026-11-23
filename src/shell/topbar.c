@@ -467,34 +467,71 @@ void topbar_update_visibility(aurade_topbar_t *bar) {
                         server->gesture_mode == GESTURE_MODE_MISSION_CONTROL ||
                         server->gesture_mode == GESTURE_MODE_LAUNCHPAD;
 
+    int screen_w = server->screen_width > 0 ? server->screen_width : 1920;
+    int screen_h = server->screen_height > 0 ? server->screen_height : 1080;
+
     bool has_fullscreen = false;
     if (!overlay_open) {
         aurade_view_t *v;
         wl_list_for_each(v, &server->views, link) {
             if (v->workspace == server->current_workspace &&
-                !v->minimized && v->fullscreen &&
+                !v->minimized &&
                 v->anim_type != VIEW_ANIM_MINIMIZE &&
                 v->anim_type != VIEW_ANIM_CLOSE) {
-                has_fullscreen = true;
-                break;
+                bool covers_screen = (v->x <= 0 && v->y <= 0 &&
+                                      v->width >= screen_w && v->height >= screen_h);
+                if (v->fullscreen || covers_screen) {
+                    has_fullscreen = true;
+                    break;
+                }
             }
         }
     }
 
-    bool visible = !has_fullscreen;
-    if (!visible) {
+    if (has_fullscreen) {
         topbar_close_power_menu(bar);
     }
+
+    if (bar->target_hidden != has_fullscreen) {
+        bar->target_hidden = has_fullscreen;
+        bar->slide_animating = true;
+        if (!has_fullscreen) {
+            wlr_scene_node_set_enabled(&bar->scene_buffer->node, true);
+            if (bar->blur_node) {
+                bool tb_blur = (server->config.glass_topbar.blur > 0.01 || server->config.glass_topbar.liquid_glass);
+                wlr_scene_node_set_enabled(&bar->blur_node->node, tb_blur);
+            }
+        }
+        schedule_all_outputs(server);
+    }
+}
+
+void topbar_tick(aurade_topbar_t *bar, double dt) {
+    if (!bar || !bar->server || !bar->scene_buffer || !bar->slide_animating) return;
+    double target = bar->target_hidden ? 1.0 : 0.0;
+    double alpha = 1.0 - exp(-15.0 * dt);
+    if (alpha > 1.0) alpha = 1.0;
+    bar->hide_anim += (target - bar->hide_anim) * alpha;
+
+    if (fabs(target - bar->hide_anim) < 0.005) {
+        bar->hide_anim = target;
+        bar->slide_animating = false;
+    }
+
+    int y = (int)lround(-(double)bar->height * bar->hide_anim);
+    bool visible = (bar->hide_anim < 0.995);
+
+    wlr_scene_node_set_position(&bar->scene_buffer->node, 0, y);
     wlr_scene_node_set_enabled(&bar->scene_buffer->node, visible);
     if (bar->blur_node) {
-        bool tb_blur = visible && (server->config.glass_topbar.blur > 0.01 || server->config.glass_topbar.liquid_glass);
+        wlr_scene_node_set_position(&bar->blur_node->node, 0, y);
+        bool tb_blur = visible && (bar->server->config.glass_topbar.blur > 0.01 || bar->server->config.glass_topbar.liquid_glass);
         wlr_scene_node_set_enabled(&bar->blur_node->node, tb_blur);
     }
-    schedule_all_outputs(server);
 }
 
 bool topbar_is_visible(const aurade_topbar_t *bar) {
-    return bar && bar->scene_buffer && bar->scene_buffer->node.enabled;
+    return bar && !bar->target_hidden && bar->scene_buffer && bar->scene_buffer->node.enabled;
 }
 
 

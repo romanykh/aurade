@@ -79,6 +79,9 @@ typedef struct aurade_topbar {
     struct wlr_scene_blur *bat_menu_blur_node;
 
     bool needs_render;
+    double hide_anim;
+    bool target_hidden;
+    bool slide_animating;
     struct wlr_scene_blur *blur_node;
 } aurade_topbar_t;
 
@@ -86,6 +89,7 @@ aurade_topbar_t *topbar_create(aurade_server_t *server);
 void topbar_resize(aurade_topbar_t *bar, int width);
 void topbar_set_active_app(aurade_topbar_t *bar, const char *title);
 void topbar_update_visibility(aurade_topbar_t *bar);
+void topbar_tick(aurade_topbar_t *bar, double dt);
 bool topbar_is_visible(const aurade_topbar_t *bar);
 void topbar_render(aurade_topbar_t *bar);
 bool topbar_handle_click(aurade_topbar_t *bar, double x, double y);

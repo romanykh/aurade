@@ -626,7 +626,7 @@ void view_anim_settle(aurade_view_t *view) {
     view->anim_type = VIEW_ANIM_NONE;
     if (!view->scene_tree) return;
 
-    if (view->y < TOPBAR_HEIGHT) view->y = TOPBAR_HEIGHT;
+    if (!view->fullscreen && view->y < TOPBAR_HEIGHT) view->y = TOPBAR_HEIGHT;
 
     if (prev == VIEW_ANIM_MINIMIZE) {
         view->minimized = true;
@@ -840,7 +840,7 @@ void server_tick_view_animations(aurade_server_t *server, double dt) {
 
                 if (cur_w < 50.0) cur_w = 50.0;
                 if (cur_h < 50.0) cur_h = 50.0;
-                if (cur_y < TOPBAR_HEIGHT) cur_y = TOPBAR_HEIGHT;
+                if (!view->fullscreen && cur_y < TOPBAR_HEIGHT) cur_y = TOPBAR_HEIGHT;
 
                 int cur_base_w = view->width > 0 ? view->width : 1;
                 int cur_base_h = view->height > 0 ? view->height : 1;

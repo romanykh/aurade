@@ -124,25 +124,34 @@ static void xwayland_surface_map(struct wl_listener *listener, void *data) {
             h = 600;
         }
     }
+    bool is_borderless_fs = (!xsurface->override_redirect &&
+                             xsurface->x <= 0 && xsurface->y <= 0 &&
+                             w >= screen_w && h >= screen_h);
+    bool wants_fs = xsurface->fullscreen || is_borderless_fs;
+
     int avail_w = screen_w;
     int avail_h = screen_h - top_margin - bottom_margin;
     if (avail_h < 180) avail_h = screen_h - top_margin;
 
-    if (w < 240) w = 240;
-    if (h < 180) h = 180;
-    if (w > avail_w) w = avail_w;
-    if (h > avail_h) h = avail_h;
+    if (!wants_fs) {
+        if (w < 240) w = 240;
+        if (h < 180) h = 180;
+        if (w > avail_w) w = avail_w;
+        if (h > avail_h) h = avail_h;
+    }
 
     int x = xsurface->x;
     int y = xsurface->y;
-    if (x <= 0 && y <= 0) {
-        x = (screen_w - w) / 2;
-        y = top_margin + ((screen_h - top_margin - bottom_margin) - h) / 2;
-        if (y < top_margin) y = top_margin;
-        if (x < 0) x = 0;
-    }
-    if (!xsurface->override_redirect && y < top_margin) {
-        y = top_margin;
+    if (!wants_fs) {
+        if (x <= 0 && y <= 0) {
+            x = (screen_w - w) / 2;
+            y = top_margin + ((screen_h - top_margin - bottom_margin) - h) / 2;
+            if (y < top_margin) y = top_margin;
+            if (x < 0) x = 0;
+        }
+        if (!xsurface->override_redirect && y < top_margin) {
+            y = top_margin;
+        }
     }
 
     view->x = x;
@@ -166,6 +175,10 @@ static void xwayland_surface_map(struct wl_listener *listener, void *data) {
 
     if (wl_list_empty(&view->link)) {
         wl_list_insert(&server->views, &view->link);
+    }
+
+    if (wants_fs) {
+        view_set_fullscreen(view, true);
     }
 
     view_focus(view);
@@ -355,6 +368,13 @@ static void xwayland_surface_request_configure(struct wl_listener *listener, voi
         return;
     }
 
+    int screen_w = view->server->screen_width > 0 ? view->server->screen_width : 1920;
+    int screen_h = view->server->screen_height > 0 ? view->server->screen_height : 1080;
+    if (ev->x <= 0 && ev->y <= 0 && ev->width >= screen_w && ev->height >= screen_h) {
+        view_set_fullscreen(view, true);
+        return;
+    }
+
     if (!xsurface->override_redirect && ev->y < TOPBAR_HEIGHT) {
         ev->y = TOPBAR_HEIGHT;
     }
@@ -444,7 +464,11 @@ static void xwayland_surface_request_minimize(struct wl_listener *listener, void
 static void xwayland_surface_request_fullscreen(struct wl_listener *listener, void *data) {
     (void)data;
     aurade_view_t *view = wl_container_of(listener, view, request_fullscreen);
-    view_set_fullscreen(view, !view->fullscreen);
+    if (!view || !view->xwayland_surface) return;
+    bool requested = view->xwayland_surface->fullscreen;
+    if (requested != view->fullscreen) {
+        view_set_fullscreen(view, requested);
+    }
 }
 
 static void xwayland_surface_request_activate(struct wl_listener *listener, void *data) {

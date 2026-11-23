@@ -292,7 +292,10 @@ static int config_inotify_handler(int fd, uint32_t mask, void *data) {
 // else is animating.
 static int clock_tick(void *data) {
     aurade_server_t *server = data;
-    if (server->topbar) topbar_render(server->topbar);
+    if (server->topbar) {
+        topbar_render(server->topbar);
+        topbar_update_visibility(server->topbar);
+    }
     if (server->widgets) widgets_tick_1s(server->widgets);
     if (server->clock_timer) wl_event_source_timer_update(server->clock_timer, 1000);
     return 0;
@@ -355,7 +358,7 @@ static void output_frame(struct wl_listener *listener, void *data) {
         }
     }
     bool dock_animating = server->dock && (dock_is_bouncing(server->dock) || dock_is_sliding(server->dock) || dock_is_magnifying(server->dock) || server->dock->needs_render);
-    bool topbar_animating = server->topbar && server->topbar->needs_render;
+    bool topbar_animating = server->topbar && (server->topbar->needs_render || server->topbar->slide_animating);
     bool launchpad_animating = server->launchpad &&
         (server->launchpad->page_animating ||
          server->launchpad->folder_animating ||
@@ -1887,6 +1890,23 @@ aurade_view_t *server_view_at(aurade_server_t *server, double lx, double ly,
     return NULL;
 }
 
+static bool view_prefers_discrete_wheel(aurade_view_t *view) {
+    if (!view) return false;
+    if (view->xwayland_surface) return true;
+    const char *app_id = view_get_app_id(view);
+    const char *title = view_get_title(view);
+    const char *fields[2] = { app_id, title };
+    for (int i = 0; i < 2; i++) {
+        const char *s = fields[i];
+        if (!s || !*s) continue;
+        if (strcasestr(s, "minecraft") || strcasestr(s, "lwjgl") ||
+            strcasestr(s, "glfw") || strcasestr(s, "steam_app_")) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void cursor_axis(struct wl_listener *listener, void *data) {
     aurade_server_t *server = wl_container_of(listener, server, cursor_axis);
     struct wlr_pointer_axis_event *event = data;
@@ -1931,7 +1951,8 @@ static void cursor_axis(struct wl_listener *listener, void *data) {
     }
 
     if (event->source == WL_POINTER_AXIS_SOURCE_WHEEL && delta_discrete != 0 &&
-        server->config.smooth_wheel_scroll && !server->active_constraint) {
+        server->config.smooth_wheel_scroll && !server->active_constraint &&
+        !view_prefers_discrete_wheel(server->focused_view)) {
         if (event->orientation == WL_POINTER_AXIS_VERTICAL_SCROLL) {
             server->wheel_vel_y += delta * 7.5;
             if (server->wheel_vel_y > 3200.0) server->wheel_vel_y = 3200.0;
@@ -4002,6 +4023,9 @@ void server_tick_animations(aurade_server_t *server, double dt) {
     }
     if (server->ext) {
         ext_manager_tick(server->ext, dt);
+    }
+    if (server->topbar && server->topbar->slide_animating) {
+        topbar_tick(server->topbar, dt);
     }
 
     // 6. Window View Animations (Map pop, Scale minimize/restore, Geometry maximize/tile)
