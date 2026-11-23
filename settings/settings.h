@@ -20,6 +20,7 @@ extern GtkWidget *g_stack;
 extern GtkWidget *g_status_label;
 extern GtkCssProvider *g_css_provider;
 extern guint g_save_timeout_id;
+extern bool g_ui_syncing;
 extern char g_target_page[64];
 
 // Gesture action helper mapping
@@ -72,10 +73,12 @@ GtkWidget *build_page_wifi(void);
 GtkWidget *build_page_bluetooth(void);
 GtkWidget *build_page_sound(void);
 GtkWidget *build_page_display(void);
+GtkWidget *build_page_power(void);
 GtkWidget *build_page_workspaces(void);
 GtkWidget *build_page_mouse(void);
 GtkWidget *build_page_keyboard(void);
 GtkWidget *build_page_appearance(void);
+GtkWidget *build_page_widgets(void);
 GtkWidget *build_page_blur_glass(void);
 GtkWidget *build_page_dock(void);
 GtkWidget *build_page_gestures(void);

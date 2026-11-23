@@ -1223,7 +1223,7 @@ static bool screenshot_save_from_freeze(aurade_screenshot_t *shot, int rx, int r
     cairo_surface_destroy(out);
     if (wst != CAIRO_STATUS_SUCCESS) return false;
 
-    char cmd[1024];
+    char cmd[4096];
     snprintf(cmd, sizeof(cmd),
              "wl-copy --type image/png < '%s' 2>/dev/null || true; "
              "notify-send -a 'Screenshot' -i '%s' 'Screenshot Saved' '%s' 2>/dev/null || true; "

@@ -1,4 +1,5 @@
 #include "topbar.h"
+#include "launchpad.h"
 #include "control_center.h"
 #include "../ext/extension.h"
 #include "music_pill.h"
@@ -41,6 +42,141 @@ static const char *const power_row_label[POWER_MENU_ITEM_COUNT] = {
 
 static void power_menu_render(aurade_topbar_t *bar);
 static void power_menu_perform(aurade_topbar_t *bar, power_action_t action);
+static void bat_menu_render(aurade_topbar_t *bar);
+static void topbar_open_bat_menu(aurade_topbar_t *bar);
+static void topbar_close_bat_menu(aurade_topbar_t *bar);
+
+#define BAT_MENU_BUFFER_W 304
+#define BAT_MENU_BUFFER_H 298
+#define BAT_MENU_PANEL_X  12.0
+#define BAT_MENU_PANEL_Y  8.0
+#define BAT_MENU_PANEL_W  280.0
+#define BAT_MENU_PANEL_H  276.0
+#define BAT_MENU_SCENE_Y  TOPBAR_HEIGHT
+
+typedef struct {
+    bool found;
+    int capacity;
+    char status[32];      // Charging, Discharging, Full, Not charging
+    bool charging;
+    double power_w;       // Watts (0 if unavailable)
+    int time_min;         // Estimated minutes to full / empty (-1 if unknown)
+    int charge_limit;     // Charge threshold % (-1 if unavailable)
+    int health_pct;       // Battery health % (-1 if unavailable)
+} bat_details_t;
+
+static long read_sysfs_long(const char *dir, const char *file) {
+    char p[512];
+    snprintf(p, sizeof(p), "%s/%s", dir, file);
+    FILE *f = fopen(p, "r");
+    if (!f) return -1;
+    long v = -1;
+    if (fscanf(f, "%ld", &v) != 1) v = -1;
+    fclose(f);
+    return v;
+}
+
+static bool read_battery_details(bat_details_t *out) {
+    memset(out, 0, sizeof(*out));
+    out->time_min = -1;
+    out->charge_limit = -1;
+    out->health_pct = -1;
+
+    glob_t g;
+    if (glob("/sys/class/power_supply/BAT*", 0, NULL, &g) != 0 || g.gl_pathc == 0) {
+        return false;
+    }
+
+    const char *dir = g.gl_pathv[0];
+    long cap = read_sysfs_long(dir, "capacity");
+    if (cap >= 0 && cap <= 100) {
+        out->found = true;
+        out->capacity = (int)cap;
+    }
+
+    char p[512];
+    snprintf(p, sizeof(p), "%s/status", dir);
+    FILE *f = fopen(p, "r");
+    if (f) {
+        if (fgets(out->status, sizeof(out->status), f)) {
+            out->status[strcspn(out->status, "\r\n")] = '\0';
+            out->charging = (strcmp(out->status, "Charging") == 0);
+        }
+        fclose(f);
+    }
+
+    long power_now = read_sysfs_long(dir, "power_now");
+    long energy_now = read_sysfs_long(dir, "energy_now");
+    long energy_full = read_sysfs_long(dir, "energy_full");
+    long energy_design = read_sysfs_long(dir, "energy_full_design");
+
+    long current_now = read_sysfs_long(dir, "current_now");
+    long voltage_now = read_sysfs_long(dir, "voltage_now");
+    long charge_now = read_sysfs_long(dir, "charge_now");
+    long charge_full = read_sysfs_long(dir, "charge_full");
+    long charge_design = read_sysfs_long(dir, "charge_full_design");
+
+    if (power_now > 0) {
+        out->power_w = (double)power_now / 1e6;
+    } else if (current_now > 0 && voltage_now > 0) {
+        out->power_w = ((double)current_now / 1e6) * ((double)voltage_now / 1e6);
+    }
+
+    if (energy_full > 0 && energy_design > 0) {
+        out->health_pct = (int)lround(100.0 * (double)energy_full / (double)energy_design);
+    } else if (charge_full > 0 && charge_design > 0) {
+        out->health_pct = (int)lround(100.0 * (double)charge_full / (double)charge_design);
+    }
+    if (out->health_pct > 100) out->health_pct = 100;
+
+    if (strcmp(out->status, "Discharging") == 0) {
+        if (energy_now > 0 && power_now > 0) {
+            out->time_min = (int)lround(((double)energy_now / (double)power_now) * 60.0);
+        } else if (charge_now > 0 && current_now > 0) {
+            out->time_min = (int)lround(((double)charge_now / (double)current_now) * 60.0);
+        }
+    } else if (out->charging) {
+        if (energy_full > energy_now && power_now > 0) {
+            out->time_min = (int)lround(((double)(energy_full - energy_now) / (double)power_now) * 60.0);
+        } else if (charge_full > charge_now && current_now > 0) {
+            out->time_min = (int)lround(((double)(charge_full - charge_now) / (double)current_now) * 60.0);
+        }
+    }
+
+    long lim = read_sysfs_long(dir, "charge_control_end_threshold");
+    if (lim > 0 && lim <= 100) out->charge_limit = (int)lim;
+
+    globfree(&g);
+    return out->found;
+}
+
+static int read_active_power_profile(void) {
+    char buf[64] = {0};
+    FILE *fp = popen("powerprofilesctl get 2>/dev/null", "r");
+    if (fp) {
+        if (fgets(buf, sizeof(buf), fp)) {
+            buf[strcspn(buf, "\r\n \t")] = '\0';
+        }
+        pclose(fp);
+    }
+    if (!buf[0]) {
+        FILE *f = fopen("/sys/firmware/acpi/platform_profile", "r");
+        if (f) {
+            if (fgets(buf, sizeof(buf), f)) buf[strcspn(buf, "\r\n \t")] = '\0';
+            fclose(f);
+        }
+    }
+    if (strcmp(buf, "power-saver") == 0 || strcmp(buf, "low-power") == 0 || strcmp(buf, "quiet") == 0) return 0;
+    if (strcmp(buf, "performance") == 0) return 2;
+    return 1; // balanced
+}
+
+static void apply_power_profile(int profile) {
+    const char *pp = (profile == 0) ? "power-saver" : (profile == 2 ? "performance" : "balanced");
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "powerprofilesctl set %s 2>/dev/null", pp);
+    app_launch_command(cmd);
+}
 
 static bool read_battery(int *capacity, bool *charging) {
     static uint64_t last_check_ms = 0;
@@ -52,7 +188,7 @@ static bool read_battery(int *capacity, bool *charging) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now_ms = (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 
-    if (last_check_ms > 0 && (now_ms - last_check_ms < 4000)) {
+    if (last_check_ms > 0 && (now_ms - last_check_ms < 1500)) {
         if (!cached_found) return false;
         *capacity = cached_cap;
         *charging = cached_charging;
@@ -280,6 +416,25 @@ aurade_topbar_t *topbar_create(aurade_server_t *server) {
     }
     power_menu_render(bar);
 
+    bar->bat_menu_open = false;
+    bar->bat_menu_hover = -1;
+    bar->bat_profile = 1;
+    bar->bat_menu_buffer = cairo_buffer_create(BAT_MENU_BUFFER_W, BAT_MENU_BUFFER_H);
+    bar->bat_menu_scene = wlr_scene_buffer_create(server->overlay_tree,
+                                                  &bar->bat_menu_buffer->base);
+    wlr_scene_node_set_enabled(&bar->bat_menu_scene->node, false);
+
+    bar->bat_menu_blur_node = wlr_scene_blur_create(server->overlay_tree,
+                                                    (int)BAT_MENU_PANEL_W,
+                                                    (int)BAT_MENU_PANEL_H);
+    if (bar->bat_menu_blur_node) {
+        wlr_scene_node_place_below(&bar->bat_menu_blur_node->node,
+                                   &bar->bat_menu_scene->node);
+        wlr_scene_node_set_enabled(&bar->bat_menu_blur_node->node, false);
+        wlr_scene_blur_set_corner_radius(bar->bat_menu_blur_node, 14);
+        wlr_scene_blur_set_liquid_glass(bar->bat_menu_blur_node, server->config.glass_power_menu.liquid_glass);
+    }
+
     topbar_render(bar);
     return bar;
 }
@@ -302,6 +457,44 @@ void topbar_set_active_app(aurade_topbar_t *bar, const char *title) {
     strncpy(bar->active_app_title, src, sizeof(bar->active_app_title) - 1);
     bar->active_app_title[sizeof(bar->active_app_title) - 1] = '\0';
     topbar_render(bar);
+}
+
+void topbar_update_visibility(aurade_topbar_t *bar) {
+    if (!bar || !bar->server || !bar->scene_buffer) return;
+    aurade_server_t *server = bar->server;
+
+    bool overlay_open = (server->launchpad && server->launchpad->active) ||
+                        server->gesture_mode == GESTURE_MODE_MISSION_CONTROL ||
+                        server->gesture_mode == GESTURE_MODE_LAUNCHPAD;
+
+    bool has_fullscreen = false;
+    if (!overlay_open) {
+        aurade_view_t *v;
+        wl_list_for_each(v, &server->views, link) {
+            if (v->workspace == server->current_workspace &&
+                !v->minimized && v->fullscreen &&
+                v->anim_type != VIEW_ANIM_MINIMIZE &&
+                v->anim_type != VIEW_ANIM_CLOSE) {
+                has_fullscreen = true;
+                break;
+            }
+        }
+    }
+
+    bool visible = !has_fullscreen;
+    if (!visible) {
+        topbar_close_power_menu(bar);
+    }
+    wlr_scene_node_set_enabled(&bar->scene_buffer->node, visible);
+    if (bar->blur_node) {
+        bool tb_blur = visible && (server->config.glass_topbar.blur > 0.01 || server->config.glass_topbar.liquid_glass);
+        wlr_scene_node_set_enabled(&bar->blur_node->node, tb_blur);
+    }
+    schedule_all_outputs(server);
+}
+
+bool topbar_is_visible(const aurade_topbar_t *bar) {
+    return bar && bar->scene_buffer && bar->scene_buffer->node.enabled;
 }
 
 
@@ -381,12 +574,45 @@ void topbar_render(aurade_topbar_t *bar) {
 
     int capacity = 0;
     bool charging = false;
+    bar->bat_w = 0.0;
     if (read_battery(&capacity, &charging)) {
+        bool show_pct = bar->server && bar->server->config.topbar_battery_percent;
+        char pct_str[12] = {0};
+        double pct_w = 0.0;
+        if (show_pct) {
+            snprintf(pct_str, sizeof(pct_str), "%d%%", capacity);
+            pct_w = text_width(cr, pct_str, FONT_UI, 11.5, true) + 5.0;
+        }
         double bw = 23.0, bh = 11.0;
-        cursor_x -= bw;
-        draw_battery_icon(cr, cursor_x, (h - bh) / 2.0, bw, bh,
-                          capacity / 100.0, 0.92, charging);
-        cursor_x -= 10.0;
+        double pill_w = bw + pct_w + 12.0;
+        double pill_h = 18.0;
+        cursor_x -= pill_w;
+        bar->bat_x = cursor_x;
+        bar->bat_y = (h - pill_h) / 2.0;
+        bar->bat_w = pill_w;
+        bar->bat_h = pill_h;
+
+        if (bar->hover_bat || bar->bat_menu_open) {
+            draw_rounded_rect(cr, bar->bat_x, bar->bat_y, pill_w, pill_h, pill_h / 2.0);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, bar->bat_menu_open ? 0.22 : 0.14);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, bar->bat_menu_open ? 0.24 : 0.14);
+            cairo_set_line_width(cr, 1.0);
+            cairo_stroke(cr);
+        }
+
+        double ix = bar->bat_x + 6.0;
+        if (show_pct) {
+            draw_text(cr, pct_str, FONT_UI, 11.5, true,
+                      1.0, 1.0, 1.0, (bar->hover_bat || bar->bat_menu_open) ? 1.0 : 0.90,
+                      ix, h / 2.0, false, true);
+            ix += pct_w;
+        }
+        draw_battery_icon(cr, ix, (h - bh) / 2.0, bw, bh,
+                          capacity / 100.0,
+                          (bar->hover_bat || bar->bat_menu_open) ? 1.0 : 0.92,
+                          charging);
+        cursor_x -= 8.0;
     }
 
     // Control Center pill
@@ -595,6 +821,15 @@ void topbar_render(aurade_topbar_t *bar) {
     }
 
     cairo_buffer_apply_to_scene(bar->buffer, bar->scene_buffer);
+
+    if (bar->bat_menu_open) {
+        static uint64_t last_bat_refresh_ms = 0;
+        uint64_t now_ms = get_time_monotonic_ms();
+        if (now_ms - last_bat_refresh_ms >= 1500) {
+            last_bat_refresh_ms = now_ms;
+            bat_menu_render(bar);
+        }
+    }
 }
 
 // -------------------------------------------------------------
@@ -808,9 +1043,8 @@ static void power_menu_perform(aurade_topbar_t *bar, power_action_t action) {
         case POWER_ACTION_LOGOUT: {
             const char *sid = getenv("XDG_SESSION_ID");
             if (sid && *sid) {
-                char cmd[128];
-                snprintf(cmd, sizeof(cmd), "loginctl terminate-session %s 2>/dev/null", sid);
-                app_launch_command(cmd);
+                const char *argv[] = { "loginctl", "terminate-session", sid, NULL };
+                app_launch_argv(argv);
             }
             // Always terminate Wayland display on logout so session exits cleanly even without logind
             if (bar->server && bar->server->wl_display) {
@@ -879,7 +1113,309 @@ static void pm_anim_to(aurade_topbar_t *bar, bool open) {
     wl_event_source_timer_update(bar->pm_timer, 1);
 }
 
+static int bat_menu_hit_test(aurade_topbar_t *bar, double x, double y) {
+    double mx = x - bar->bat_menu_x;
+    double my = y - BAT_MENU_SCENE_Y;
+    if (mx < BAT_MENU_PANEL_X || mx > BAT_MENU_PANEL_X + BAT_MENU_PANEL_W ||
+        my < BAT_MENU_PANEL_Y || my > BAT_MENU_PANEL_Y + BAT_MENU_PANEL_H) {
+        return -2; // outside panel
+    }
+    double lx = mx - BAT_MENU_PANEL_X;
+    double ly = my - BAT_MENU_PANEL_Y;
+    // 3 power mode rows: y = 104, 144, 184 (height 36 each)
+    for (int i = 0; i < 3; i++) {
+        double ry = 104.0 + i * 38.0;
+        if (lx >= 10.0 && lx <= BAT_MENU_PANEL_W - 10.0 && ly >= ry && ly <= ry + 34.0) {
+            return i;
+        }
+    }
+    // Footer "Battery & Power Settings..." row: y = 232..266
+    if (lx >= 10.0 && lx <= BAT_MENU_PANEL_W - 10.0 && ly >= 230.0 && ly <= 268.0) {
+        return 3;
+    }
+    return -1; // inside panel, no interactive row
+}
+
+static void bat_menu_render(aurade_topbar_t *bar) {
+    if (!bar || !bar->bat_menu_buffer || !bar->bat_menu_buffer->cr) return;
+    cairo_t *cr = bar->bat_menu_buffer->cr;
+    cairo_buffer_clear(bar->bat_menu_buffer);
+
+    if (!bar->bat_menu_open && bar->bat_anim <= 0.005) {
+        cairo_buffer_apply_to_scene(bar->bat_menu_buffer, bar->bat_menu_scene);
+        return;
+    }
+
+    double px = BAT_MENU_PANEL_X, py = BAT_MENU_PANEL_Y;
+    double pw = BAT_MENU_PANEL_W, ph = BAT_MENU_PANEL_H;
+
+    draw_drop_shadow(cr, px, py, pw, ph, 14.0, 10.0, 0.55);
+
+    // Translucent liquid-glass body
+    draw_rounded_rect(cr, px, py, pw, ph, 14.0);
+    cairo_pattern_t *bg = cairo_pattern_create_linear(px, py, px, py + ph);
+    cairo_pattern_add_color_stop_rgba(bg, 0.0, 0.22, 0.20, 0.32, 0.42);
+    cairo_pattern_add_color_stop_rgba(bg, 1.0, 0.10, 0.09, 0.18, 0.58);
+    cairo_set_source(cr, bg);
+    cairo_fill(cr);
+    cairo_pattern_destroy(bg);
+
+    // Top caustic sheen scaled by glass_light
+    cairo_save(cr);
+    draw_rounded_rect(cr, px, py, pw, ph, 14.0);
+    cairo_clip(cr);
+    double sheen_h = ph * 0.32;
+    double gl = cairo_buffer_get_glass_light();
+    cairo_pattern_t *sheen = cairo_pattern_create_linear(px, py, px, py + sheen_h);
+    cairo_pattern_add_color_stop_rgba(sheen, 0.0, 1.0, 1.0, 1.0, 0.10 * gl);
+    cairo_pattern_add_color_stop_rgba(sheen, 0.6, 1.0, 1.0, 1.0, 0.03 * gl);
+    cairo_pattern_add_color_stop_rgba(sheen, 1.0, 1.0, 1.0, 1.0, 0.0);
+    cairo_rectangle(cr, px, py, pw, sheen_h);
+    cairo_set_source(cr, sheen);
+    cairo_fill(cr);
+    cairo_pattern_destroy(sheen);
+    cairo_restore(cr);
+
+    draw_refractive_glass_rim(cr, px, py, pw, ph, 14.0, 0.72);
+
+    bat_details_t bd;
+    read_battery_details(&bd);
+
+    // Header: "Battery" + Percentage
+    draw_text(cr, "Battery", FONT_UI, 14.0, true,
+              1.0, 1.0, 1.0, 0.96, px + 16.0, py + 24.0, false, true);
+
+    char pct[16];
+    snprintf(pct, sizeof(pct), "%d%%", bd.found ? bd.capacity : 0);
+    double pr = 1.0, pg = 1.0, pb = 1.0;
+    if (bd.charging) { pr = 0.38; pg = 0.90; pb = 0.52; }
+    else if (bd.found && bd.capacity <= 20) { pr = 1.0; pg = 0.38; pb = 0.34; }
+    draw_text(cr, pct, FONT_UI, 15.5, true,
+              pr, pg, pb, 0.98, px + pw - 16.0 - text_width(cr, pct, FONT_UI, 15.5, true),
+              py + 24.0, false, true);
+
+    // Charging tracking & telemetry line
+    char info[96] = "Battery status unavailable";
+    if (bd.found) {
+        char tbuf[32] = {0};
+        if (bd.time_min > 0) {
+            int hrs = bd.time_min / 60;
+            int mins = bd.time_min % 60;
+            if (hrs > 0) snprintf(tbuf, sizeof(tbuf), " • %dh %dm %s", hrs, mins, bd.charging ? "to full" : "left");
+            else snprintf(tbuf, sizeof(tbuf), " • %dm %s", mins, bd.charging ? "to full" : "left");
+        }
+        char wbuf[24] = {0};
+        if (bd.power_w > 0.2) snprintf(wbuf, sizeof(wbuf), " • %.1f W", bd.power_w);
+
+        if (bd.charging) {
+            snprintf(info, sizeof(info), "Charging%s%s", wbuf, tbuf);
+        } else if (strcmp(bd.status, "Full") == 0) {
+            snprintf(info, sizeof(info), "Fully Charged • AC Power");
+        } else if (strcmp(bd.status, "Not charging") == 0) {
+            if (bd.charge_limit > 0) snprintf(info, sizeof(info), "AC Power • Limit %d%%", bd.charge_limit);
+            else snprintf(info, sizeof(info), "Plugged In • Not Charging");
+        } else {
+            snprintf(info, sizeof(info), "On Battery%s%s", wbuf, tbuf);
+        }
+    }
+    draw_text_clamped(cr, info, FONT_UI, 11.2, false,
+                      1.0, 1.0, 1.0, 0.68, px + 16.0, py + 44.0, pw - 32.0);
+
+    // Visual charge progress bar
+    double bar_x = px + 16.0, bar_y = py + 58.0, bar_w = pw - 32.0, bar_h = 6.0;
+    draw_rounded_rect(cr, bar_x, bar_y, bar_w, bar_h, 3.0);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
+    cairo_fill(cr);
+    double frac = bd.found ? (bd.capacity / 100.0) : 0.0;
+    if (frac < 0.0) frac = 0.0;
+    if (frac > 1.0) frac = 1.0;
+    if (frac > 0.01) {
+        draw_rounded_rect(cr, bar_x, bar_y, bar_w * frac, bar_h, 3.0);
+        if (bd.charging) cairo_set_source_rgba(cr, 0.30, 0.86, 0.48, 0.95);
+        else if (bd.capacity <= 20) cairo_set_source_rgba(cr, 1.0, 0.36, 0.32, 0.95);
+        else cairo_set_source_rgba(cr, 0.34, 0.62, 1.0, 0.95);
+        cairo_fill(cr);
+    }
+
+    // Divider 1
+    cairo_pattern_t *sp1 = cairo_pattern_create_linear(px + 12.0, 0, px + pw - 12.0, 0);
+    cairo_pattern_add_color_stop_rgba(sp1, 0.0, 1.0, 1.0, 1.0, 0.0);
+    cairo_pattern_add_color_stop_rgba(sp1, 0.15, 1.0, 1.0, 1.0, 0.15);
+    cairo_pattern_add_color_stop_rgba(sp1, 0.85, 1.0, 1.0, 1.0, 0.15);
+    cairo_pattern_add_color_stop_rgba(sp1, 1.0, 1.0, 1.0, 1.0, 0.0);
+    cairo_set_source(cr, sp1);
+    cairo_rectangle(cr, px + 12.0, py + 76.0, pw - 24.0, 1.0);
+    cairo_fill(cr);
+    cairo_pattern_destroy(sp1);
+
+    // Section header: Power Mode
+    draw_text(cr, "POWER MODE", FONT_UI, 10.0, true,
+              1.0, 1.0, 1.0, 0.48, px + 16.0, py + 92.0, false, true);
+
+    static const char *mode_titles[3] = { "Power Saver", "Balanced", "Performance" };
+    static const char *mode_subs[3]   = { "Extends battery life", "Standard efficiency", "Maximum speed" };
+
+    for (int i = 0; i < 3; i++) {
+        double ry = py + 104.0 + i * 38.0;
+        bool active = (bar->bat_profile == i);
+        bool hov = (bar->bat_menu_hover == i);
+
+        if (active || hov) {
+            draw_rounded_rect(cr, px + 10.0, ry, pw - 20.0, 34.0, 9.0);
+            if (active) {
+                cairo_set_source_rgba(cr, 0.28, 0.56, 1.0, hov ? 0.34 : 0.26);
+            } else {
+                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12);
+            }
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, active ? 0.22 : 0.12);
+            cairo_set_line_width(cr, 1.0);
+            cairo_stroke(cr);
+        }
+
+        // Radio dot on left
+        double rcx = px + 26.0, rcy = ry + 17.0;
+        cairo_arc(cr, rcx, rcy, 6.0, 0, 2 * M_PI);
+        if (active) {
+            cairo_set_source_rgba(cr, 0.34, 0.64, 1.0, 0.98);
+            cairo_fill(cr);
+            cairo_arc(cr, rcx, rcy, 2.4, 0, 2 * M_PI);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.98);
+            cairo_fill(cr);
+        } else {
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.35);
+            cairo_set_line_width(cr, 1.3);
+            cairo_stroke(cr);
+        }
+
+        draw_text(cr, mode_titles[i], FONT_UI, 12.2, active,
+                  1.0, 1.0, 1.0, active ? 1.0 : 0.90, px + 40.0, ry + 12.0, false, true);
+        draw_text(cr, mode_subs[i], FONT_UI, 10.0, false,
+                  1.0, 1.0, 1.0, 0.52, px + 40.0, ry + 25.0, false, true);
+    }
+
+    // Divider 2
+    cairo_pattern_t *sp2 = cairo_pattern_create_linear(px + 12.0, 0, px + pw - 12.0, 0);
+    cairo_pattern_add_color_stop_rgba(sp2, 0.0, 1.0, 1.0, 1.0, 0.0);
+    cairo_pattern_add_color_stop_rgba(sp2, 0.15, 1.0, 1.0, 1.0, 0.15);
+    cairo_pattern_add_color_stop_rgba(sp2, 0.85, 1.0, 1.0, 1.0, 0.15);
+    cairo_pattern_add_color_stop_rgba(sp2, 1.0, 1.0, 1.0, 1.0, 0.0);
+    cairo_set_source(cr, sp2);
+    cairo_rectangle(cr, px + 12.0, py + 224.0, pw - 24.0, 1.0);
+    cairo_fill(cr);
+    cairo_pattern_destroy(sp2);
+
+    // Footer: Battery & Power Settings...
+    double fy = py + 232.0;
+    if (bar->bat_menu_hover == 3) {
+        draw_rounded_rect(cr, px + 10.0, fy, pw - 20.0, 32.0, 8.0);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
+        cairo_set_line_width(cr, 1.0);
+        cairo_stroke(cr);
+    }
+    draw_text(cr, "Battery & Power Settings...", FONT_UI, 12.5, false,
+              1.0, 1.0, 1.0, bar->bat_menu_hover == 3 ? 1.0 : 0.88,
+              px + 18.0, fy + 16.0, false, true);
+
+    cairo_buffer_apply_to_scene(bar->bat_menu_buffer, bar->bat_menu_scene);
+}
+
+static void bat_anim_apply(aurade_topbar_t *bar) {
+    double t = bar->bat_anim;
+    double e = 1.0 - pow(1.0 - t, 3.0);
+    double dy = -10.0 * (1.0 - e);
+    if (bar->bat_menu_scene) {
+        wlr_scene_buffer_set_opacity(bar->bat_menu_scene, (float)e);
+        wlr_scene_node_set_position(&bar->bat_menu_scene->node,
+                                    bar->bat_menu_x, (int)(BAT_MENU_SCENE_Y + dy));
+    }
+    if (bar->bat_menu_blur_node) {
+        wlr_scene_node_set_position(&bar->bat_menu_blur_node->node,
+                                    (int)(bar->bat_menu_x + BAT_MENU_PANEL_X),
+                                    (int)(BAT_MENU_SCENE_Y + BAT_MENU_PANEL_Y + dy));
+        glass_element_t gp = bar->server ? bar->server->config.glass_power_menu : (glass_element_t){ 0.85, 1.0, true };
+        wlr_scene_blur_set_strength(bar->bat_menu_blur_node, (float)(gp.blur * e));
+    }
+}
+
+static int bat_anim_tick(void *data) {
+    aurade_topbar_t *bar = data;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now = (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    double dt = bar->bat_last_ms ? (double)(now - bar->bat_last_ms) : 16.0;
+    bar->bat_last_ms = now;
+    double dur = bar->bat_target ? 220.0 : 150.0;
+    bar->bat_anim += (bar->bat_target ? 1.0 : -1.0) * dt / dur;
+    bool done = false;
+    if (bar->bat_anim >= 1.0) { bar->bat_anim = 1.0; done = true; }
+    if (bar->bat_anim <= 0.0) { bar->bat_anim = 0.0; done = true; }
+    bat_anim_apply(bar);
+    if (done) {
+        bar->bat_last_ms = 0;
+        if (!bar->bat_target) {
+            if (bar->bat_menu_scene) wlr_scene_node_set_enabled(&bar->bat_menu_scene->node, false);
+            if (bar->bat_menu_blur_node) wlr_scene_node_set_enabled(&bar->bat_menu_blur_node->node, false);
+        }
+    } else {
+        wl_event_source_timer_update(bar->bat_timer, 8);
+    }
+    return 0;
+}
+
+static void bat_anim_to(aurade_topbar_t *bar, bool open) {
+    bar->bat_target = open;
+    if (!bar->server || !bar->server->wl_display) { bar->bat_anim = open ? 1.0 : 0.0; bat_anim_apply(bar); return; }
+    if (!bar->bat_timer) {
+        struct wl_event_loop *loop = wl_display_get_event_loop(bar->server->wl_display);
+        bar->bat_timer = wl_event_loop_add_timer(loop, bat_anim_tick, bar);
+    }
+    bar->bat_last_ms = 0;
+    wl_event_source_timer_update(bar->bat_timer, 1);
+}
+
+static void topbar_open_bat_menu(aurade_topbar_t *bar) {
+    if (!bar) return;
+    if (bar->power_menu_state != POWER_MENU_CLOSED) topbar_close_power_menu(bar);
+
+    bar->bat_menu_open = true;
+    bar->bat_menu_hover = -1;
+    bar->bat_profile = read_active_power_profile();
+
+    int cx = (int)(bar->bat_x + bar->bat_w / 2.0 - BAT_MENU_BUFFER_W / 2.0);
+    if (cx + BAT_MENU_BUFFER_W > bar->width - 4) cx = bar->width - BAT_MENU_BUFFER_W - 4;
+    if (cx < 4) cx = 4;
+    bar->bat_menu_x = cx;
+
+    wlr_scene_node_set_enabled(&bar->bat_menu_scene->node, true);
+    wlr_scene_node_raise_to_top(&bar->bat_menu_scene->node);
+    if (bar->bat_menu_blur_node) {
+        glass_element_t gp = bar->server ? bar->server->config.glass_power_menu : (glass_element_t){ 0.85, 1.0, true };
+        wlr_scene_blur_set_liquid_glass(bar->bat_menu_blur_node, gp.liquid_glass);
+        bool bm_glass = (gp.blur > 0.01 || gp.liquid_glass);
+        wlr_scene_blur_set_strength(bar->bat_menu_blur_node, (float)gp.blur);
+        wlr_scene_node_set_enabled(&bar->bat_menu_blur_node->node, bm_glass);
+        wlr_scene_node_place_below(&bar->bat_menu_blur_node->node, &bar->bat_menu_scene->node);
+    }
+    bat_menu_render(bar);
+    bat_anim_apply(bar);
+    bat_anim_to(bar, true);
+    topbar_render(bar);
+}
+
+static void topbar_close_bat_menu(aurade_topbar_t *bar) {
+    if (!bar || !bar->bat_menu_open) return;
+    bar->bat_menu_open = false;
+    bar->bat_menu_hover = -1;
+    bar->hover_bat = false;
+    bat_anim_to(bar, false);
+    topbar_render(bar);
+}
+
 static void topbar_open_power_menu(aurade_topbar_t *bar) {
+    if (bar->bat_menu_open) topbar_close_bat_menu(bar);
     bar->power_menu_state = POWER_MENU_OPEN;
     bar->power_menu_confirm = POWER_ACTION_NONE;
     bar->power_menu_hover_row = -1;
@@ -906,11 +1442,13 @@ static void topbar_open_power_menu(aurade_topbar_t *bar) {
 }
 
 bool topbar_power_menu_is_open(aurade_topbar_t *bar) {
-    return bar && bar->power_menu_state != POWER_MENU_CLOSED;
+    return bar && (bar->power_menu_state != POWER_MENU_CLOSED || bar->bat_menu_open);
 }
 
 void topbar_close_power_menu(aurade_topbar_t *bar) {
-    if (!bar || bar->power_menu_state == POWER_MENU_CLOSED) return;
+    if (!bar) return;
+    if (bar->bat_menu_open) topbar_close_bat_menu(bar);
+    if (bar->power_menu_state == POWER_MENU_CLOSED) return;
 
     bar->power_menu_state = POWER_MENU_CLOSED;
     bar->power_menu_confirm = POWER_ACTION_NONE;
@@ -923,7 +1461,27 @@ void topbar_close_power_menu(aurade_topbar_t *bar) {
 }
 
 bool topbar_handle_power_menu_click(aurade_topbar_t *bar, double x, double y) {
-    if (!bar || bar->power_menu_state == POWER_MENU_CLOSED) return false;
+    if (!bar) return false;
+
+    if (bar->bat_menu_open) {
+        int hit = bat_menu_hit_test(bar, x, y);
+        if (hit >= 0 && hit <= 2) {
+            bar->bat_profile = hit;
+            apply_power_profile(hit);
+            bat_menu_render(bar);
+            return true;
+        } else if (hit == 3) {
+            topbar_close_bat_menu(bar);
+            app_launch_settings("power");
+            return true;
+        } else if (hit == -2) {
+            topbar_close_bat_menu(bar);
+            return true;
+        }
+        return true;
+    }
+
+    if (bar->power_menu_state == POWER_MENU_CLOSED) return false;
 
     if (bar->power_menu_state == POWER_MENU_CONFIRM) {
         int button = power_menu_confirm_button_at(x, y);
@@ -965,7 +1523,16 @@ bool topbar_handle_power_menu_click(aurade_topbar_t *bar, double x, double y) {
 }
 
 bool topbar_handle_motion(aurade_topbar_t *bar, double x, double y) {
-    if (!bar) return false;
+    if (!bar || (bar->scene_buffer && !bar->scene_buffer->node.enabled)) return false;
+
+    if (bar->bat_menu_open) {
+        int hit = bat_menu_hit_test(bar, x, y);
+        int hov = (hit >= 0) ? hit : -1;
+        if (hov != bar->bat_menu_hover) {
+            bar->bat_menu_hover = hov;
+            bat_menu_render(bar);
+        }
+    }
 
     if (bar->power_menu_state != POWER_MENU_CLOSED) {
         bool changed = false;
@@ -986,12 +1553,13 @@ bool topbar_handle_motion(aurade_topbar_t *bar, double x, double y) {
     }
 
     if (y > bar->height + 2.0) {
-        if (bar->hover_cc || bar->hover_sysmenu || bar->hover_rec || bar->hover_cpu_temp || bar->hover_clock) {
+        if (bar->hover_cc || bar->hover_sysmenu || bar->hover_rec || bar->hover_cpu_temp || bar->hover_clock || bar->hover_bat) {
             bar->hover_cc = false;
             bar->hover_sysmenu = false;
             bar->hover_rec = false;
             bar->hover_cpu_temp = false;
             bar->hover_clock = false;
+            bar->hover_bat = false;
             topbar_render(bar);
         }
         return false;
@@ -1008,14 +1576,19 @@ bool topbar_handle_motion(aurade_topbar_t *bar, double x, double y) {
                  x >= bar->cpu_temp_x && x <= bar->cpu_temp_x + bar->cpu_temp_w &&
                  y >= bar->cpu_temp_y && y <= bar->cpu_temp_y + bar->cpu_temp_h);
     bool clk = (bar->clock_w > 0 && x >= bar->clock_x && x <= bar->clock_x + bar->clock_w);
+    bool bat = (bar->bat_w > 0 &&
+                x >= bar->bat_x && x <= bar->bat_x + bar->bat_w &&
+                y >= bar->bat_y && y <= bar->bat_y + bar->bat_h);
 
     if (cc != bar->hover_cc || sysmenu != bar->hover_sysmenu ||
-        rec != bar->hover_rec || temp != bar->hover_cpu_temp || clk != bar->hover_clock) {
+        rec != bar->hover_rec || temp != bar->hover_cpu_temp ||
+        clk != bar->hover_clock || bat != bar->hover_bat) {
         bar->hover_cc = cc;
         bar->hover_sysmenu = sysmenu;
         bar->hover_rec = rec;
         bar->hover_cpu_temp = temp;
         bar->hover_clock = clk;
+        bar->hover_bat = bat;
         topbar_render(bar);
         return true;
     }
@@ -1033,6 +1606,7 @@ bool topbar_handle_motion(aurade_topbar_t *bar, double x, double y) {
 
 bool topbar_handle_click(aurade_topbar_t *bar, double x, double y) {
     if (!bar || y > bar->height) return false;
+    if (bar->scene_buffer && !bar->scene_buffer->node.enabled) return false;
 
     // Music pill in topbar center
     if (bar->server->music_pill &&
@@ -1072,6 +1646,18 @@ bool topbar_handle_click(aurade_topbar_t *bar, double x, double y) {
         return true;
     }
 
+    // Battery icon toggles Battery & Power Mode popover
+    if (bar->bat_w > 0 &&
+        x >= bar->bat_x && x <= bar->bat_x + bar->bat_w &&
+        y >= bar->bat_y && y <= bar->bat_y + bar->bat_h) {
+        if (bar->bat_menu_open) {
+            topbar_close_bat_menu(bar);
+        } else {
+            topbar_open_bat_menu(bar);
+        }
+        return true;
+    }
+
     // Control Center
     if (x >= bar->cc_x && x <= bar->cc_x + bar->cc_w &&
         y >= bar->cc_y && y <= bar->cc_y + bar->cc_h) {
@@ -1104,6 +1690,11 @@ void topbar_destroy(aurade_topbar_t *bar) {
         wlr_scene_node_destroy(&bar->power_menu_blur_node->node);
         bar->power_menu_blur_node = NULL;
     }
+    if (bar->bat_menu_blur_node) {
+        wlr_scene_node_destroy(&bar->bat_menu_blur_node->node);
+        bar->bat_menu_blur_node = NULL;
+    }
+    if (bar->bat_menu_buffer) wlr_buffer_drop(&bar->bat_menu_buffer->base);
     if (bar->power_menu_buffer) wlr_buffer_drop(&bar->power_menu_buffer->base);
     if (bar->buffer) wlr_buffer_drop(&bar->buffer->base);
     free(bar);

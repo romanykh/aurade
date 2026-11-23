@@ -35,6 +35,12 @@ void apps_scanner_free(desktop_apps_t *list);
 bool app_launch_command(const char *command);
 
 /**
+ * Launch a process directly via execvp without invoking a shell.
+ */
+bool app_launch_argv(const char *const argv[]);
+bool app_launch_argv_in_dir(const char *const argv[], const char *cwd);
+
+/**
  * Launch AuraDE System Settings for a specific page (or NULL for default).
  * Dynamically discovers settings script path without hardcoded directories.
  */

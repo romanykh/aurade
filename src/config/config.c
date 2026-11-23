@@ -244,6 +244,21 @@ aurade_config_t config_get_defaults(void) {
 
         // Topbar
         .topbar_cpu_temp = true,
+        .topbar_battery_percent = false,
+        .desktop_icons_enabled = true,
+        .desktop_icon_size = 52,
+        .widgets_enabled = true,
+        .widgets_count = 4,
+        .widgets = {
+            { .type = "batteries", .title = "Batteries", .command = "", .size = "medium", .x = 24, .y = 54, .interval_sec = 10, .enabled = true },
+            { .type = "calendar",  .title = "Calendar",  .command = "", .size = "small",  .x = 404, .y = 54, .interval_sec = 60, .enabled = true },
+            { .type = "clock",     .title = "Clock",     .command = "", .size = "small",  .x = 24, .y = 244, .interval_sec = 1, .enabled = true },
+            { .type = "notes",     .title = "Quick Notes", .command = "", .size = "medium", .x = 214, .y = 244, .interval_sec = 10, .enabled = true },
+        },
+        .power_idle_dim_min = 5,
+        .power_idle_suspend_min = 30,
+        .power_low_battery_pct = 20,
+        .power_lid_action = "suspend",
 
         // Custom Shortcuts
         .custom_shortcuts_count = 1,
@@ -628,6 +643,74 @@ bool config_load(aurade_config_t *cfg, const char *path) {
     if (json_object_object_get_ex(root, "topbar", &tb)) {
         struct json_object *v;
         if (json_object_object_get_ex(tb, "cpu_temp", &v)) cfg->topbar_cpu_temp = json_object_get_boolean(v);
+        if (json_object_object_get_ex(tb, "battery_percent", &v)) cfg->topbar_battery_percent = json_object_get_boolean(v);
+    }
+
+    struct json_object *di_obj = NULL;
+    if (json_object_object_get_ex(root, "desktop_icons", &di_obj) && json_object_is_type(di_obj, json_type_object)) {
+        struct json_object *v = NULL;
+        if (json_object_object_get_ex(di_obj, "enabled", &v)) cfg->desktop_icons_enabled = json_object_get_boolean(v);
+        if (json_object_object_get_ex(di_obj, "icon_size", &v)) {
+            int sz = json_object_get_int(v);
+            if (sz >= 32 && sz <= 96) cfg->desktop_icon_size = sz;
+        }
+    }
+
+    struct json_object *w_obj = NULL;
+    if (json_object_object_get_ex(root, "widgets", &w_obj) && json_object_is_type(w_obj, json_type_object)) {
+        struct json_object *v = NULL;
+        if (json_object_object_get_ex(w_obj, "enabled", &v)) cfg->widgets_enabled = json_object_get_boolean(v);
+        struct json_object *items_arr = NULL;
+        if (json_object_object_get_ex(w_obj, "items", &items_arr) && json_object_is_type(items_arr, json_type_array)) {
+            cfg->widgets_count = 0;
+            int len = json_object_array_length(items_arr);
+            if (len > MAX_DESKTOP_WIDGETS) len = MAX_DESKTOP_WIDGETS;
+            for (int i = 0; i < len; i++) {
+                struct json_object *it = json_object_array_get_idx(items_arr, i);
+                if (!it || !json_object_is_type(it, json_type_object)) continue;
+                int idx = cfg->widgets_count++;
+                memset(&cfg->widgets[idx], 0, sizeof(cfg->widgets[idx]));
+                cfg->widgets[idx].enabled = true;
+                cfg->widgets[idx].interval_sec = 10;
+                snprintf(cfg->widgets[idx].size, sizeof(cfg->widgets[idx].size), "small");
+                struct json_object *fv = NULL;
+                if (json_object_object_get_ex(it, "type", &fv)) {
+                    const char *s = json_object_get_string(fv);
+                    if (s) snprintf(cfg->widgets[idx].type, sizeof(cfg->widgets[idx].type), "%s", s);
+                }
+                if (json_object_object_get_ex(it, "title", &fv)) {
+                    const char *s = json_object_get_string(fv);
+                    if (s) snprintf(cfg->widgets[idx].title, sizeof(cfg->widgets[idx].title), "%s", s);
+                }
+                if (json_object_object_get_ex(it, "command", &fv)) {
+                    const char *s = json_object_get_string(fv);
+                    if (s) snprintf(cfg->widgets[idx].command, sizeof(cfg->widgets[idx].command), "%s", s);
+                }
+                if (json_object_object_get_ex(it, "size", &fv)) {
+                    const char *s = json_object_get_string(fv);
+                    if (s && *s) snprintf(cfg->widgets[idx].size, sizeof(cfg->widgets[idx].size), "%s", s);
+                }
+                if (json_object_object_get_ex(it, "x", &fv)) cfg->widgets[idx].x = json_object_get_int(fv);
+                if (json_object_object_get_ex(it, "y", &fv)) cfg->widgets[idx].y = json_object_get_int(fv);
+                if (json_object_object_get_ex(it, "interval_sec", &fv)) {
+                    int iv = json_object_get_int(fv);
+                    cfg->widgets[idx].interval_sec = iv > 0 ? iv : 10;
+                }
+                if (json_object_object_get_ex(it, "enabled", &fv)) cfg->widgets[idx].enabled = json_object_get_boolean(fv);
+            }
+        }
+    }
+
+    struct json_object *pwr = NULL;
+    if (json_object_object_get_ex(root, "power", &pwr) && json_object_is_type(pwr, json_type_object)) {
+        struct json_object *v = NULL;
+        if (json_object_object_get_ex(pwr, "idle_dim_min", &v)) cfg->power_idle_dim_min = json_object_get_int(v);
+        if (json_object_object_get_ex(pwr, "idle_suspend_min", &v)) cfg->power_idle_suspend_min = json_object_get_int(v);
+        if (json_object_object_get_ex(pwr, "low_battery_pct", &v)) cfg->power_low_battery_pct = json_object_get_int(v);
+        if (json_object_object_get_ex(pwr, "lid_action", &v)) {
+            const char *s = json_object_get_string(v);
+            if (s && *s) strncpy(cfg->power_lid_action, s, sizeof(cfg->power_lid_action) - 1);
+        }
     }
 
     struct json_object *shortcuts_arr = NULL;
@@ -823,7 +906,41 @@ bool config_save(const aurade_config_t *cfg, const char *path) {
 
     struct json_object *tb = json_object_new_object();
     json_object_object_add(tb, "cpu_temp", json_object_new_boolean(cfg->topbar_cpu_temp));
+    json_object_object_add(tb, "battery_percent", json_object_new_boolean(cfg->topbar_battery_percent));
     json_object_object_add(root, "topbar", tb);
+
+    struct json_object *di_obj = json_object_new_object();
+    json_object_object_add(di_obj, "enabled", json_object_new_boolean(cfg->desktop_icons_enabled));
+    json_object_object_add(di_obj, "icon_size", json_object_new_int(cfg->desktop_icon_size > 0 ? cfg->desktop_icon_size : 52));
+    json_object_object_add(root, "desktop_icons", di_obj);
+
+    struct json_object *w_obj = json_object_new_object();
+    json_object_object_add(w_obj, "enabled", json_object_new_boolean(cfg->widgets_enabled));
+    struct json_object *w_arr = json_object_new_array();
+    int wc = cfg->widgets_count;
+    if (wc < 0) wc = 0;
+    if (wc > MAX_DESKTOP_WIDGETS) wc = MAX_DESKTOP_WIDGETS;
+    for (int i = 0; i < wc; i++) {
+        struct json_object *it = json_object_new_object();
+        json_object_object_add(it, "type", json_object_new_string(cfg->widgets[i].type));
+        json_object_object_add(it, "title", json_object_new_string(cfg->widgets[i].title));
+        json_object_object_add(it, "command", json_object_new_string(cfg->widgets[i].command));
+        json_object_object_add(it, "size", json_object_new_string(cfg->widgets[i].size[0] ? cfg->widgets[i].size : "small"));
+        json_object_object_add(it, "x", json_object_new_int(cfg->widgets[i].x));
+        json_object_object_add(it, "y", json_object_new_int(cfg->widgets[i].y));
+        json_object_object_add(it, "interval_sec", json_object_new_int(cfg->widgets[i].interval_sec > 0 ? cfg->widgets[i].interval_sec : 10));
+        json_object_object_add(it, "enabled", json_object_new_boolean(cfg->widgets[i].enabled));
+        json_object_array_add(w_arr, it);
+    }
+    json_object_object_add(w_obj, "items", w_arr);
+    json_object_object_add(root, "widgets", w_obj);
+
+    struct json_object *pwr = json_object_new_object();
+    json_object_object_add(pwr, "idle_dim_min", json_object_new_int(cfg->power_idle_dim_min));
+    json_object_object_add(pwr, "idle_suspend_min", json_object_new_int(cfg->power_idle_suspend_min));
+    json_object_object_add(pwr, "low_battery_pct", json_object_new_int(cfg->power_low_battery_pct));
+    json_object_object_add(pwr, "lid_action", json_object_new_string(cfg->power_lid_action[0] ? cfg->power_lid_action : "suspend"));
+    json_object_object_add(root, "power", pwr);
 
     struct json_object *shortcuts_arr = json_object_new_array();
     for (int i = 0; i < cfg->custom_shortcuts_count; i++) {

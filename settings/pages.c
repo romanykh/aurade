@@ -461,6 +461,43 @@ static void on_set_default_sound_device(GtkButton *btn, gpointer user_data) {
     }
 }
 
+typedef struct {
+    GtkWidget *sc_vol;
+    GtkWidget *sw_mute;
+    GtkWidget *sc_in;
+    GtkWidget *sw_in_mute;
+} sound_live_t;
+
+static gboolean on_sound_auto_refresh(gpointer user_data) {
+    sound_live_t *s = user_data;
+    if (!g_stack) return G_SOURCE_CONTINUE;
+    const char *vis = gtk_stack_get_visible_child_name(GTK_STACK(g_stack));
+    if (!vis || strcmp(vis, "sound") != 0) return G_SOURCE_CONTINUE;
+
+    char buf[128] = "";
+    g_ui_syncing = true;
+    if (run_cmd_capture("wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null", buf, sizeof(buf))) {
+        double v = 0.0;
+        if (sscanf(buf, "Volume: %lf", &v) == 1) {
+            double pct = v * 100.0;
+            if (fabs(gtk_range_get_value(GTK_RANGE(s->sc_vol)) - pct) >= 1.0)
+                gtk_range_set_value(GTK_RANGE(s->sc_vol), pct);
+            gtk_switch_set_active(GTK_SWITCH(s->sw_mute), strstr(buf, "[MUTED]") != NULL);
+        }
+    }
+    if (run_cmd_capture("wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null", buf, sizeof(buf))) {
+        double v = 0.0;
+        if (sscanf(buf, "Volume: %lf", &v) == 1) {
+            double pct = v * 100.0;
+            if (fabs(gtk_range_get_value(GTK_RANGE(s->sc_in)) - pct) >= 1.0)
+                gtk_range_set_value(GTK_RANGE(s->sc_in), pct);
+            gtk_switch_set_active(GTK_SWITCH(s->sw_in_mute), strstr(buf, "[MUTED]") != NULL);
+        }
+    }
+    g_ui_syncing = false;
+    return G_SOURCE_CONTINUE;
+}
+
 GtkWidget *build_page_sound(void) {
     GtkWidget *page = ui_page_container("Sound", "Configure speaker volume, microphones, and audio output devices.");
 
@@ -509,6 +546,13 @@ GtkWidget *build_page_sound(void) {
 
     GtkWidget *sw_in_mute = ui_switch(is_in_muted, on_sound_in_mute_changed, NULL);
     ui_add_row(c_in, "Mute Microphone", "Silence input microphone stream", sw_in_mute, "audio-input-microphone-symbolic", "badge-sound");
+
+    sound_live_t *sl = g_new0(sound_live_t, 1);
+    sl->sc_vol = sc_vol;
+    sl->sw_mute = sw_mute;
+    sl->sc_in = sc_in;
+    sl->sw_in_mute = sw_in_mute;
+    g_timeout_add(2000, on_sound_auto_refresh, sl);
 
     // Input Devices Card
     GtkWidget *c_sources = ui_card(page, "INPUT DEVICES");
@@ -625,6 +669,27 @@ static void on_ui_scale_changed(int idx, gpointer user_data) {
     }
 }
 
+static gboolean on_disp_auto_refresh(gpointer user_data) {
+    GtkWidget *sc_br = GTK_WIDGET(user_data);
+    if (!g_stack || !sc_br) return G_SOURCE_CONTINUE;
+    const char *vis = gtk_stack_get_visible_child_name(GTK_STACK(g_stack));
+    if (!vis || strcmp(vis, "display") != 0) return G_SOURCE_CONTINUE;
+
+    char br_buf[128] = "";
+    if (run_cmd_capture("brightnessctl -m 2>/dev/null", br_buf, sizeof(br_buf))) {
+        char *pct_str = strrchr(br_buf, ',');
+        if (pct_str) {
+            int p = atoi(pct_str + 1);
+            if (p >= 5 && p <= 100 && fabs(gtk_range_get_value(GTK_RANGE(sc_br)) - p) >= 1.0) {
+                g_ui_syncing = true;
+                gtk_range_set_value(GTK_RANGE(sc_br), p);
+                g_ui_syncing = false;
+            }
+        }
+    }
+    return G_SOURCE_CONTINUE;
+}
+
 GtkWidget *build_page_display(void) {
     GtkWidget *page = ui_page_container("Displays", "Screen resolution, brightness, Night Light and display scaling.");
 
@@ -641,6 +706,7 @@ GtkWidget *build_page_display(void) {
     GtkWidget *c_disp = ui_card(page, "SCREEN BRIGHTNESS & RESOLUTION");
     GtkWidget *sc_br = ui_scale(cur_br, 5.0, 100.0, 1.0, 0, on_brightness_changed, NULL);
     ui_add_row(c_disp, "Screen Brightness", "Adjust built-in panel backlighting", sc_br, "display-brightness-symbolic", "badge-display");
+    g_timeout_add(2000, on_disp_auto_refresh, sc_br);
 
     // Dynamic Display Resolution modes
     glob_t globbuf;
@@ -1321,6 +1387,16 @@ static void on_music_pill_pos_changed(int idx, gpointer user_data) {
     }
 }
 
+static void on_desktop_icons_enabled_toggled(bool active, gpointer user_data) {
+    (void)user_data;
+    g_config.desktop_icons_enabled = active;
+}
+
+static void on_desktop_icon_size_changed(double val, gpointer user_data) {
+    (void)user_data;
+    g_config.desktop_icon_size = (int)lround(val);
+}
+
 static void on_blur_radius_changed(double val, gpointer user_data) { (void)user_data; g_config.blur_radius = (int)lround(val); }
 static void on_blur_passes_changed(double val, gpointer user_data) { (void)user_data; g_config.blur_passes = (int)lround(val); }
 static void on_blur_saturation_changed(double val, gpointer user_data) { (void)user_data; g_config.blur_saturation = val; }
@@ -1593,6 +1669,13 @@ GtkWidget *build_page_appearance(void) {
                    (strcmp(g_config.music_pill_position, "disabled") == 0) ? 3 : 0;
     GtkWidget *dd_mp = ui_dropdown(PILL_POSITIONS, 4, pill_idx, on_music_pill_pos_changed, NULL);
     ui_add_row(c_pill, "Pill Placement", "Choose where the Dynamic Island appears (Top Bar Center, Dock Left or Right)", dd_mp, "preferences-system-symbolic", "badge-appearance");
+
+    // Desktop Icons Card
+    GtkWidget *c_di = ui_card(page, "DESKTOP ICONS");
+    GtkWidget *sw_di = ui_switch(g_config.desktop_icons_enabled, on_desktop_icons_enabled_toggled, NULL);
+    ui_add_row(c_di, "Show Desktop Icons", "Display files and folders from ~/Desktop on the wallpaper", sw_di, "user-desktop-symbolic", "badge-appearance");
+    GtkWidget *sc_di_sz = ui_scale((double)g_config.desktop_icon_size, 32.0, 96.0, 4.0, 0, on_desktop_icon_size_changed, NULL);
+    ui_add_row(c_di, "Icon Size", "Adjust desktop icon size in pixels (32–96 px)", sc_di_sz, "zoom-in-symbolic", "badge-appearance");
 
     return page;
 }
@@ -2476,4 +2559,512 @@ GtkWidget *build_page_extensions(void) {
 
     return page;
 }
+
+// -------------------------------------------------------------
+// PAGE: BATTERY & POWER
+// -------------------------------------------------------------
+
+static long pwr_read_sysfs_long(const char *dir, const char *file) {
+    char p[512];
+    snprintf(p, sizeof(p), "%s/%s", dir, file);
+    FILE *f = fopen(p, "r");
+    if (!f) return -1;
+    long v = -1;
+    if (fscanf(f, "%ld", &v) != 1) v = -1;
+    fclose(f);
+    return v;
+}
+
+static bool pwr_read_sysfs_str(const char *dir, const char *file, char *out, size_t sz) {
+    char p[512];
+    snprintf(p, sizeof(p), "%s/%s", dir, file);
+    FILE *f = fopen(p, "r");
+    if (!f) return false;
+    bool ok = (fgets(out, (int)sz, f) != NULL);
+    fclose(f);
+    if (ok) out[strcspn(out, "\r\n")] = '\0';
+    return ok && out[0] != '\0';
+}
+
+static bool pwr_find_battery_dir(char *out, size_t sz) {
+    GDir *d = g_dir_open("/sys/class/power_supply", 0, NULL);
+    if (!d) return false;
+    const char *name;
+    bool found = false;
+    while ((name = g_dir_read_name(d)) != NULL) {
+        if (g_str_has_prefix(name, "BAT")) {
+            snprintf(out, sz, "/sys/class/power_supply/%s", name);
+            found = true;
+            break;
+        }
+    }
+    g_dir_close(d);
+    return found;
+}
+
+static void on_pwr_profile_changed(int idx, gpointer user_data) {
+    (void)user_data;
+    const char *prof = (idx == 0) ? "power-saver" : (idx == 2 ? "performance" : "balanced");
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "powerprofilesctl set %s 2>/dev/null", prof);
+    run_cmd_async(cmd);
+}
+
+static void on_pwr_topbar_pct_toggled(bool active, gpointer user_data) {
+    (void)user_data;
+    g_config.topbar_battery_percent = active;
+}
+
+static void on_pwr_charge_limit_changed(int idx, gpointer user_data) {
+    const char *bat_dir = (const char *)user_data;
+    static const int limits[4] = { 60, 80, 90, 100 };
+    if (!bat_dir || idx < 0 || idx > 3) return;
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd),
+             "sh -c 'echo %d > \"%s/charge_control_end_threshold\" 2>/dev/null || "
+             "pkexec sh -c \"echo %d > %s/charge_control_end_threshold\"'",
+             limits[idx], bat_dir, limits[idx], bat_dir);
+    run_cmd_async(cmd);
+}
+
+static void on_pwr_dim_changed(int idx, gpointer user_data) {
+    (void)user_data;
+    static const int vals[6] = { 0, 2, 5, 10, 15, 30 };
+    if (idx >= 0 && idx < 6) {
+        g_config.power_idle_dim_min = vals[idx];
+        gsettings_set_bool("org.gnome.settings-daemon.plugins.power", "idle-dim", vals[idx] > 0);
+    }
+}
+
+static void on_pwr_suspend_changed(int idx, gpointer user_data) {
+    (void)user_data;
+    static const int vals[5] = { 0, 10, 15, 30, 60 };
+    if (idx >= 0 && idx < 5) {
+        g_config.power_idle_suspend_min = vals[idx];
+        gsettings_set_int("org.gnome.settings-daemon.plugins.power", "sleep-inactive-battery-timeout", vals[idx] * 60);
+    }
+}
+
+static void on_pwr_lid_changed(int idx, gpointer user_data) {
+    (void)user_data;
+    static const char *vals[3] = { "suspend", "lock", "nothing" };
+    if (idx >= 0 && idx < 3) {
+        strncpy(g_config.power_lid_action, vals[idx], sizeof(g_config.power_lid_action) - 1);
+    }
+}
+
+static void on_pwr_low_bat_changed(double val, gpointer user_data) {
+    (void)user_data;
+    g_config.power_low_battery_pct = (int)lround(val);
+}
+
+typedef struct {
+    GtkWidget *pct_lbl;
+    GtkWidget *prog;
+    GtkWidget *rate_lbl;
+    GtkWidget *health_lbl;
+    GtkWidget *dd_prof;
+    char bat_dir[256];
+} pwr_status_widgets_t;
+
+static void pwr_refresh_status(pwr_status_widgets_t *w) {
+    if (!w) return;
+    if (w->bat_dir[0] && w->pct_lbl) {
+        long cap = pwr_read_sysfs_long(w->bat_dir, "capacity");
+        char status[64] = "Unknown";
+        pwr_read_sysfs_str(w->bat_dir, "status", status, sizeof(status));
+
+        long p_now = pwr_read_sysfs_long(w->bat_dir, "power_now");
+        long e_now = pwr_read_sysfs_long(w->bat_dir, "energy_now");
+        long e_full = pwr_read_sysfs_long(w->bat_dir, "energy_full");
+        long e_des = pwr_read_sysfs_long(w->bat_dir, "energy_full_design");
+
+        long c_now = pwr_read_sysfs_long(w->bat_dir, "current_now");
+        long v_now = pwr_read_sysfs_long(w->bat_dir, "voltage_now");
+        long ch_now = pwr_read_sysfs_long(w->bat_dir, "charge_now");
+        long ch_full = pwr_read_sysfs_long(w->bat_dir, "charge_full");
+        long ch_des = pwr_read_sysfs_long(w->bat_dir, "charge_full_design");
+        long cycles = pwr_read_sysfs_long(w->bat_dir, "cycle_count");
+
+        double watts = 0.0;
+        if (p_now > 0) watts = (double)p_now / 1e6;
+        else if (c_now > 0 && v_now > 0) watts = ((double)c_now / 1e6) * ((double)v_now / 1e6);
+
+        int mins = -1;
+        bool charging = (strcmp(status, "Charging") == 0);
+        if (strcmp(status, "Discharging") == 0) {
+            if (e_now > 0 && p_now > 0) mins = (int)lround(((double)e_now / (double)p_now) * 60.0);
+            else if (ch_now > 0 && c_now > 0) mins = (int)lround(((double)ch_now / (double)c_now) * 60.0);
+        } else if (charging) {
+            if (e_full > e_now && p_now > 0) mins = (int)lround(((double)(e_full - e_now) / (double)p_now) * 60.0);
+            else if (ch_full > ch_now && c_now > 0) mins = (int)lround(((double)(ch_full - ch_now) / (double)c_now) * 60.0);
+        }
+
+        char pct_buf[64];
+        snprintf(pct_buf, sizeof(pct_buf), "%ld%% (%s)", cap >= 0 ? cap : 0, status);
+        gtk_label_set_text(GTK_LABEL(w->pct_lbl), pct_buf);
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(w->prog), cap >= 0 ? (double)cap / 100.0 : 0.0);
+
+        char rate_buf[128];
+        if (watts > 0.2 && mins > 0) {
+            int h = mins / 60, m = mins % 60;
+            if (h > 0) snprintf(rate_buf, sizeof(rate_buf), "%.1f W • %dh %dm %s", watts, h, m, charging ? "to full" : "remaining");
+            else snprintf(rate_buf, sizeof(rate_buf), "%.1f W • %dm %s", watts, m, charging ? "to full" : "remaining");
+        } else if (watts > 0.2) {
+            snprintf(rate_buf, sizeof(rate_buf), "%.1f W (%s)", watts, status);
+        } else {
+            snprintf(rate_buf, sizeof(rate_buf), "%s", status);
+        }
+        gtk_label_set_text(GTK_LABEL(w->rate_lbl), rate_buf);
+
+        int health = -1;
+        if (e_full > 0 && e_des > 0) health = (int)lround(100.0 * (double)e_full / (double)e_des);
+        else if (ch_full > 0 && ch_des > 0) health = (int)lround(100.0 * (double)ch_full / (double)ch_des);
+        if (health > 100) health = 100;
+
+        char hbuf[128];
+        if (health >= 0 && cycles > 0) snprintf(hbuf, sizeof(hbuf), "%d%% • %ld cycles", health, cycles);
+        else if (health >= 0) snprintf(hbuf, sizeof(hbuf), "%d%% of design capacity", health);
+        else snprintf(hbuf, sizeof(hbuf), "Unavailable");
+        gtk_label_set_text(GTK_LABEL(w->health_lbl), hbuf);
+    }
+
+    if (w->dd_prof) {
+        char pbuf[64] = {0};
+        if (run_cmd_capture("powerprofilesctl get 2>/dev/null", pbuf, sizeof(pbuf))) {
+            guint cur = 1;
+            if (strcmp(pbuf, "power-saver") == 0) cur = 0;
+            else if (strcmp(pbuf, "performance") == 0) cur = 2;
+            if (gtk_drop_down_get_selected(GTK_DROP_DOWN(w->dd_prof)) != cur) {
+                g_ui_syncing = true;
+                gtk_drop_down_set_selected(GTK_DROP_DOWN(w->dd_prof), cur);
+                g_ui_syncing = false;
+            }
+        }
+    }
+}
+
+static gboolean on_pwr_auto_refresh(gpointer user_data) {
+    if (!g_stack) return G_SOURCE_CONTINUE;
+    const char *vis = gtk_stack_get_visible_child_name(GTK_STACK(g_stack));
+    if (!vis || strcmp(vis, "power") != 0) return G_SOURCE_CONTINUE;
+    pwr_refresh_status((pwr_status_widgets_t *)user_data);
+    return G_SOURCE_CONTINUE;
+}
+
+static void on_pwr_refresh_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    pwr_refresh_status((pwr_status_widgets_t *)user_data);
+}
+
+GtkWidget *build_page_power(void) {
+    GtkWidget *page = ui_page_container("Battery & Power", "Battery health, charging telemetry, power profiles, and sleep behavior.");
+
+    char bat_dir[256] = {0};
+    bool has_bat = pwr_find_battery_dir(bat_dir, sizeof(bat_dir));
+    pwr_status_widgets_t *st = g_new0(pwr_status_widgets_t, 1);
+
+    // 1. Battery Status Card
+    GtkWidget *c_stat = ui_card(page, "BATTERY STATUS");
+    if (has_bat) {
+        strncpy(st->bat_dir, bat_dir, sizeof(st->bat_dir) - 1);
+
+        st->pct_lbl = gtk_label_new("...");
+        gtk_widget_add_css_class(st->pct_lbl, "connected-pill");
+        ui_add_row(c_stat, "Charge Level", "Current battery percentage and charging state", st->pct_lbl, "battery-full-charged-symbolic", "badge-sound");
+
+        st->prog = gtk_progress_bar_new();
+        gtk_widget_set_size_request(st->prog, 140, 8);
+        ui_add_row(c_stat, "Charge Bar", "Visual battery charge indicator", st->prog, "battery-good-symbolic", "badge-sound");
+
+        st->rate_lbl = gtk_label_new("...");
+        ui_add_row(c_stat, "Charging & Power Draw", "Live wattage and estimated time remaining", st->rate_lbl, "weather-storm-symbolic", "badge-appearance");
+
+        char model[128] = "System Battery";
+        char mfg[64] = {0}, mdl[64] = {0};
+        bool hm = pwr_read_sysfs_str(bat_dir, "manufacturer", mfg, sizeof(mfg));
+        bool hd = pwr_read_sysfs_str(bat_dir, "model_name", mdl, sizeof(mdl));
+        if (hm && hd) snprintf(model, sizeof(model), "%s %s", mfg, mdl);
+        else if (hd) snprintf(model, sizeof(model), "%s", mdl);
+
+        st->health_lbl = gtk_label_new("...");
+        ui_add_row(c_stat, "Battery Health", model, st->health_lbl, "emblem-ok-symbolic", "badge-sound");
+
+        GtkWidget *btn_ref = gtk_button_new_with_label("Refresh");
+        ui_add_row(c_stat, "Update Telemetry", "Re-read live power and charging values from sysfs", btn_ref, "view-refresh-symbolic", "badge-appearance");
+        g_signal_connect(btn_ref, "clicked", G_CALLBACK(on_pwr_refresh_clicked), st);
+    } else {
+        ui_add_row(c_stat, "AC Power (No Battery Detected)", "Running on desktop / external power supply", NULL, "ac-adapter-symbolic", "badge-sound");
+    }
+
+    // 2. Power Mode Card
+    GtkWidget *c_mode = ui_card(page, "POWER MODE");
+    static const char *const PROFILES[] = { "Power Saver", "Balanced", "Performance", NULL };
+    int cur_prof = 1;
+    char pbuf[64] = {0};
+    if (run_cmd_capture("powerprofilesctl get 2>/dev/null", pbuf, sizeof(pbuf))) {
+        if (strcmp(pbuf, "power-saver") == 0) cur_prof = 0;
+        else if (strcmp(pbuf, "performance") == 0) cur_prof = 2;
+    }
+    GtkWidget *dd_prof = ui_dropdown(PROFILES, 3, cur_prof, on_pwr_profile_changed, NULL);
+    st->dd_prof = dd_prof;
+    ui_add_row(c_mode, "Active Power Profile", "Adjust CPU governor and platform thermal/power profile", dd_prof, "speedometer-symbolic", "badge-gestures");
+
+    pwr_refresh_status(st);
+    g_timeout_add(2000, on_pwr_auto_refresh, st);
+
+    GtkWidget *sw_pct = ui_switch(g_config.topbar_battery_percent, on_pwr_topbar_pct_toggled, NULL);
+    ui_add_row(c_mode, "Show Percentage in Top Bar", "Display numeric battery percentage next to the topbar battery icon", sw_pct, "preferences-desktop-display-symbolic", "badge-appearance");
+
+    // 3. Power Management Card
+    GtkWidget *c_mgmt = ui_card(page, "POWER & BATTERY MANAGEMENT");
+
+    if (has_bat) {
+        long cur_lim = pwr_read_sysfs_long(bat_dir, "charge_control_end_threshold");
+        if (cur_lim > 0 && cur_lim <= 100) {
+            static const char *const LIMITS[] = { "60% (Max Longevity)", "80% (Balanced)", "90% (High)", "100% (Full)", NULL };
+            int sel_lim = 3;
+            if (cur_lim <= 65) sel_lim = 0;
+            else if (cur_lim <= 85) sel_lim = 1;
+            else if (cur_lim <= 95) sel_lim = 2;
+            char *dir_copy = g_strdup(bat_dir);
+            GtkWidget *dd_lim = ui_dropdown(LIMITS, 4, sel_lim, on_pwr_charge_limit_changed, dir_copy);
+            ui_add_row(c_mgmt, "Battery Charge Limit", "Stop charging at threshold to preserve battery lifespan", dd_lim, "battery-full-charged-symbolic", "badge-sound");
+        }
+    }
+
+    static const char *const DIM_LABELS[] = { "Never", "2 minutes", "5 minutes", "10 minutes", "15 minutes", "30 minutes", NULL };
+    static const int DIM_VALS[6] = { 0, 2, 5, 10, 15, 30 };
+    int sel_dim = 2;
+    for (int i = 0; i < 6; i++) if (DIM_VALS[i] == g_config.power_idle_dim_min) sel_dim = i;
+    GtkWidget *dd_dim = ui_dropdown(DIM_LABELS, 6, sel_dim, on_pwr_dim_changed, NULL);
+    ui_add_row(c_mgmt, "Dim Screen After", "Automatically dim display when idle on battery", dd_dim, "display-brightness-symbolic", "badge-display");
+
+    static const char *const SUSP_LABELS[] = { "Never", "10 minutes", "15 minutes", "30 minutes", "1 hour", NULL };
+    static const int SUSP_VALS[5] = { 0, 10, 15, 30, 60 };
+    int sel_susp = 3;
+    for (int i = 0; i < 5; i++) if (SUSP_VALS[i] == g_config.power_idle_suspend_min) sel_susp = i;
+    GtkWidget *dd_susp = ui_dropdown(SUSP_LABELS, 5, sel_susp, on_pwr_suspend_changed, NULL);
+    ui_add_row(c_mgmt, "Auto-Suspend After", "Put system to sleep after inactivity on battery", dd_susp, "weather-clear-night-symbolic", "badge-workspaces");
+
+    static const char *const LID_LABELS[] = { "Suspend", "Lock Screen", "Do Nothing", NULL };
+    int sel_lid = 0;
+    if (strcmp(g_config.power_lid_action, "lock") == 0) sel_lid = 1;
+    else if (strcmp(g_config.power_lid_action, "nothing") == 0) sel_lid = 2;
+    GtkWidget *dd_lid = ui_dropdown(LID_LABELS, 3, sel_lid, on_pwr_lid_changed, NULL);
+    ui_add_row(c_mgmt, "When Lid is Closed", "Action performed when laptop lid closes", dd_lid, "computer-laptop-symbolic", "badge-display");
+
+    GtkWidget *sc_low = ui_scale(g_config.power_low_battery_pct > 0 ? g_config.power_low_battery_pct : 20, 10, 30, 5, 0, on_pwr_low_bat_changed, NULL);
+    ui_add_row(c_mgmt, "Low Battery Warning (%)", "Highlight battery indicator when charge falls below threshold", sc_low, "battery-caution-symbolic", "badge-gestures");
+
+    return page;
+}
+
+// -------------------------------------------------------------
+// PAGE: WIDGETS
+// -------------------------------------------------------------
+
+static GtkWidget *g_widgets_list_box = NULL;
+static GtkWidget *g_cw_title_entry = NULL;
+static GtkWidget *g_cw_cmd_entry = NULL;
+static int g_cw_size_idx = 0;
+static int g_cw_interval_sec = 10;
+
+static void rebuild_widgets_list(void);
+
+static void on_widgets_enabled_toggled(bool active, gpointer user_data) {
+    (void)user_data;
+    g_config.widgets_enabled = active;
+}
+
+static void on_widget_item_toggled(bool active, gpointer user_data) {
+    int idx = GPOINTER_TO_INT(user_data);
+    if (idx >= 0 && idx < g_config.widgets_count) {
+        g_config.widgets[idx].enabled = active;
+    }
+}
+
+static void on_widget_size_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    int idx = GPOINTER_TO_INT(user_data);
+    if (idx >= 0 && idx < g_config.widgets_count) {
+        if (strcmp(g_config.widgets[idx].size, "medium") == 0) {
+            snprintf(g_config.widgets[idx].size, sizeof(g_config.widgets[idx].size), "small");
+        } else {
+            snprintf(g_config.widgets[idx].size, sizeof(g_config.widgets[idx].size), "medium");
+        }
+        settings_schedule_save();
+        rebuild_widgets_list();
+    }
+}
+
+static void on_widget_remove_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    int idx = GPOINTER_TO_INT(user_data);
+    if (idx >= 0 && idx < g_config.widgets_count) {
+        for (int i = idx; i < g_config.widgets_count - 1; i++) {
+            g_config.widgets[i] = g_config.widgets[i + 1];
+        }
+        g_config.widgets_count--;
+        settings_schedule_save();
+        rebuild_widgets_list();
+    }
+}
+
+static void add_widget_entry(const char *type, const char *title, const char *cmd, const char *size, int interval_sec) {
+    if (g_config.widgets_count >= MAX_DESKTOP_WIDGETS) return;
+    int idx = g_config.widgets_count++;
+    memset(&g_config.widgets[idx], 0, sizeof(g_config.widgets[idx]));
+    snprintf(g_config.widgets[idx].type, sizeof(g_config.widgets[idx].type), "%s", type);
+    snprintf(g_config.widgets[idx].title, sizeof(g_config.widgets[idx].title), "%s", title);
+    snprintf(g_config.widgets[idx].command, sizeof(g_config.widgets[idx].command), "%s", cmd ? cmd : "");
+    snprintf(g_config.widgets[idx].size, sizeof(g_config.widgets[idx].size), "%s", size ? size : "small");
+    g_config.widgets[idx].x = 24 + (idx % 3) * 190;
+    g_config.widgets[idx].y = 54 + (idx / 3) * 190;
+    g_config.widgets[idx].interval_sec = interval_sec > 0 ? interval_sec : 10;
+    g_config.widgets[idx].enabled = true;
+    settings_schedule_save();
+    rebuild_widgets_list();
+}
+
+static void on_add_builtin_widget_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    const char *kind = (const char *)user_data;
+    if (strcmp(kind, "batteries") == 0) add_widget_entry("batteries", "Batteries", "", "medium", 10);
+    else if (strcmp(kind, "clock") == 0) add_widget_entry("clock", "Clock", "", "small", 1);
+    else if (strcmp(kind, "calendar") == 0) add_widget_entry("calendar", "Calendar", "", "small", 60);
+    else if (strcmp(kind, "notes") == 0) add_widget_entry("notes", "Quick Notes", "", "medium", 10);
+}
+
+static void on_cw_size_changed(int idx, gpointer user_data) {
+    (void)user_data;
+    g_cw_size_idx = idx;
+}
+
+static void on_cw_interval_changed(double val, gpointer user_data) {
+    (void)user_data;
+    g_cw_interval_sec = (int)lround(val);
+}
+
+static void on_add_custom_widget_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn; (void)user_data;
+    if (!g_cw_title_entry || !g_cw_cmd_entry) return;
+    const char *title = gtk_editable_get_text(GTK_EDITABLE(g_cw_title_entry));
+    const char *cmd = gtk_editable_get_text(GTK_EDITABLE(g_cw_cmd_entry));
+    if (!cmd || !*cmd) return;
+    if (!title || !*title) title = "Custom Widget";
+    add_widget_entry("custom", title, cmd, (g_cw_size_idx == 1) ? "medium" : "small", g_cw_interval_sec);
+    gtk_editable_set_text(GTK_EDITABLE(g_cw_title_entry), "");
+    gtk_editable_set_text(GTK_EDITABLE(g_cw_cmd_entry), "");
+}
+
+static void rebuild_widgets_list(void) {
+    if (!g_widgets_list_box) return;
+    GtkWidget *child = gtk_widget_get_first_child(g_widgets_list_box);
+    while (child) {
+        GtkWidget *next = gtk_widget_get_next_sibling(child);
+        gtk_box_remove(GTK_BOX(g_widgets_list_box), child);
+        child = next;
+    }
+
+    if (g_config.widgets_count == 0) {
+        GtkWidget *empty = gtk_label_new("No desktop widgets added yet.");
+        gtk_widget_add_css_class(empty, "row-subtitle");
+        gtk_widget_set_margin_top(empty, 12);
+        gtk_widget_set_margin_bottom(empty, 12);
+        gtk_box_append(GTK_BOX(g_widgets_list_box), empty);
+        return;
+    }
+
+    for (int i = 0; i < g_config.widgets_count; i++) {
+        GtkWidget *ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_widget_set_valign(ctrl, GTK_ALIGN_CENTER);
+
+        const char *sz_lbl = (strcmp(g_config.widgets[i].size, "medium") == 0) ? "Medium" : "Small";
+        GtkWidget *btn_sz = gtk_button_new_with_label(sz_lbl);
+        gtk_widget_add_css_class(btn_sz, "pill-btn");
+        g_signal_connect(btn_sz, "clicked", G_CALLBACK(on_widget_size_clicked), GINT_TO_POINTER(i));
+        gtk_box_append(GTK_BOX(ctrl), btn_sz);
+
+        GtkWidget *sw = ui_switch(g_config.widgets[i].enabled, on_widget_item_toggled, GINT_TO_POINTER(i));
+        gtk_box_append(GTK_BOX(ctrl), sw);
+
+        GtkWidget *btn_rm = gtk_button_new_from_icon_name("user-trash-symbolic");
+        gtk_widget_add_css_class(btn_rm, "pill-btn");
+        g_signal_connect(btn_rm, "clicked", G_CALLBACK(on_widget_remove_clicked), GINT_TO_POINTER(i));
+        gtk_box_append(GTK_BOX(ctrl), btn_rm);
+
+        char sub[320];
+        if (strcmp(g_config.widgets[i].type, "custom") == 0) {
+            snprintf(sub, sizeof(sub), "Custom • %s • %ds", g_config.widgets[i].command, g_config.widgets[i].interval_sec);
+        } else {
+            snprintf(sub, sizeof(sub), "Type: %s • Drag on desktop to reposition (%d, %d)",
+                     g_config.widgets[i].type, g_config.widgets[i].x, g_config.widgets[i].y);
+        }
+        const char *title = g_config.widgets[i].title[0] ? g_config.widgets[i].title : g_config.widgets[i].type;
+        ui_add_row(g_widgets_list_box, title, sub, ctrl, "view-app-grid-symbolic", "badge-appearance");
+    }
+}
+
+GtkWidget *build_page_widgets(void) {
+    GtkWidget *page = ui_page_container("Widgets", "Glass desktop widgets for batteries & headphones, analog clock, calendar, quick .txt notes, and custom scripts.");
+
+    // General Card
+    GtkWidget *c_gen = ui_card(page, "DESKTOP WIDGETS");
+    GtkWidget *sw_en = ui_switch(g_config.widgets_enabled, on_widgets_enabled_toggled, NULL);
+    ui_add_row(c_gen, "Show Desktop Widgets", "Display interactive glass widgets on the wallpaper (adapts to Light & Dark mode)", sw_en, "view-app-grid-symbolic", "badge-appearance");
+
+    // Active Widgets Card
+    g_widgets_list_box = ui_card(page, "ACTIVE WIDGETS");
+    rebuild_widgets_list();
+
+    // Quick Add Built-in Widgets
+    GtkWidget *c_add = ui_card(page, "ADD BUILT-IN WIDGET");
+    GtkWidget *row_btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_margin_top(row_btns, 8);
+    gtk_widget_set_margin_bottom(row_btns, 8);
+    gtk_widget_set_margin_start(row_btns, 12);
+    gtk_widget_set_margin_end(row_btns, 12);
+
+    const struct { const char *label; const char *kind; } builtins[] = {
+        { "+ Batteries & Headphones", "batteries" },
+        { "+ Analog Clock", "clock" },
+        { "+ Calendar", "calendar" },
+        { "+ Quick Notes (.txt)", "notes" },
+    };
+    for (int i = 0; i < 4; i++) {
+        GtkWidget *b = gtk_button_new_with_label(builtins[i].label);
+        gtk_widget_add_css_class(b, "pill-btn");
+        g_signal_connect(b, "clicked", G_CALLBACK(on_add_builtin_widget_clicked), (gpointer)builtins[i].kind);
+        gtk_box_append(GTK_BOX(row_btns), b);
+    }
+    gtk_box_append(GTK_BOX(c_add), row_btns);
+
+    // Custom Widget Builder Card
+    GtkWidget *c_custom = ui_card(page, "CREATE CUSTOM WIDGET");
+    g_cw_title_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(g_cw_title_entry), "e.g. System Uptime");
+    gtk_widget_set_size_request(g_cw_title_entry, 220, -1);
+    ui_add_row(c_custom, "Widget Title", "Header shown at the top of your custom widget", g_cw_title_entry, "document-edit-symbolic", "badge-appearance");
+
+    g_cw_cmd_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(g_cw_cmd_entry), "e.g. uptime -p || sensors | head -n 4");
+    gtk_widget_set_size_request(g_cw_cmd_entry, 260, -1);
+    ui_add_row(c_custom, "Shell Command", "Command whose output is rendered inside the glass widget", g_cw_cmd_entry, "utilities-terminal-symbolic", "badge-keyboard");
+
+    static const char *const CW_SIZES[] = { "Small (176x176)", "Medium (364x176)", NULL };
+    GtkWidget *dd_sz = ui_dropdown(CW_SIZES, 2, g_cw_size_idx, on_cw_size_changed, NULL);
+    ui_add_row(c_custom, "Widget Size", "Choose compact square or wide medium card", dd_sz, "view-fullscreen-symbolic", "badge-display");
+
+    GtkWidget *sc_iv = ui_scale((double)g_cw_interval_sec, 1.0, 120.0, 1.0, 0, on_cw_interval_changed, NULL);
+    ui_add_row(c_custom, "Refresh Interval (sec)", "How often the command re-runs in the background", sc_iv, "view-refresh-symbolic", "badge-workspaces");
+
+    GtkWidget *btn_add_cw = gtk_button_new_with_label("Add Custom Widget");
+    gtk_widget_add_css_class(btn_add_cw, "pill-btn-primary");
+    g_signal_connect(btn_add_cw, "clicked", G_CALLBACK(on_add_custom_widget_clicked), NULL);
+    ui_add_row(c_custom, "Add to Desktop", "Append this custom widget to your desktop", btn_add_cw, "list-add-symbolic", "badge-appearance");
+
+    return page;
+}
+
 

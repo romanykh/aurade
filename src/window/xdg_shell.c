@@ -1033,7 +1033,7 @@ static void view_apply_geometry(aurade_view_t *view) {
     // assert inside wlr_xdg_toplevel_set_size.
     if (view->width < 240) view->width = 240;
     if (view->height < 180) view->height = 180;
-    if (view->y < TOPBAR_HEIGHT) view->y = TOPBAR_HEIGHT;
+    if (!view->fullscreen && view->y < TOPBAR_HEIGHT) view->y = TOPBAR_HEIGHT;
     if (view->scene_tree) {
         wlr_scene_node_set_position(&view->scene_tree->node, view->x, view->y);
         view_update_workspace_clip(view);
@@ -1569,14 +1569,14 @@ void view_set_fullscreen(aurade_view_t *view, bool fullscreen) {
             view->prev_h = view->height;
         }
         view->fullscreen = true;
-        view->maximized = true;
+        view->maximized = false;
         view->is_tiled = false;
 
-        // "fullscreen size (except topbar, do it like maximized window)"
+        // True fullscreen covers the entire output including topbar and dock.
         view->x = 0;
-        view->y = TOPBAR_HEIGHT;
+        view->y = 0;
         view->width = screen_w;
-        view->height = screen_h - TOPBAR_HEIGHT - bottom_margin;
+        view->height = screen_h;
     } else {
         view->fullscreen = false;
         view->maximized = false;
@@ -1589,6 +1589,8 @@ void view_set_fullscreen(aurade_view_t *view, bool fullscreen) {
                 wlr_xwayland_surface_set_maximized(view->xwayland_surface, false, false);
             }
             workspace_relayout_tiling(server, view->workspace);
+            if (server->topbar) topbar_update_visibility(server->topbar);
+            if (server->dock) dock_update_visibility(server->dock);
             return;
         }
         if (view->prev_w >= 240 && view->prev_h >= 180) {
@@ -1619,6 +1621,8 @@ void view_set_fullscreen(aurade_view_t *view, bool fullscreen) {
         workspace_relayout_tiling(server, view->workspace);
     }
     dock_refresh(server);
+    if (server->topbar) topbar_update_visibility(server->topbar);
+    if (server->dock) dock_update_visibility(server->dock);
 }
 
 void view_minimize(aurade_view_t *view) {
@@ -2083,6 +2087,16 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
                          !view->server->config.dock_enabled;
         int bottom_margin = hide_dock ? 0 : 96;
 
+        int avail_w = screen_w;
+        int avail_h = screen_h - top_margin - bottom_margin;
+        if (avail_h < 180) avail_h = screen_h - top_margin;
+        bool clamped = false;
+        if (view->width > avail_w) { view->width = avail_w; clamped = true; }
+        if (view->height > avail_h) { view->height = avail_h; clamped = true; }
+        if (clamped && view->xdg_toplevel->base->initialized) {
+            wlr_xdg_toplevel_set_size(view->xdg_toplevel, view->width, view->height);
+        }
+
         int center_x = (screen_w - view->width) / 2;
         int center_y = top_margin + ((screen_h - top_margin - bottom_margin) - view->height) / 2;
         if (center_x < 0) center_x = 0;
@@ -2098,10 +2112,11 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
         }
     }
 
-    if (view->y < TOPBAR_HEIGHT) view->y = TOPBAR_HEIGHT;
+    if (!view->fullscreen && view->y < TOPBAR_HEIGHT) view->y = TOPBAR_HEIGHT;
 
     wlr_scene_node_set_position(&view->scene_tree->node, view->x, view->y);
     view_focus(view);
+    if (view->server->topbar) topbar_update_visibility(view->server->topbar);
 
     // Map pop animation (0.78 -> 1.0 with subtle spring overshoot + upward glide)
     view->anim_type = VIEW_ANIM_MAP;

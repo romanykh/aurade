@@ -233,8 +233,11 @@ static void free_closure(gpointer data, GClosure *closure) {
     g_free(data);
 }
 
+bool g_ui_syncing = false;
+
 static void on_switch_notify(GObject *obj, GParamSpec *pspec, gpointer user_data) {
     (void)pspec;
+    if (g_ui_syncing) return;
     switch_closure_t *cl = user_data;
     gboolean active = gtk_switch_get_active(GTK_SWITCH(obj));
     if (cl && cl->cb) {
@@ -261,6 +264,7 @@ typedef struct {
 } scale_closure_t;
 
 static void on_scale_value_changed(GtkRange *range, gpointer user_data) {
+    if (g_ui_syncing) return;
     scale_closure_t *cl = user_data;
     double val = gtk_range_get_value(range);
     if (cl && cl->cb) {
@@ -294,6 +298,7 @@ typedef struct {
 
 static void on_dropdown_notify(GObject *obj, GParamSpec *pspec, gpointer user_data) {
     (void)pspec;
+    if (g_ui_syncing) return;
     dropdown_closure_t *cl = user_data;
     guint idx = gtk_drop_down_get_selected(GTK_DROP_DOWN(obj));
     if (cl && cl->cb) {

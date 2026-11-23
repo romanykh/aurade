@@ -1,38 +1,46 @@
-#!/bin/bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DEPS_DIR="$ROOT_DIR/deps"
 SCENEFX_SRC="$DEPS_DIR/scenefx"
 SCENEFX_BUILD="$SCENEFX_SRC/build"
 LOCAL_PREFIX="$DEPS_DIR/local"
 
-export PKG_CONFIG_PATH="$LOCAL_PREFIX/lib/pkgconfig:$LOCAL_PREFIX/lib64/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:$HOME/.local/lib/pkgconfig:/home/user/AI/local/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+export PKG_CONFIG_PATH="$LOCAL_PREFIX/lib/pkgconfig:$LOCAL_PREFIX/lib64/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:$HOME/.local/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
 
 echo "==> Checking build tools..."
-missing_tools=()
+missing_tools=""
 for cmd in git pkg-config meson ninja gcc; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
-        missing_tools+=("$cmd")
+        missing_tools="$missing_tools $cmd"
     fi
 done
 
-if [ ${#missing_tools[@]} -gt 0 ]; then
-    echo "Error: missing required build tools: ${missing_tools[*]}"
+if [ -n "$missing_tools" ]; then
+    echo "Error: missing required build tools:$missing_tools"
     echo "Install them first, e.g.:"
-    echo "  Arch:   sudo pacman -S git pkgconf meson ninja gcc"
-    echo "  Fedora: sudo dnf install git pkgconf-pkg-config meson ninja-build gcc"
-    echo "  Debian: sudo apt install git pkg-config meson ninja-build build-essential"
+    echo "  Ubuntu/Debian: sudo apt install git pkg-config meson ninja-build build-essential"
+    echo "  Arch:          sudo pacman -S git pkgconf meson ninja gcc"
+    echo "  Fedora:        sudo dnf install git pkgconf-pkg-config meson ninja-build gcc"
+    echo "  openSUSE:      sudo zypper install git pkgconf-pkg-config meson ninja gcc"
+    echo "  Void:          sudo xbps-install -S git pkg-config meson ninja gcc"
+    echo "  Alpine:        sudo apk add git pkgconf meson ninja build-base"
+    echo "  Gentoo:        emerge dev-vcs/git dev-util/pkgconf dev-build/meson dev-build/ninja sys-devel/gcc"
     exit 1
 fi
 
 echo "==> Checking wlroots-0.20..."
 if ! pkg-config --exists wlroots-0.20; then
     echo "Error: wlroots-0.20 development files were not found by pkg-config."
-    echo "Install wlroots 0.20+ first:"
-    echo "  Arch:   sudo pacman -S wlroots0.20"
-    echo "  Fedora: sudo dnf install wlroots-devel"
-    echo "  Debian/Ubuntu: install libwlroots-0.20-dev (or build wlroots 0.20 from source)"
+    echo "Install wlroots 0.20+ development packages first:"
+    echo "  Ubuntu/Debian: sudo apt install libwlroots-0.20-dev (or build wlroots 0.20 from source)"
+    echo "  Arch:          sudo pacman -S wlroots0.20"
+    echo "  Fedora:        sudo dnf install wlroots-devel"
+    echo "  openSUSE:      sudo zypper install wlroots-devel"
+    echo "  Void:          sudo xbps-install -S wlroots0.20-devel"
+    echo "  Alpine:        sudo apk add wlroots-dev"
+    echo "  Gentoo:        emerge gui-libs/wlroots"
     exit 1
 fi
 

@@ -124,8 +124,14 @@ static void xwayland_surface_map(struct wl_listener *listener, void *data) {
             h = 600;
         }
     }
+    int avail_w = screen_w;
+    int avail_h = screen_h - top_margin - bottom_margin;
+    if (avail_h < 180) avail_h = screen_h - top_margin;
+
     if (w < 240) w = 240;
     if (h < 180) h = 180;
+    if (w > avail_w) w = avail_w;
+    if (h > avail_h) h = avail_h;
 
     int x = xsurface->x;
     int y = xsurface->y;

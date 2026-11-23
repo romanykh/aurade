@@ -2,6 +2,7 @@
 #define AURADE_SERVER_H
 
 #include <wayland-server-core.h>
+#include <pthread.h>
 #ifndef WLR_USE_UNSTABLE
 #define WLR_USE_UNSTABLE
 #endif
@@ -65,6 +66,7 @@ typedef enum {
 
 struct aurade_server;
 struct aurade_lockscreen;
+struct aurade_widgets;
 
 typedef enum {
     VIEW_ANIM_NONE = 0,
@@ -308,6 +310,8 @@ typedef struct aurade_server {
 
     // Shell components
     struct aurade_wallpaper *wallpaper;
+    struct aurade_desktop_icons *desktop_icons;
+    struct aurade_widgets *widgets;
     struct aurade_topbar *topbar;
     struct aurade_dock *dock;
     struct aurade_mission_control *mission_control;
@@ -355,6 +359,13 @@ typedef struct aurade_server {
     snap_action_t snap_action;
     cairo_buffer_t *snap_preview_buffer;
     struct wlr_scene_buffer *snap_preview_scene;
+
+    // Sleep / logind lockscreen monitor
+    int sleep_pipe_fd[2];
+    struct wl_event_source *sleep_pipe_source;
+    pthread_t sleep_thread;
+    bool sleep_thread_running;
+    void *sleep_loop;
 } aurade_server_t;
 
 // View operations
@@ -400,6 +411,7 @@ void schedule_all_outputs(aurade_server_t *server);
 void server_update_blur_config(aurade_server_t *server);
 void server_close_overlay(aurade_server_t *server);
 void server_lock_screen(aurade_server_t *server);
+void server_lock_screen_immediate(aurade_server_t *server);
 void server_unlock_screen(aurade_server_t *server);
 void server_cycle_keyboard_layout(aurade_server_t *server);
 void server_set_pointer_constraint(aurade_server_t *server,

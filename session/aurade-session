@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/sh
 # AuraDE Wayland Session Startup Script
 
 export XDG_CURRENT_DESKTOP=AuraDE
@@ -11,10 +11,18 @@ export XCURSOR_THEME=Aura-Circle
 export XCURSOR_SIZE=24
 export XCURSOR_PATH="$HOME/.icons:$HOME/.local/share/icons:/usr/share/icons:/usr/share/pixmaps"
 
-# Sync session environment to D-Bus and systemd user services so portals & apps inherit it
-dbus-update-activation-environment --systemd --all XCURSOR_THEME XCURSOR_SIZE XCURSOR_PATH XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP 2>/dev/null
-systemctl --user import-environment XCURSOR_THEME XCURSOR_SIZE XCURSOR_PATH XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP 2>/dev/null
-systemctl --user start graphical-session.target 2>/dev/null
+# Sync session environment to D-Bus and (when present) systemd user services
+if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+        dbus-update-activation-environment --systemd --all XCURSOR_THEME XCURSOR_SIZE XCURSOR_PATH XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP 2>/dev/null || true
+    else
+        dbus-update-activation-environment --all 2>/dev/null || true
+    fi
+fi
+if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+    systemctl --user import-environment XCURSOR_THEME XCURSOR_SIZE XCURSOR_PATH XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP 2>/dev/null || true
+    systemctl --user start graphical-session.target 2>/dev/null || true
+fi
 
 # GTK3/GTK4 windows draw their own client-side titlebar. WhiteSur rounds the
 # top corners already, but leaves the bottom corners square because GTK does
@@ -37,7 +45,7 @@ elif [ -x /home/user/AI/aura-connect/linux/aura_connect ]; then
     /home/user/AI/aura-connect/linux/aura_connect --daemon >>"$HOME/.cache/aurade/aura-connect.log" 2>&1 &
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 if command -v aurade >/dev/null 2>&1; then
     AURADE_BIN="aurade"
 elif [ -x "$SCRIPT_DIR/../aurade" ]; then

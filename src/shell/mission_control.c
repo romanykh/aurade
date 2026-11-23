@@ -708,14 +708,6 @@ void mission_control_update_progress(aurade_mission_control_t *mc, double progre
         if (mc->server && mc->server->popup_tree) {
             wlr_scene_node_set_enabled(&mc->server->popup_tree->node, true);
         }
-        if (mc->server && mc->server->topbar) {
-            if (mc->server->topbar->scene_buffer) {
-                wlr_scene_node_set_enabled(&mc->server->topbar->scene_buffer->node, true);
-            }
-            if (mc->server->topbar->blur_node) {
-                wlr_scene_node_set_enabled(&mc->server->topbar->blur_node->node, false);
-            }
-        }
         mc_restore_slots_to_desktop(mc);
         wlr_scene_node_set_enabled(&mc->scene_buffer->node, false);
         mc->needs_render = false;
@@ -723,6 +715,9 @@ void mission_control_update_progress(aurade_mission_control_t *mc, double progre
         if (mc->server && !mc->server->gesture_in_progress && !mc->server->gesture_animating) {
             mc->active = false;
             mc->server->gesture_mode = GESTURE_MODE_IDLE;
+        }
+        if (mc->server && mc->server->topbar) {
+            topbar_update_visibility(mc->server->topbar);
         }
         return;
     }
@@ -795,12 +790,7 @@ void mission_control_end(aurade_mission_control_t *mc, bool opened) {
         mc->ws_close_candidate = -1;
         mc->plus_candidate = false;
         if (mc->server && mc->server->topbar) {
-            if (mc->server->topbar->scene_buffer) {
-                wlr_scene_node_set_enabled(&mc->server->topbar->scene_buffer->node, true);
-            }
-            if (mc->server->topbar->blur_node) {
-                wlr_scene_node_set_enabled(&mc->server->topbar->blur_node->node, false);
-            }
+            topbar_update_visibility(mc->server->topbar);
         }
         if (mc->server && mc->server->dock && mc->server->dock->blur_node) {
             wlr_scene_node_set_enabled(&mc->server->dock->blur_node->node,

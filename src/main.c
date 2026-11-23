@@ -3,6 +3,8 @@
 #include "window/workspace.h"
 #include "window/xwayland.h"
 #include "shell/wallpaper.h"
+#include "shell/desktop_icons.h"
+#include "shell/widgets.h"
 #include "shell/topbar.h"
 #include "shell/dock.h"
 #include "shell/mission_control.h"
@@ -17,6 +19,8 @@
 #include "gestures/gesture_engine.h"
 #include <scenefx/render/fx_renderer/fx_renderer.h>
 #include <json-c/json.h>
+#include <gio/gio.h>
+#include <gio/gunixfdlist.h>
 
 #include <xkbcommon/xkbcommon.h>
 #include <wlr/backend/libinput.h>
@@ -33,7 +37,9 @@
 #include <sys/inotify.h>
 #include <limits.h>
 #include <signal.h>
+#if defined(__GLIBC__)
 #include <execinfo.h>
+#endif
 
 // Touchpad travel arrives in 1920x1080 reference pixels (gesture_engine.c).
 // fluid moves the Spaces carousel further than the fingers travel, so one
@@ -54,9 +60,11 @@ static void crash_handler(int sig) {
         char header[128];
         int n = snprintf(header, sizeof(header), "\n=== AuraDE crash: signal %d ===\n", sig);
         if (n > 0) { ssize_t r = write(fd, header, (size_t)n); (void)r; }
+#if defined(__GLIBC__)
         void *frames[64];
         int count = backtrace(frames, 64);
         backtrace_symbols_fd(frames, count, fd);
+#endif
         close(fd);
     }
     signal(sig, SIG_DFL);
@@ -262,6 +270,8 @@ static int config_inotify_handler(int fd, uint32_t mask, void *data) {
     if (server->topbar) {
         topbar_render(server->topbar);
     }
+    if (server->desktop_icons) desktop_icons_apply_config(server->desktop_icons);
+    if (server->widgets) widgets_apply_config(server->widgets);
     if (server->launchpad) launchpad_render(server->launchpad);
     if (server->mission_control) mission_control_render(server->mission_control);
     if (server->control_center) control_center_render(server->control_center);
@@ -283,6 +293,7 @@ static int config_inotify_handler(int fd, uint32_t mask, void *data) {
 static int clock_tick(void *data) {
     aurade_server_t *server = data;
     if (server->topbar) topbar_render(server->topbar);
+    if (server->widgets) widgets_tick_1s(server->widgets);
     if (server->clock_timer) wl_event_source_timer_update(server->clock_timer, 1000);
     return 0;
 }
@@ -429,6 +440,7 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 
     // Resize shell components to output dimensions
     if (server->wallpaper) wallpaper_resize(server->wallpaper, output->width, output->height);
+    if (server->desktop_icons) desktop_icons_resize(server->desktop_icons, output->width, output->height);
     if (server->topbar) topbar_resize(server->topbar, output->width);
     if (server->dock) dock_resize(server->dock, output->width, output->height);
     if (server->mission_control) mission_control_resize(server->mission_control, output->width, output->height);
@@ -471,7 +483,7 @@ static aurade_view_t *server_view_resize_at(aurade_server_t *server, double lx, 
     // Background windows must NEVER intercept cursor or steal clicks from foreground windows.
     aurade_view_t *view = server->focused_view;
     if (!view || view->workspace != server->current_workspace ||
-        view->minimized || view->maximized) {
+        view->minimized || view->maximized || view->fullscreen) {
         return NULL;
     }
 
@@ -1162,6 +1174,9 @@ static void cursor_motion(struct wl_listener *listener, void *data) {
         if (!surface) {
             wlr_seat_pointer_clear_focus(server->seat);
             server_set_pointer_constraint(server, NULL);
+            if (server->seat->drag->source) {
+                wlr_data_source_accept(server->seat->drag->source, 0, "text/uri-list");
+            }
         } else {
             if (server->seat->pointer_state.focused_surface != surface) {
                 wlr_seat_pointer_notify_enter(server->seat, surface, sx, sy);
@@ -1208,10 +1223,32 @@ static void cursor_motion(struct wl_listener *listener, void *data) {
         }
     }
 
+    if (server->desktop_icons &&
+        (desktop_icons_context_menu_open(server->desktop_icons) ||
+         desktop_icons_is_dragging(server->desktop_icons))) {
+        desktop_icons_handle_motion(server->desktop_icons, lx, ly);
+        if (desktop_icons_is_dragging(server->desktop_icons)) {
+            desktop_icons_update_dnd(server->desktop_icons, lx, ly, surface, sx, sy, event->time_msec);
+        }
+        drag_icons_update_position(server);
+        return;
+    }
+
+    if (server->widgets && widgets_is_dragging(server->widgets)) {
+        widgets_handle_motion(server->widgets, lx, ly);
+        return;
+    }
+
     if (!surface) {
         wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
         wlr_seat_pointer_clear_focus(server->seat);
         server_set_pointer_constraint(server, NULL);
+        if (server->widgets) {
+            widgets_handle_motion(server->widgets, lx, ly);
+        }
+        if (server->desktop_icons) {
+            desktop_icons_handle_motion(server->desktop_icons, lx, ly);
+        }
         (void)view;
     } else {
         if (server->seat->pointer_state.focused_surface != surface) {
@@ -1294,7 +1331,7 @@ void server_close_overlay(aurade_server_t *server) {
     close_overlay(server);
 }
 
-void server_lock_screen(aurade_server_t *server) {
+static void server_lock_screen_internal(aurade_server_t *server, bool immediate) {
     if (!server || !server->lockscreen) return;
     if (lockscreen_is_active(server->lockscreen)) return;
 
@@ -1309,8 +1346,20 @@ void server_lock_screen(aurade_server_t *server) {
     wlr_seat_pointer_clear_focus(server->seat);
     wlr_seat_keyboard_clear_focus(server->seat);
 
-    lockscreen_show(server->lockscreen);
+    if (immediate) {
+        lockscreen_show_immediate(server->lockscreen);
+    } else {
+        lockscreen_show(server->lockscreen);
+    }
     schedule_all_outputs(server);
+}
+
+void server_lock_screen(aurade_server_t *server) {
+    server_lock_screen_internal(server, false);
+}
+
+void server_lock_screen_immediate(aurade_server_t *server) {
+    server_lock_screen_internal(server, true);
 }
 
 void server_unlock_screen(aurade_server_t *server) {
@@ -1353,6 +1402,29 @@ static void cursor_button(struct wl_listener *listener, void *data) {
     if (server->screenshot &&
         screenshot_handle_button(server->screenshot, lx, ly, event->button, pressed)) {
         if (pressed) server_dismiss_popups(server);
+        return;
+    }
+
+    if (server->desktop_icons && desktop_icons_context_menu_open(server->desktop_icons)) {
+        desktop_icons_handle_button(server->desktop_icons, lx, ly, event->button, pressed);
+        return;
+    }
+
+    if (!pressed && server->widgets && widgets_is_dragging(server->widgets)) {
+        if (widgets_handle_button(server->widgets, lx, ly, event->button, pressed)) {
+            return;
+        }
+    }
+
+    if (!pressed && server->desktop_icons && desktop_icons_is_dragging(server->desktop_icons)) {
+        struct wlr_surface *drop_surf = NULL;
+        double sx = 0.0, sy = 0.0;
+        server_view_at(server, lx, ly, &drop_surf, &sx, &sy);
+        if (drop_surf) {
+            desktop_icons_drop_on_surface(server->desktop_icons, drop_surf, sx, sy);
+        } else {
+            desktop_icons_handle_button(server->desktop_icons, lx, ly, event->button, pressed);
+        }
         return;
     }
 
@@ -1496,6 +1568,15 @@ static void cursor_button(struct wl_listener *listener, void *data) {
         }
 
         if (forwarded || server->seat->drag) {
+            if (server->seat->drag && server->seat->drag->source && server->desktop_icons) {
+                struct wlr_surface *drop_surf = NULL;
+                double sx = 0.0, sy = 0.0;
+                server_view_at(server, lx, ly, &drop_surf, &sx, &sy);
+                if (!drop_surf) {
+                    desktop_icons_receive_external_drop(server->desktop_icons,
+                                                        server->seat->drag->source, lx, ly);
+                }
+            }
             wlr_seat_pointer_notify_button(server->seat, event->time_msec,
                                            event->button, event->state);
             wlr_seat_pointer_notify_frame(server->seat);
@@ -1614,7 +1695,7 @@ static void cursor_button(struct wl_listener *listener, void *data) {
 
     // The menu bar only responds to primary clicks. Never let a secondary
     // click fall through to a window hidden underneath the bar.
-    if (server->topbar && ly <= server->topbar->height) {
+    if (server->topbar && topbar_is_visible(server->topbar) && ly <= server->topbar->height) {
         if (left) topbar_handle_click(server->topbar, lx, ly);
         server_dismiss_popups(server);
         wlr_seat_pointer_clear_focus(server->seat);
@@ -1738,11 +1819,26 @@ static void cursor_button(struct wl_listener *listener, void *data) {
     unfocus_view(server);
     wlr_seat_pointer_clear_focus(server->seat);
     server_set_pointer_constraint(server, NULL);
+    if (server->widgets &&
+        widgets_handle_button(server->widgets, lx, ly, event->button, pressed)) {
+        return;
+    }
+    if (server->desktop_icons) {
+        desktop_icons_handle_button(server->desktop_icons, lx, ly, event->button, pressed);
+    }
 }
 
 aurade_view_t *server_view_at(aurade_server_t *server, double lx, double ly,
                               struct wlr_surface **surface, double *sx, double *sy) {
+    bool drag_was_enabled = false;
+    if (server->drag_tree) {
+        drag_was_enabled = server->drag_tree->node.enabled;
+        if (drag_was_enabled) wlr_scene_node_set_enabled(&server->drag_tree->node, false);
+    }
     struct wlr_scene_node *node = wlr_scene_node_at(&server->scene->tree.node, lx, ly, sx, sy);
+    if (server->drag_tree && drag_was_enabled) {
+        wlr_scene_node_set_enabled(&server->drag_tree->node, true);
+    }
 
     // The dock and notifications render into oversized transparent buffers.
     // A hit on empty transparent space must not eat clicks meant for windows
@@ -2145,6 +2241,16 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
             if (ext_manager_handle_key(server->ext, sym, mods, pressed)) {
                 return;
             }
+        }
+
+        if (server->widgets && widgets_is_notes_focused(server->widgets) &&
+            widgets_handle_key(server->widgets, sym, keyboard->xkb_state, pressed)) {
+            return;
+        }
+
+        if (server->desktop_icons &&
+            desktop_icons_handle_key(server->desktop_icons, sym, pressed)) {
+            return;
         }
 
         // A screengrab selection is modal: it owns Escape and swallows
@@ -2820,6 +2926,7 @@ void server_handle_gesture_begin(aurade_server_t *server, gesture_action_type_t 
                         (double)(anchor - server->current_workspace) * screen_w;
                     server->current_workspace = anchor;
                     server_update_workspace_positions(server);
+                    if (server->topbar) topbar_update_visibility(server->topbar);
                 }
             }
             server->gesture_base_offset = server->workspace_offset;
@@ -3068,6 +3175,7 @@ void server_handle_gesture_end(aurade_server_t *server, bool cancelled, double v
         server->gesture_mode = GESTURE_MODE_IDLE;
         server_update_workspace_positions(server);
         if (server->dock) dock_update_visibility(server->dock);
+        if (server->topbar) topbar_update_visibility(server->topbar);
         if (old_ws != target_workspace) {
             server_workspace_auto_focus(server);
         }
@@ -3479,6 +3587,268 @@ static void server_init_audio_monitor(aurade_server_t *server, struct wl_event_l
     }
 }
 
+typedef struct {
+    aurade_server_t *server;
+    GDBusConnection *bus;
+    int inhibit_fd;
+} sleep_monitor_ctx_t;
+
+static int sleep_acquire_inhibitor(GDBusConnection *bus) {
+    if (!bus) return -1;
+    GUnixFDList *fd_list = NULL;
+    GVariant *res = g_dbus_connection_call_with_unix_fd_list_sync(
+        bus,
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+        "Inhibit",
+        g_variant_new("(ssss)", "sleep", "AuraDE", "Lock screen before sleep", "delay"),
+        G_VARIANT_TYPE("(h)"),
+        G_DBUS_CALL_FLAGS_NONE,
+        2000,
+        NULL,
+        &fd_list,
+        NULL,
+        NULL);
+    int fd = -1;
+    if (res) {
+        gint32 idx = 0;
+        g_variant_get(res, "(h)", &idx);
+        if (fd_list && idx >= 0 && idx < g_unix_fd_list_get_length(fd_list)) {
+            fd = g_unix_fd_list_get(fd_list, idx, NULL);
+        }
+        g_variant_unref(res);
+    }
+    if (fd_list) g_object_unref(fd_list);
+    return fd;
+}
+
+static void sleep_notify_main(aurade_server_t *server, char cmd) {
+    if (!server || server->sleep_pipe_fd[1] < 0) return;
+    ssize_t r = write(server->sleep_pipe_fd[1], &cmd, 1);
+    (void)r;
+}
+
+static void on_login1_prepare_for_sleep(GDBusConnection *conn,
+                                        const gchar *sender_name,
+                                        const gchar *object_path,
+                                        const gchar *interface_name,
+                                        const gchar *signal_name,
+                                        GVariant *parameters,
+                                        gpointer user_data) {
+    (void)conn; (void)sender_name; (void)object_path;
+    (void)interface_name; (void)signal_name;
+    sleep_monitor_ctx_t *ctx = user_data;
+    if (!ctx || !parameters) return;
+
+    gboolean going_to_sleep = FALSE;
+    g_variant_get(parameters, "(b)", &going_to_sleep);
+    if (going_to_sleep) {
+        sleep_notify_main(ctx->server, 'L');
+        // Allow the compositor main loop a brief moment to render the lockscreen
+        g_usleep(120000);
+        if (ctx->inhibit_fd >= 0) {
+            close(ctx->inhibit_fd);
+            ctx->inhibit_fd = -1;
+        }
+    } else {
+        sleep_notify_main(ctx->server, 'W');
+        if (ctx->inhibit_fd < 0) {
+            ctx->inhibit_fd = sleep_acquire_inhibitor(ctx->bus);
+        }
+    }
+}
+
+static void on_login1_session_signal(GDBusConnection *conn,
+                                     const gchar *sender_name,
+                                     const gchar *object_path,
+                                     const gchar *interface_name,
+                                     const gchar *signal_name,
+                                     GVariant *parameters,
+                                     gpointer user_data) {
+    (void)conn; (void)sender_name; (void)object_path;
+    (void)interface_name; (void)parameters;
+    sleep_monitor_ctx_t *ctx = user_data;
+    if (!ctx || !signal_name) return;
+
+    if (strcmp(signal_name, "Lock") == 0) {
+        sleep_notify_main(ctx->server, 'S');
+    } else if (strcmp(signal_name, "Unlock") == 0) {
+        sleep_notify_main(ctx->server, 'U');
+    }
+}
+
+static void *sleep_monitor_thread(void *arg) {
+    aurade_server_t *server = arg;
+    GMainContext *gctx = g_main_context_new();
+    g_main_context_push_thread_default(gctx);
+    GMainLoop *loop = g_main_loop_new(gctx, FALSE);
+    server->sleep_loop = loop;
+
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, NULL);
+    if (!bus) {
+        fprintf(stderr, "[AuraDE] Sleep monitor: system D-Bus unavailable\n");
+        server->sleep_loop = NULL;
+        g_main_loop_unref(loop);
+        g_main_context_pop_thread_default(gctx);
+        g_main_context_unref(gctx);
+        return NULL;
+    }
+
+    sleep_monitor_ctx_t ctx = {
+        .server = server,
+        .bus = bus,
+        .inhibit_fd = sleep_acquire_inhibitor(bus),
+    };
+
+    guint sub_sleep = g_dbus_connection_signal_subscribe(
+        bus,
+        "org.freedesktop.login1",
+        "org.freedesktop.login1.Manager",
+        "PrepareForSleep",
+        "/org/freedesktop/login1",
+        NULL,
+        G_DBUS_SIGNAL_FLAGS_NONE,
+        on_login1_prepare_for_sleep,
+        &ctx,
+        NULL);
+
+    char session_path[256] = "/org/freedesktop/login1/session/auto";
+    GVariant *sres = g_dbus_connection_call_sync(
+        bus,
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+        "GetSessionByPID",
+        g_variant_new("(u)", (guint32)getpid()),
+        G_VARIANT_TYPE("(o)"),
+        G_DBUS_CALL_FLAGS_NONE,
+        2000,
+        NULL,
+        NULL);
+    if (sres) {
+        const gchar *opath = NULL;
+        g_variant_get(sres, "(&o)", &opath);
+        if (opath && *opath) {
+            snprintf(session_path, sizeof(session_path), "%s", opath);
+        }
+        g_variant_unref(sres);
+    }
+
+    guint sub_lock = g_dbus_connection_signal_subscribe(
+        bus,
+        "org.freedesktop.login1",
+        "org.freedesktop.login1.Session",
+        "Lock",
+        session_path,
+        NULL,
+        G_DBUS_SIGNAL_FLAGS_NONE,
+        on_login1_session_signal,
+        &ctx,
+        NULL);
+
+    guint sub_unlock = g_dbus_connection_signal_subscribe(
+        bus,
+        "org.freedesktop.login1",
+        "org.freedesktop.login1.Session",
+        "Unlock",
+        session_path,
+        NULL,
+        G_DBUS_SIGNAL_FLAGS_NONE,
+        on_login1_session_signal,
+        &ctx,
+        NULL);
+
+    g_main_loop_run(loop);
+
+    if (sub_sleep) g_dbus_connection_signal_unsubscribe(bus, sub_sleep);
+    if (sub_lock) g_dbus_connection_signal_unsubscribe(bus, sub_lock);
+    if (sub_unlock) g_dbus_connection_signal_unsubscribe(bus, sub_unlock);
+    if (ctx.inhibit_fd >= 0) close(ctx.inhibit_fd);
+    g_object_unref(bus);
+
+    server->sleep_loop = NULL;
+    g_main_loop_unref(loop);
+    g_main_context_pop_thread_default(gctx);
+    g_main_context_unref(gctx);
+    return NULL;
+}
+
+static int on_sleep_pipe_readable(int fd, uint32_t mask, void *data) {
+    (void)mask;
+    aurade_server_t *server = data;
+    char buf[64];
+    ssize_t n;
+    bool flushed = false;
+    while ((n = read(fd, buf, sizeof(buf))) > 0) {
+        for (ssize_t i = 0; i < n; i++) {
+            if (buf[i] == 'L' || buf[i] == 'W') {
+                server_lock_screen_immediate(server);
+                flushed = true;
+            } else if (buf[i] == 'S') {
+                server_lock_screen(server);
+                flushed = true;
+            } else if (buf[i] == 'U') {
+                server_unlock_screen(server);
+                flushed = true;
+            }
+        }
+    }
+    if (flushed && server && server->wl_display) {
+        wl_display_flush_clients(server->wl_display);
+    }
+    return 0;
+}
+
+static void server_init_sleep_monitor(aurade_server_t *server, struct wl_event_loop *loop) {
+    server->sleep_pipe_fd[0] = -1;
+    server->sleep_pipe_fd[1] = -1;
+    if (pipe2(server->sleep_pipe_fd, O_NONBLOCK | O_CLOEXEC) < 0) return;
+
+    server->sleep_pipe_source = wl_event_loop_add_fd(
+        loop, server->sleep_pipe_fd[0], WL_EVENT_READABLE, on_sleep_pipe_readable, server);
+    if (!server->sleep_pipe_source) {
+        close(server->sleep_pipe_fd[0]);
+        close(server->sleep_pipe_fd[1]);
+        server->sleep_pipe_fd[0] = -1;
+        server->sleep_pipe_fd[1] = -1;
+        return;
+    }
+
+    if (pthread_create(&server->sleep_thread, NULL, sleep_monitor_thread, server) == 0) {
+        server->sleep_thread_running = true;
+    } else {
+        wl_event_source_remove(server->sleep_pipe_source);
+        server->sleep_pipe_source = NULL;
+        close(server->sleep_pipe_fd[0]);
+        close(server->sleep_pipe_fd[1]);
+        server->sleep_pipe_fd[0] = -1;
+        server->sleep_pipe_fd[1] = -1;
+    }
+}
+
+static void server_finish_sleep_monitor(aurade_server_t *server) {
+    if (server->sleep_loop) {
+        g_main_loop_quit((GMainLoop *)server->sleep_loop);
+    }
+    if (server->sleep_thread_running) {
+        pthread_join(server->sleep_thread, NULL);
+        server->sleep_thread_running = false;
+    }
+    if (server->sleep_pipe_source) {
+        wl_event_source_remove(server->sleep_pipe_source);
+        server->sleep_pipe_source = NULL;
+    }
+    if (server->sleep_pipe_fd[0] >= 0) {
+        close(server->sleep_pipe_fd[0]);
+        server->sleep_pipe_fd[0] = -1;
+    }
+    if (server->sleep_pipe_fd[1] >= 0) {
+        close(server->sleep_pipe_fd[1]);
+        server->sleep_pipe_fd[1] = -1;
+    }
+}
+
 void server_tick_animations(aurade_server_t *server, double dt) {
     // 1. Workspace Carousel Spring Animation
     if (server->workspace_animating) {
@@ -3858,6 +4228,8 @@ int main(int argc, char *argv[]) {
 
     // Create Shell Elements
     server.wallpaper = wallpaper_create(&server);
+    server.desktop_icons = desktop_icons_create(&server);
+    server.widgets = widgets_create(&server);
     server.topbar = topbar_create(&server);
     server.dock = dock_create(&server);
     server.mission_control = mission_control_create(&server);
@@ -3919,6 +4291,7 @@ if (server.config_inotify_fd >= 0) {
     // Restore saved hardware brightness and volume, and subscribe to audio sink change events
     server_restore_hardware_state(&server);
     server_init_audio_monitor(&server, event_loop);
+    server_init_sleep_monitor(&server, event_loop);
 
     // Wayland socket setup
     const char *socket_name = wl_display_add_socket_auto(server.wl_display);
@@ -3953,9 +4326,12 @@ if (server.config_inotify_fd >= 0) {
     if (server.audio_subscribe_source) wl_event_source_remove(server.audio_subscribe_source);
     if (server.audio_subscribe_fd >= 0) close(server.audio_subscribe_fd);
     if (server.audio_subscribe_pid > 0) kill(server.audio_subscribe_pid, SIGTERM);
+    server_finish_sleep_monitor(&server);
 
     server_finish_xwayland(&server);
     if (server.ext) ext_manager_destroy(server.ext);
+    if (server.widgets) widgets_destroy(server.widgets);
+    if (server.desktop_icons) desktop_icons_destroy(server.desktop_icons);
     if (server.keymap) xkb_keymap_unref(server.keymap);
     if (server.notifications) notifications_destroy(server.notifications);
     if (server.lockscreen) lockscreen_destroy(server.lockscreen);

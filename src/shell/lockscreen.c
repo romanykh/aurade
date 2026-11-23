@@ -168,10 +168,9 @@ void lockscreen_resize(aurade_lockscreen_t *ls, int width, int height) {
     ls->needs_render = true;
 }
 
-void lockscreen_show(aurade_lockscreen_t *ls) {
-    if (!ls) return;
-    ls->state = LOCKSCREEN_STATE_LOCKING;
-    ls->progress = 0.0;
+static void lockscreen_prepare_show(aurade_lockscreen_t *ls, lockscreen_state_t state, double progress) {
+    ls->state = state;
+    ls->progress = progress;
     ls->password_len = 0;
     ls->password[0] = '\0';
     ls->error_msg[0] = '\0';
@@ -184,6 +183,19 @@ void lockscreen_show(aurade_lockscreen_t *ls) {
 
     wlr_scene_node_set_enabled(&ls->scene_tree->node, true);
     wlr_scene_node_raise_to_top(&ls->scene_tree->node);
+}
+
+void lockscreen_show(aurade_lockscreen_t *ls) {
+    if (!ls) return;
+    lockscreen_prepare_show(ls, LOCKSCREEN_STATE_LOCKING, 0.0);
+    schedule_all_outputs(ls->server);
+}
+
+void lockscreen_show_immediate(aurade_lockscreen_t *ls) {
+    if (!ls) return;
+    lockscreen_prepare_show(ls, LOCKSCREEN_STATE_LOCKED, 1.0);
+    lockscreen_render(ls);
+    ls->needs_render = false;
     schedule_all_outputs(ls->server);
 }
 
@@ -764,15 +776,24 @@ bool lockscreen_handle_button(aurade_lockscreen_t *ls, double x, double y,
         }
 
         if (hypot(x - ls->btn_sleep_x, y - ls->btn_sleep_y) <= ls->btn_r + 6.0) {
-            app_launch_command("systemctl suspend || loginctl suspend");
+            app_launch_command("loginctl suspend 2>/dev/null || "
+                               "systemctl suspend 2>/dev/null || "
+                               "zzz 2>/dev/null || "
+                               "pm-suspend 2>/dev/null");
             return true;
         }
         if (hypot(x - ls->btn_restart_x, y - ls->btn_restart_y) <= ls->btn_r + 6.0) {
-            app_launch_command("systemctl reboot || reboot");
+            app_launch_command("loginctl reboot 2>/dev/null || "
+                               "systemctl reboot 2>/dev/null || "
+                               "openrc-shutdown -r now 2>/dev/null || "
+                               "reboot 2>/dev/null");
             return true;
         }
         if (hypot(x - ls->btn_power_x, y - ls->btn_power_y) <= ls->btn_r + 6.0) {
-            app_launch_command("systemctl poweroff || poweroff");
+            app_launch_command("loginctl poweroff 2>/dev/null || "
+                               "systemctl poweroff 2>/dev/null || "
+                               "openrc-shutdown -p now 2>/dev/null || "
+                               "poweroff 2>/dev/null");
             return true;
         }
     }

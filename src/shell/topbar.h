@@ -39,6 +39,8 @@ typedef struct aurade_topbar {
     bool hover_nc;
     double clock_x, clock_w;
     bool hover_clock;
+    double bat_x, bat_y, bat_w, bat_h;
+    bool hover_bat;
     double rec_x, rec_y, rec_w, rec_h;
     bool hover_rec;
 
@@ -63,6 +65,19 @@ typedef struct aurade_topbar {
     struct wlr_scene_buffer *power_menu_scene;
     struct wlr_scene_blur *power_menu_blur_node;
 
+    // Battery & Power Mode popover menu
+    bool bat_menu_open;
+    int bat_menu_hover;            // -1 none, 0..2 power modes, 3 settings
+    int bat_profile;               // 0=power-saver, 1=balanced, 2=performance
+    double bat_anim;
+    bool bat_target;
+    uint64_t bat_last_ms;
+    struct wl_event_source *bat_timer;
+    int bat_menu_x;
+    cairo_buffer_t *bat_menu_buffer;
+    struct wlr_scene_buffer *bat_menu_scene;
+    struct wlr_scene_blur *bat_menu_blur_node;
+
     bool needs_render;
     struct wlr_scene_blur *blur_node;
 } aurade_topbar_t;
@@ -70,6 +85,8 @@ typedef struct aurade_topbar {
 aurade_topbar_t *topbar_create(aurade_server_t *server);
 void topbar_resize(aurade_topbar_t *bar, int width);
 void topbar_set_active_app(aurade_topbar_t *bar, const char *title);
+void topbar_update_visibility(aurade_topbar_t *bar);
+bool topbar_is_visible(const aurade_topbar_t *bar);
 void topbar_render(aurade_topbar_t *bar);
 bool topbar_handle_click(aurade_topbar_t *bar, double x, double y);
 bool topbar_handle_motion(aurade_topbar_t *bar, double x, double y);

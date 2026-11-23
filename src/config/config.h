@@ -156,6 +156,32 @@ typedef struct {
 
     // Topbar Widgets
     bool topbar_cpu_temp;
+    bool topbar_battery_percent;
+
+    // Desktop Icons
+    bool desktop_icons_enabled;
+    int desktop_icon_size;
+
+    // Desktop Widgets
+#define MAX_DESKTOP_WIDGETS 16
+    bool widgets_enabled;
+    int widgets_count;
+    struct {
+        char type[24];      // "batteries", "clock", "calendar", "notes", "custom"
+        char title[64];
+        char command[256];  // shell command for "custom" or .txt path for "notes"
+        char size[16];      // "small" (176x176) or "medium" (364x176)
+        int x;
+        int y;
+        int interval_sec;   // refresh interval for "custom"
+        bool enabled;
+    } widgets[MAX_DESKTOP_WIDGETS];
+
+    // Power & Battery Management
+    int power_idle_dim_min;
+    int power_idle_suspend_min;
+    int power_low_battery_pct;
+    char power_lid_action[16];
 
     // Custom Keyboard Shortcuts
     int custom_shortcuts_count;

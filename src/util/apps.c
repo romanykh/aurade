@@ -385,27 +385,50 @@ void apps_scanner_free(desktop_apps_t *list) {
     free(list);
 }
 
+static void app_prepare_child(const char *cwd) {
+    setsid();
+    int devnull = open("/dev/null", O_RDWR);
+    if (devnull >= 0) {
+        dup2(devnull, STDIN_FILENO);
+        dup2(devnull, STDOUT_FILENO);
+        dup2(devnull, STDERR_FILENO);
+        if (devnull > 2) close(devnull);
+    }
+    if (cwd && *cwd) {
+        if (chdir(cwd) != 0) { /* ignore */ }
+    }
+    setenv("XCURSOR_THEME", "Aura-Circle", 1);
+    setenv("XCURSOR_SIZE", "24", 1);
+}
+
 bool app_launch_command(const char *command) {
     if (!command || !*command) return false;
 
     pid_t pid = fork();
     if (pid < 0) return false;
     if (pid == 0) {
-        // Child process
-        setsid();
-        int devnull = open("/dev/null", O_RDWR);
-        if (devnull >= 0) {
-            dup2(devnull, STDIN_FILENO);
-            dup2(devnull, STDOUT_FILENO);
-            dup2(devnull, STDERR_FILENO);
-            if (devnull > 2) close(devnull);
-        }
-        setenv("XCURSOR_THEME", "Aura-Circle", 1);
-        setenv("XCURSOR_SIZE", "24", 1);
+        app_prepare_child(NULL);
         execl("/bin/sh", "sh", "-c", command, (char *)NULL);
         _exit(127);
     }
     return true;
+}
+
+bool app_launch_argv_in_dir(const char *const argv[], const char *cwd) {
+    if (!argv || !argv[0] || !argv[0][0]) return false;
+
+    pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        app_prepare_child(cwd);
+        execvp(argv[0], (char *const *)argv);
+        _exit(127);
+    }
+    return true;
+}
+
+bool app_launch_argv(const char *const argv[]) {
+    return app_launch_argv_in_dir(argv, NULL);
 }
 
 bool app_launch_settings(const char *page) {

@@ -248,6 +248,9 @@ void server_switch_workspace(aurade_server_t *server, int target_workspace, bool
         if (server->dock) {
             dock_update_visibility(server->dock);
         }
+        if (server->topbar) {
+            topbar_update_visibility(server->topbar);
+        }
         schedule_all_outputs(server);
         if (old_ws != target_workspace) {
             server_workspace_auto_focus(server);
@@ -277,6 +280,9 @@ void server_switch_workspace(aurade_server_t *server, int target_workspace, bool
     server_update_workspace_positions(server);
     if (server->dock) {
         dock_update_visibility(server->dock);
+    }
+    if (server->topbar) {
+        topbar_update_visibility(server->topbar);
     }
     schedule_all_outputs(server);
     if (old_ws != target_workspace) {

@@ -74,6 +74,7 @@ void lockscreen_destroy(aurade_lockscreen_t *ls);
 void lockscreen_resize(aurade_lockscreen_t *ls, int width, int height);
 
 void lockscreen_show(aurade_lockscreen_t *ls);
+void lockscreen_show_immediate(aurade_lockscreen_t *ls);
 void lockscreen_unlock(aurade_lockscreen_t *ls);
 
 bool lockscreen_is_active(const aurade_lockscreen_t *ls);

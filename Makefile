@@ -1,7 +1,7 @@
 CC ?= gcc
 PREFIX ?= /usr/local
 DATADIR ?= /usr/share
-CFLAGS ?= -Wall -Wextra -O3 -march=native -pipe -g -D_GNU_SOURCE -DWLR_USE_UNSTABLE -MMD -MP
+CFLAGS ?= -Wall -Wextra -O2 -pipe -g -D_GNU_SOURCE -DWLR_USE_UNSTABLE -MMD -MP
 
 PKG_PATHS := $(CURDIR)/deps/local/lib/pkgconfig:$(CURDIR)/deps/local/lib64/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:$(HOME)/.local/lib/pkgconfig:/home/user/AI/local/lib/pkgconfig:$(PKG_CONFIG_PATH)
 PKGS := scenefx-0.5 wlroots-0.20 wayland-server xkbcommon cairo pangocairo json-c libinput libdrm librsvg-2.0 gio-2.0 gio-unix-2.0 xcb xcb-icccm xcb-ewmh pixman-1
@@ -34,6 +34,8 @@ SRCS = src/main.c \
        src/util/apps.c \
        src/ext/extension.c \
        src/shell/wallpaper.c \
+       src/shell/desktop_icons.c \
+       src/shell/widgets.c \
        src/shell/topbar.c \
        src/shell/dock.c \
        src/shell/mission_control.c \

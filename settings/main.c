@@ -103,10 +103,12 @@ static page_meta_t PAGES[] = {
     { "bluetooth",   "Bluetooth",        "bluetooth-symbolic",                    "badge-bluetooth",   build_page_bluetooth,   NULL, NULL, false },
     { "sound",       "Sound",            "audio-volume-high-symbolic",            "badge-sound",       build_page_sound,       NULL, NULL, false },
     { "display",     "Displays",         "video-display-symbolic",                "badge-display",     build_page_display,     NULL, NULL, false },
+    { "power",       "Battery & Power",  "battery-full-charged-symbolic",         "badge-sound",       build_page_power,       NULL, NULL, false },
     { "workspaces",  "Workspaces",       "view-grid-symbolic",                    "badge-workspaces",  build_page_workspaces,  NULL, NULL, false },
     { "mouse",       "Mouse & Touchpad", "input-mouse-symbolic",                  "badge-mouse",       build_page_mouse,       NULL, NULL, false },
     { "keyboard",    "Keyboard",         "input-keyboard-symbolic",               "badge-keyboard",    build_page_keyboard,    NULL, NULL, false },
     { "appearance",  "Appearance",       "preferences-desktop-wallpaper-symbolic","badge-appearance", build_page_appearance,  NULL, NULL, false },
+    { "widgets",     "Widgets",          "view-app-grid-symbolic",                "badge-appearance", build_page_widgets,     NULL, NULL, false },
     { "blur-glass",  "Blur & Glass",     "applications-graphics-symbolic",        "badge-appearance", build_page_blur_glass,  NULL, NULL, false },
     { "dock",        "Dock",             "view-paged-symbolic",                   "badge-dock",        build_page_dock,        NULL, NULL, false },
     { "gestures",    "Gestures",         "input-touchpad-symbolic",               "badge-gestures",    build_page_gestures,    NULL, NULL, false },
@@ -164,7 +166,15 @@ void settings_reset_defaults(void) {
 
 static void ensure_page_built(int idx) {
     if (idx < 0 || idx >= PAGES_COUNT) return;
-    if (PAGES[idx].built) return;
+    if (PAGES[idx].built) {
+        if (strcmp(PAGES[idx].id, "wifi") == 0 ||
+            strcmp(PAGES[idx].id, "bluetooth") == 0 ||
+            strcmp(PAGES[idx].id, "extensions") == 0) {
+            GtkWidget *fresh = PAGES[idx].builder();
+            gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(PAGES[idx].scroll_widget), fresh);
+        }
+        return;
+    }
 
     GtkWidget *scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);

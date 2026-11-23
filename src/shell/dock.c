@@ -576,6 +576,18 @@ void dock_update_visibility(aurade_dock_t *dock) {
         return;
     }
 
+    if (dock->server) {
+        aurade_view_t *v;
+        wl_list_for_each(v, &dock->server->views, link) {
+            if (v->workspace == dock->server->current_workspace &&
+                !v->minimized && v->fullscreen &&
+                v->scene_tree && v->scene_tree->node.enabled) {
+                dock_request_visible(dock, false);
+                return;
+            }
+        }
+    }
+
     bool over = !dock->hide_target && dock->mouse_over_dock;
 
     if (dock->autohide) {
