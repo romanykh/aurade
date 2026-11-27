@@ -3,6 +3,7 @@
 #include "../shell/mission_control.h"
 #include "../shell/dock.h"
 #include "../shell/topbar.h"
+#include "../shell/widgets.h"
 #include <math.h>
 
 void server_init_workspaces(aurade_server_t *server) {
@@ -196,11 +197,23 @@ void server_update_workspace_positions(aurade_server_t *server) {
         wlr_scene_node_set_enabled(&server->workspace_trees[i]->node, visible);
     }
 
+    int center_ws = (int)llround((double)server->current_workspace -
+                                 server->workspace_offset / (double)screen_w);
     if (server->views.next && server->views.prev) {
         aurade_view_t *view;
         wl_list_for_each(view, &server->views, link) {
-            if (!view->minimized) {
+            if (view->minimized) continue;
+            bool ws_visible = (view->workspace >= 0 && view->workspace < num_ws &&
+                               server->workspace_trees[view->workspace] &&
+                               server->workspace_trees[view->workspace]->node.enabled);
+            bool is_near = (abs(view->workspace - center_ws) <= 1 ||
+                            abs(view->workspace - server->current_workspace) <= 1);
+            if (ws_visible || is_near) {
                 view_update_workspace_clip(view);
+            } else if ((view->blur_node && view->blur_node->node.enabled) ||
+                       (view->settings_sidebar_blur && view->settings_sidebar_blur->node.enabled) ||
+                       (view->settings_content_blur && view->settings_content_blur->node.enabled)) {
+                view_update_blur(view);
             }
         }
     }
@@ -239,6 +252,9 @@ void server_switch_workspace(aurade_server_t *server, int target_workspace, bool
     if (target_workspace == server->current_workspace && !animate) return;
 
     int old_ws = server->current_workspace;
+    if (old_ws != target_workspace && server->widgets) {
+        widgets_unfocus(server->widgets);
+    }
 
     if (!animate) {
         server->current_workspace = target_workspace;

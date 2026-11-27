@@ -20,6 +20,7 @@
 #include <scenefx/types/wlr_scene.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/types/wlr_xdg_decoration_v1.h>
+#include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_pointer_gestures_v1.h>
 #include <wlr/types/wlr_screencopy_v1.h>
 #include <wlr/types/wlr_data_control_v1.h>
@@ -32,6 +33,7 @@
 #include <wlr/types/wlr_xdg_activation_v1.h>
 #include <wlr/types/wlr_relative_pointer_v1.h>
 #include <wlr/types/wlr_pointer_constraints_v1.h>
+#include <wlr/types/wlr_idle_inhibit_v1.h>
 #include <wlr/xwayland.h>
 
 #include "config/config.h"
@@ -114,6 +116,7 @@ typedef struct aurade_view {
     bool maximized;
     bool minimized;
     bool fullscreen;
+    bool pre_fullscreen_maximized;
     bool demands_attention;
     uint64_t tile_order;
     double tile_split_ratio;
@@ -264,6 +267,21 @@ typedef struct aurade_server {
 
     // 1-second clock tick for the menu-bar clock
     struct wl_event_source *clock_timer;
+    struct wl_event_source *low_res_timer;
+    struct wl_event_source *idle_timer;
+    struct wlr_idle_inhibit_manager_v1 *idle_inhibit;
+
+    uint64_t last_activity_ms;
+    bool idle_dimmed;
+    double idle_pre_dim_brightness;
+    bool idle_locked;
+    bool idle_suspended;
+    struct wlr_color_transform *night_light_transform;
+
+    // Compositor-side key repeat for DE-internal text inputs (Notes, Launchpad, Lockscreen)
+    struct wl_event_source *key_repeat_timer;
+    struct wlr_keyboard *repeat_keyboard;
+    uint32_t repeat_keycode;
 
     // System-wide kinetic wheel scroll
     double wheel_vel_x;
@@ -299,14 +317,30 @@ typedef struct aurade_server {
     aurade_view_t *grabbed_neighbor;
     struct wlr_box grab_neighbor_geobox;
 
+    // Layer shell (wlr-layer-shell-v1)
+    struct wlr_layer_shell_v1 *layer_shell;
+    struct wl_listener new_layer_surface;
+    struct wl_list layer_surfaces;
+
     // Shell scene trees
     struct wlr_scene_tree *wallpaper_tree;
+    struct wlr_scene_optimized_blur *optimized_blur;
     struct wlr_scene_tree *shell_tree;
     struct wlr_scene_tree *overlay_tree;
     struct wlr_scene_tree *dock_tree;
     struct wlr_scene_tree *popup_tree;
     struct wlr_scene_tree *drag_tree;
     struct wlr_scene_tree *lock_tree;
+    struct wlr_scene_tree *layer_trees[4];
+
+    // Cached global blur parameters to avoid redundant scene blur invalidations
+    bool blur_data_initialized;
+    int last_blur_passes;
+    int last_blur_radius;
+    float last_blur_noise;
+    float last_blur_brightness;
+    float last_blur_contrast;
+    float last_blur_saturation;
 
     // Shell components
     struct aurade_wallpaper *wallpaper;
@@ -347,6 +381,10 @@ typedef struct aurade_server {
     // Config hot‑reload watcher
     int config_inotify_fd;
     struct wl_event_source *config_inotify_source;
+    // Applications hot-reload watcher
+    int apps_inotify_fd;
+    struct wl_event_source *apps_inotify_source;
+    struct wl_event_source *apps_reload_timer;
 
     // Hardware Session State (Volume, Brightness & Earbuds Protection)
     aurade_session_state_t state;

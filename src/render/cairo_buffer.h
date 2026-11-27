@@ -16,6 +16,7 @@ typedef struct {
     cairo_t *cr;
     int width;
     int height;
+    bool size_changed;
 } cairo_buffer_t;
 
 /**

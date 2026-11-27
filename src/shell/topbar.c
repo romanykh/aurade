@@ -467,23 +467,27 @@ void topbar_update_visibility(aurade_topbar_t *bar) {
                         server->gesture_mode == GESTURE_MODE_MISSION_CONTROL ||
                         server->gesture_mode == GESTURE_MODE_LAUNCHPAD;
 
-    int screen_w = server->screen_width > 0 ? server->screen_width : 1920;
-    int screen_h = server->screen_height > 0 ? server->screen_height : 1080;
-
     bool has_fullscreen = false;
     if (!overlay_open) {
         aurade_view_t *v;
         wl_list_for_each(v, &server->views, link) {
-            if (v->workspace == server->current_workspace &&
+            bool is_mapped = false;
+            if (v->xdg_toplevel) {
+                is_mapped = v->xdg_toplevel->base &&
+                            v->xdg_toplevel->base->surface &&
+                            v->xdg_toplevel->base->surface->mapped;
+            } else if (v->xwayland_surface) {
+                is_mapped = v->xwayland_surface->surface &&
+                            v->xwayland_surface->surface->mapped;
+            }
+            if (is_mapped &&
+                v->workspace == server->current_workspace &&
                 !v->minimized &&
+                v->fullscreen &&
                 v->anim_type != VIEW_ANIM_MINIMIZE &&
                 v->anim_type != VIEW_ANIM_CLOSE) {
-                bool covers_screen = (v->x <= 0 && v->y <= 0 &&
-                                      v->width >= screen_w && v->height >= screen_h);
-                if (v->fullscreen || covers_screen) {
-                    has_fullscreen = true;
-                    break;
-                }
+                has_fullscreen = true;
+                break;
             }
         }
     }
@@ -503,6 +507,17 @@ void topbar_update_visibility(aurade_topbar_t *bar) {
             }
         }
         schedule_all_outputs(server);
+    } else if (!bar->slide_animating) {
+        bool visible = !has_fullscreen;
+        int y = visible ? 0 : -bar->height;
+        bar->hide_anim = visible ? 0.0 : 1.0;
+        wlr_scene_node_set_position(&bar->scene_buffer->node, 0, y);
+        wlr_scene_node_set_enabled(&bar->scene_buffer->node, visible);
+        if (bar->blur_node) {
+            wlr_scene_node_set_position(&bar->blur_node->node, 0, y);
+            bool tb_blur = visible && (server->config.glass_topbar.blur > 0.01 || server->config.glass_topbar.liquid_glass);
+            wlr_scene_node_set_enabled(&bar->blur_node->node, tb_blur);
+        }
     }
 }
 

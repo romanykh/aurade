@@ -4,10 +4,12 @@
 #include "../server.h"
 #include "../render/cairo_buffer.h"
 #include <wlr/types/wlr_pointer.h>
+#include <pthread.h>
 
 #define LAUNCHPAD_MAX_FOLDER_ITEMS 128
-#define LAUNCHPAD_MAX_ITEMS 512
-#define LAUNCHPAD_MAX_FILTERED 512
+#define LAUNCHPAD_MAX_ITEMS        512
+#define LAUNCHPAD_MAX_FILTERED     512
+#define LAUNCHPAD_MAX_FILE_RESULTS 16
 
 typedef enum {
     LP_ITEM_APP = 0,
@@ -27,6 +29,13 @@ typedef struct lp_item {
     lp_folder_t *folder;
 } lp_item_t;
 
+typedef struct {
+    char name[128];
+    char display_path[256];
+    char full_path[512];
+    bool is_dir;
+} lp_file_result_t;
+
 typedef enum {
     DROP_TARGET_NONE = 0,
     DROP_TARGET_REORDER,
@@ -38,10 +47,12 @@ typedef struct aurade_launchpad {
     aurade_server_t *server;
     cairo_buffer_t *buffer;
 
-    // Hardware-accelerated GPU zoom & fade animation
+    // Scene graph nodes
     struct wlr_scene_tree *tree;
     struct wlr_scene_buffer *bg_scene_buffer;
     struct wlr_scene_buffer *fg_scene_buffer;
+    struct wlr_scene_rect *dim_rect;
+    struct wlr_scene_blur *win_blur_node;
 
     int screen_width, screen_height;
     bool active;
@@ -65,9 +76,22 @@ typedef struct aurade_launchpad {
     lp_item_t items[LAUNCHPAD_MAX_ITEMS];
     int item_count;
 
-    // Filtered items (for rendering the active search or current page)
+    // Filtered items (for active search or current grid)
     lp_item_t filtered_items[LAUNCHPAD_MAX_FILTERED];
     int filtered_count;
+
+    // Background file search results (when search_query is non-empty)
+    pthread_mutex_t file_lock;
+    lp_file_result_t file_results[LAUNCHPAD_MAX_FILE_RESULTS];
+    int file_count;
+    bool file_search_dirty;
+    uint64_t file_search_seq;
+
+    // Keyboard selection in search mode (-1 = none)
+    int search_sel_idx;
+    int hovered_file_idx;
+    bool hover_theme_btn;
+    bool hover_clear_btn;
 
     // Open folder modal view state
     lp_folder_t *open_folder;
@@ -77,7 +101,7 @@ typedef struct aurade_launchpad {
     char folder_rename_buf[64];
     int hovered_folder_app_idx;
 
-    // Folder vertical scroll state (kinetic + elastic overscroll)
+    // Folder vertical scroll state
     double folder_scroll_y;
     double folder_target_scroll_y;
     double folder_scroll_vel_y;
@@ -87,12 +111,12 @@ typedef struct aurade_launchpad {
     double folder_drag_start_scroll_y;
 
     // Folder opening & closing spring animation
-    double folder_anim_progress; // 0.0 (closed) to 1.0 (fully open)
-    double folder_anim_target;   // 0.0 or 1.0
+    double folder_anim_progress;
+    double folder_anim_target;
     bool folder_animating;
     spring_simulation_t folder_spring;
 
-    // Hardware-accelerated folder modal overlay
+    // Folder modal overlay
     struct wlr_scene_rect *folder_dim_rect;
     cairo_buffer_t *folder_buffer;
     struct wlr_scene_buffer *folder_scene_buffer;
@@ -110,6 +134,7 @@ typedef struct aurade_launchpad {
     lp_folder_t *drag_folder_candidate;
     int drag_source_idx;
     bool drag_from_folder;
+    lp_folder_t *drag_source_folder;
     desktop_app_t *dragged_app;
     lp_folder_t *dragged_folder;
     double drag_start_x, drag_start_y;
@@ -118,8 +143,24 @@ typedef struct aurade_launchpad {
     lp_drop_action_t drop_action;
     int drop_target_idx;
     uint64_t drag_edge_hover_time_ms;
+    bool drag_preview_over_dock;
     cairo_buffer_t *drag_buffer;
     struct wlr_scene_buffer *drag_scene_buffer;
+
+    // Pre-rendered transparent page surfaces (icons + labels) for fast animations
+    cairo_surface_t *page_cache[32];
+    bool page_cache_valid[32];
+    int page_cache_w, page_cache_h;
+    bool page_cache_window_mode;
+    bool page_cache_dark;
+
+    // Pre-rendered static background + search bar + theme pill for zero-overhead page swipes
+    cairo_surface_t *chrome_cache;
+    bool chrome_cache_valid;
+    int chrome_cache_w, chrome_cache_h;
+    bool chrome_cache_window_mode;
+    bool chrome_cache_dark;
+    bool chrome_cache_hover_theme;
 } aurade_launchpad_t;
 
 aurade_launchpad_t *launchpad_create(aurade_server_t *server);

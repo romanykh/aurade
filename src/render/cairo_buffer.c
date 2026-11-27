@@ -80,6 +80,7 @@ void cairo_buffer_resize(cairo_buffer_t *buf, int width, int height) {
 
     buf->base.width = width;
     buf->base.height = height;
+    buf->size_changed = true;
 }
 
 void cairo_buffer_clear(cairo_buffer_t *buf) {
@@ -93,12 +94,23 @@ void cairo_buffer_clear(cairo_buffer_t *buf) {
 void cairo_buffer_apply_to_scene(cairo_buffer_t *buf, struct wlr_scene_buffer *scene_buf) {
     if (!buf || !scene_buf) return;
     cairo_surface_flush(buf->surface);
+    if (buf->size_changed) {
+        wlr_scene_buffer_set_buffer(scene_buf, NULL);
+        buf->size_changed = false;
+    }
     wlr_scene_buffer_set_buffer_with_damage(scene_buf, &buf->base, NULL);
 }
 
 void cairo_buffer_apply_to_scene_damage(cairo_buffer_t *buf, struct wlr_scene_buffer *scene_buf,
                                         int x, int y, int w, int h) {
     if (!buf || !scene_buf) return;
+    if (buf->size_changed) {
+        wlr_scene_buffer_set_buffer(scene_buf, NULL);
+        buf->size_changed = false;
+        cairo_surface_flush(buf->surface);
+        wlr_scene_buffer_set_buffer_with_damage(scene_buf, &buf->base, NULL);
+        return;
+    }
     cairo_surface_flush(buf->surface);
     if (w <= 0 || h <= 0) {
         wlr_scene_buffer_set_buffer_with_damage(scene_buf, &buf->base, NULL);
@@ -129,7 +141,7 @@ void draw_rounded_rect(cairo_t *cr, double x, double y, double w, double h, doub
     cairo_close_path(cr);
 }
 
-static double s_glass_light = 0.50;
+static double s_glass_light = 1.00;
 
 void draw_refractive_glass_rim(cairo_t *cr, double x, double y, double w, double h,
                                double r, double edge_a) {
@@ -145,40 +157,40 @@ void draw_refractive_glass_rim(cairo_t *cr, double x, double y, double w, double
     draw_rounded_rect(cr, x, y, w, h, r);
     cairo_clip(cr);
 
-    // Deep refractive halo (width 5.0px) - reduced 80%
+    // Deep refractive halo (width 6.0px)
     cairo_pattern_t *inner_cushion = cairo_pattern_create_linear(x, y, x + w, y + h);
-    cairo_pattern_add_color_stop_rgba(inner_cushion, 0.0, 1.0, 1.0, 1.0, 0.08 * edge_a);
-    cairo_pattern_add_color_stop_rgba(inner_cushion, 0.35, 1.0, 1.0, 1.0, 0.05 * edge_a);
-    cairo_pattern_add_color_stop_rgba(inner_cushion, 0.70, 1.0, 1.0, 1.0, 0.03 * edge_a);
-    cairo_pattern_add_color_stop_rgba(inner_cushion, 1.0, 1.0, 1.0, 1.0, 0.015 * edge_a);
+    cairo_pattern_add_color_stop_rgba(inner_cushion, 0.0, 1.0, 1.0, 1.0, 0.26 * edge_a);
+    cairo_pattern_add_color_stop_rgba(inner_cushion, 0.35, 1.0, 1.0, 1.0, 0.15 * edge_a);
+    cairo_pattern_add_color_stop_rgba(inner_cushion, 0.70, 1.0, 1.0, 1.0, 0.09 * edge_a);
+    cairo_pattern_add_color_stop_rgba(inner_cushion, 1.0, 1.0, 1.0, 1.0, 0.05 * edge_a);
 
     draw_rounded_rect(cr, x, y, w, h, r);
     cairo_set_source(cr, inner_cushion);
-    cairo_set_line_width(cr, 5.0);
+    cairo_set_line_width(cr, 6.0);
     cairo_stroke(cr);
     cairo_pattern_destroy(inner_cushion);
 
-    // Secondary tighter rim (width 2.0px) - reduced 80%
+    // Secondary tighter rim (width 2.2px)
     cairo_pattern_t *inner_bright = cairo_pattern_create_linear(x, y, x + w, y + h);
-    cairo_pattern_add_color_stop_rgba(inner_bright, 0.0, 1.0, 1.0, 1.0, 0.11 * edge_a);
-    cairo_pattern_add_color_stop_rgba(inner_bright, 0.35, 1.0, 1.0, 1.0, 0.06 * edge_a);
-    cairo_pattern_add_color_stop_rgba(inner_bright, 0.70, 1.0, 1.0, 1.0, 0.04 * edge_a);
-    cairo_pattern_add_color_stop_rgba(inner_bright, 1.0, 1.0, 1.0, 1.0, 0.02 * edge_a);
+    cairo_pattern_add_color_stop_rgba(inner_bright, 0.0, 1.0, 1.0, 1.0, 0.36 * edge_a);
+    cairo_pattern_add_color_stop_rgba(inner_bright, 0.35, 1.0, 1.0, 1.0, 0.20 * edge_a);
+    cairo_pattern_add_color_stop_rgba(inner_bright, 0.70, 1.0, 1.0, 1.0, 0.12 * edge_a);
+    cairo_pattern_add_color_stop_rgba(inner_bright, 1.0, 1.0, 1.0, 1.0, 0.06 * edge_a);
 
     draw_rounded_rect(cr, x, y, w, h, r);
     cairo_set_source(cr, inner_bright);
-    cairo_set_line_width(cr, 2.0);
+    cairo_set_line_width(cr, 2.2);
     cairo_stroke(cr);
     cairo_pattern_destroy(inner_bright);
 
     cairo_reset_clip(cr);
 
-    // --- 2. Crisp Outer Specular Boundary Hairline (1px on boundary) - reduced 80% ---
+    // --- 2. Crisp Outer Specular Boundary Hairline (1px on boundary) ---
     cairo_pattern_t *outer_rim = cairo_pattern_create_linear(x, y, x + w, y + h);
-    cairo_pattern_add_color_stop_rgba(outer_rim, 0.0, 1.0, 1.0, 1.0, 0.14 * edge_a);
-    cairo_pattern_add_color_stop_rgba(outer_rim, 0.35, 1.0, 1.0, 1.0, 0.07 * edge_a);
-    cairo_pattern_add_color_stop_rgba(outer_rim, 0.70, 1.0, 1.0, 1.0, 0.04 * edge_a);
-    cairo_pattern_add_color_stop_rgba(outer_rim, 1.0, 1.0, 1.0, 1.0, 0.02 * edge_a);
+    cairo_pattern_add_color_stop_rgba(outer_rim, 0.0, 1.0, 1.0, 1.0, 0.52 * edge_a);
+    cairo_pattern_add_color_stop_rgba(outer_rim, 0.35, 1.0, 1.0, 1.0, 0.26 * edge_a);
+    cairo_pattern_add_color_stop_rgba(outer_rim, 0.70, 1.0, 1.0, 1.0, 0.14 * edge_a);
+    cairo_pattern_add_color_stop_rgba(outer_rim, 1.0, 1.0, 1.0, 1.0, 0.08 * edge_a);
 
     draw_rounded_rect(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, r > 0.5 ? r - 0.5 : r);
     cairo_set_source(cr, outer_rim);
@@ -186,30 +198,30 @@ void draw_refractive_glass_rim(cairo_t *cr, double x, double y, double w, double
     cairo_stroke(cr);
     cairo_pattern_destroy(outer_rim);
 
-    // --- 3. Top Specular Crest Arc (sharp micro-bevel catching key light) - reduced 80% ---
+    // --- 3. Top Specular Crest Arc (sharp micro-bevel catching key light) ---
     if (w > 2.0 * r) {
         cairo_new_path(cr);
         cairo_move_to(cr, x + r, y + 0.5);
         cairo_line_to(cr, x + w - r, y + 0.5);
         cairo_pattern_t *crest = cairo_pattern_create_linear(x + r, y, x + w - r, y);
-        cairo_pattern_add_color_stop_rgba(crest, 0.0, 1.0, 1.0, 1.0, 0.05 * edge_a);
-        cairo_pattern_add_color_stop_rgba(crest, 0.5, 1.0, 1.0, 1.0, 0.15 * edge_a);
-        cairo_pattern_add_color_stop_rgba(crest, 1.0, 1.0, 1.0, 1.0, 0.05 * edge_a);
+        cairo_pattern_add_color_stop_rgba(crest, 0.0, 1.0, 1.0, 1.0, 0.18 * edge_a);
+        cairo_pattern_add_color_stop_rgba(crest, 0.5, 1.0, 1.0, 1.0, 0.56 * edge_a);
+        cairo_pattern_add_color_stop_rgba(crest, 1.0, 1.0, 1.0, 1.0, 0.18 * edge_a);
         cairo_set_source(cr, crest);
-        cairo_set_line_width(cr, 1.0);
+        cairo_set_line_width(cr, 1.2);
         cairo_stroke(cr);
         cairo_pattern_destroy(crest);
     }
 
-    // --- 4. Bottom Refraction Meniscus Arc (curved light gathering on bottom edge) - reduced 80% ---
+    // --- 4. Bottom Refraction Meniscus Arc (curved light gathering on bottom edge) ---
     if (w > 2.0 * r) {
         cairo_new_path(cr);
         cairo_move_to(cr, x + r, y + h - 0.5);
         cairo_line_to(cr, x + w - r, y + h - 0.5);
         cairo_pattern_t *meniscus = cairo_pattern_create_linear(x + r, y + h, x + w - r, y + h);
-        cairo_pattern_add_color_stop_rgba(meniscus, 0.0, 1.0, 1.0, 1.0, 0.015 * edge_a);
-        cairo_pattern_add_color_stop_rgba(meniscus, 0.5, 1.0, 1.0, 1.0, 0.07 * edge_a);
-        cairo_pattern_add_color_stop_rgba(meniscus, 1.0, 1.0, 1.0, 1.0, 0.015 * edge_a);
+        cairo_pattern_add_color_stop_rgba(meniscus, 0.0, 1.0, 1.0, 1.0, 0.06 * edge_a);
+        cairo_pattern_add_color_stop_rgba(meniscus, 0.5, 1.0, 1.0, 1.0, 0.26 * edge_a);
+        cairo_pattern_add_color_stop_rgba(meniscus, 1.0, 1.0, 1.0, 1.0, 0.06 * edge_a);
         cairo_set_source(cr, meniscus);
         cairo_set_line_width(cr, 1.0);
         cairo_stroke(cr);
@@ -250,7 +262,7 @@ bool cairo_buffer_get_liquid_glass_enabled(void) {
 
 void cairo_buffer_set_glass_light(double intensity) {
     if (intensity < 0.0) intensity = 0.0;
-    if (intensity > 2.0) intensity = 2.0;
+    if (intensity > 4.0) intensity = 4.0;
     s_glass_light = intensity;
 }
 
@@ -486,8 +498,8 @@ void draw_glass_panel_at(cairo_t *cr, double x, double y, double w, double h, do
             if (sheen_h > 45.0) sheen_h = 45.0;
             if (sheen_h < 4.0) sheen_h = 4.0;
             cairo_pattern_t *sheen = cairo_pattern_create_linear(x, y, x, y + sheen_h);
-            cairo_pattern_add_color_stop_rgba(sheen, 0.0, 1.0, 1.0, 1.0, 0.035 * edge_a);
-            cairo_pattern_add_color_stop_rgba(sheen, 0.6, 1.0, 1.0, 1.0, 0.01 * edge_a);
+            cairo_pattern_add_color_stop_rgba(sheen, 0.0, 1.0, 1.0, 1.0, 0.14 * edge_a * s_glass_light);
+            cairo_pattern_add_color_stop_rgba(sheen, 0.6, 1.0, 1.0, 1.0, 0.04 * edge_a * s_glass_light);
             cairo_pattern_add_color_stop_rgba(sheen, 1.0, 1.0, 1.0, 1.0, 0.0);
             cairo_rectangle(cr, x, y, w, sheen_h);
             cairo_set_source(cr, sheen);

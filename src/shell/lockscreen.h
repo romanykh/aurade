@@ -26,6 +26,7 @@ typedef struct aurade_lockscreen {
     aurade_server_t *server;
     cairo_buffer_t *buffer;
     struct wlr_scene_tree *scene_tree;
+    struct wlr_scene_buffer *bg_scene_buffer;
     struct wlr_scene_buffer *scene_buffer;
 
     int width, height;

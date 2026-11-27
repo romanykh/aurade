@@ -649,11 +649,13 @@ static void on_brightness_changed(double val, gpointer user_data) {
 
 static void on_night_light_toggled(bool active, gpointer user_data) {
     (void)user_data;
+    g_config.night_light = active;
     gsettings_set_bool("org.gnome.settings-daemon.plugins.color", "night-light-enabled", active);
 }
 
 static void on_night_light_temp_changed(double val, gpointer user_data) {
     (void)user_data;
+    g_config.night_light_temp = (int)val;
     gsettings_set_int("org.gnome.settings-daemon.plugins.color", "night-light-temperature", (int)val);
 }
 
@@ -748,12 +750,13 @@ GtkWidget *build_page_display(void) {
 
     // Night Light Card
     GtkWidget *c_nl = ui_card(page, "NIGHT LIGHT");
-    bool nl_active = gsettings_get_bool("org.gnome.settings-daemon.plugins.color", "night-light-enabled", false);
+    bool nl_active = g_config.night_light;
     GtkWidget *sw_nl = ui_switch(nl_active, on_night_light_toggled, NULL);
     ui_add_row(c_nl, "Night Light", "Makes screen colours warmer to help prevent eye strain", sw_nl, "weather-clear-night-symbolic", "badge-display");
 
-    int cur_temp = gsettings_get_int("org.gnome.settings-daemon.plugins.color", "night-light-temperature", 3500);
-    GtkWidget *sc_temp = ui_scale(cur_temp >= 1000 && cur_temp <= 6500 ? cur_temp : 3500, 1700.0, 5000.0, 100.0, 0, on_night_light_temp_changed, NULL);
+    int cur_temp = g_config.night_light_temp;
+    GtkWidget *sc_temp = ui_scale(cur_temp >= 1700 && cur_temp <= 6500 ? cur_temp : 3500, 1700.0, 5000.0, 100.0, 0, on_night_light_temp_changed, NULL);
+    gtk_widget_set_size_request(sc_temp, 160, -1);
     ui_add_row(c_nl, "Color Temperature", "Warmer colours reduce blue light emission", sc_temp, "preferences-system-symbolic", "badge-display");
 
     // Display Scaling Card
@@ -1397,10 +1400,18 @@ static void on_desktop_icon_size_changed(double val, gpointer user_data) {
     g_config.desktop_icon_size = (int)lround(val);
 }
 
+static void on_launchpad_style_changed(int idx, gpointer user_data) {
+    (void)user_data;
+    snprintf(g_config.launchpad_style, sizeof(g_config.launchpad_style), "%s",
+             (idx == 1) ? "fullscreen" : "window");
+}
+
 static void on_blur_radius_changed(double val, gpointer user_data) { (void)user_data; g_config.blur_radius = (int)lround(val); }
 static void on_blur_passes_changed(double val, gpointer user_data) { (void)user_data; g_config.blur_passes = (int)lround(val); }
 static void on_blur_saturation_changed(double val, gpointer user_data) { (void)user_data; g_config.blur_saturation = val; }
 static void on_glass_light_changed(double val, gpointer user_data) { (void)user_data; g_config.glass_light = val; }
+static void on_glass_bezel_changed(double val, gpointer user_data) { (void)user_data; g_config.glass_bezel = val; }
+static void on_glass_refraction_changed(double val, gpointer user_data) { (void)user_data; g_config.glass_refraction = val; }
 
 // Running Windows Opacity Helpers
 static void populate_running_windows(GtkWidget *card);
@@ -1677,6 +1688,13 @@ GtkWidget *build_page_appearance(void) {
     GtkWidget *sc_di_sz = ui_scale((double)g_config.desktop_icon_size, 32.0, 96.0, 4.0, 0, on_desktop_icon_size_changed, NULL);
     ui_add_row(c_di, "Icon Size", "Adjust desktop icon size in pixels (32–96 px)", sc_di_sz, "zoom-in-symbolic", "badge-appearance");
 
+    // Launchpad Theme Card
+    GtkWidget *c_lp = ui_card(page, "LAUNCHPAD");
+    static const char *const LP_STYLES[] = { "Compact Glass Window", "Fullscreen Menu", NULL };
+    int lp_idx = (strcmp(g_config.launchpad_style, "fullscreen") == 0) ? 1 : 0;
+    GtkWidget *dd_lp = ui_dropdown(LP_STYLES, 2, lp_idx, on_launchpad_style_changed, NULL);
+    ui_add_row(c_lp, "Launchpad Theme", "Choose between a floating glass window or classic fullscreen app launcher", dd_lp, "view-app-grid-symbolic", "badge-appearance");
+
     return page;
 }
 
@@ -1702,6 +1720,13 @@ static void on_elem_liquid_glass_toggled(bool active, gpointer user_data) {
 GtkWidget *build_page_blur_glass(void) {
     GtkWidget *page = ui_page_container("Blur & Glass", "Per-element opacity, frosted blur, Liquid Glass refraction, and optical tuning.");
 
+    GtkWidget *perf_note = gtk_label_new("Blur and liquid glass effects increase GPU load and power consumption. Disable these options on lower-end hardware to maintain smooth performance.");
+    gtk_label_set_xalign(GTK_LABEL(perf_note), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(perf_note), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(perf_note), PANGO_WRAP_WORD_CHAR);
+    gtk_widget_add_css_class(perf_note, "subtitle");
+    gtk_box_append(GTK_BOX(page), perf_note);
+
     // Optical Blur Tuning Card
     GtkWidget *c_opt = ui_card(page, "OPTICAL BLUR TUNING");
     GtkWidget *sc_rad = ui_scale(g_config.blur_radius > 0 ? g_config.blur_radius : 3, 1, 8, 1, 0, on_blur_radius_changed, NULL);
@@ -1713,8 +1738,14 @@ GtkWidget *build_page_blur_glass(void) {
     GtkWidget *sc_sat = ui_scale(g_config.blur_saturation > 0.1 ? g_config.blur_saturation : 1.25, 0.50, 2.00, 0.05, 2, on_blur_saturation_changed, NULL);
     ui_add_row(c_opt, "Vibrancy Saturation", "Color vibrance and saturation enhancement for backdrop lighting", sc_sat, "color-management-symbolic", "badge-appearance");
 
-    GtkWidget *sc_light = ui_scale(g_config.glass_light >= 0.0 ? g_config.glass_light : 0.50, 0.00, 2.00, 0.05, 2, on_glass_light_changed, NULL);
-    ui_add_row(c_opt, "Glass Light", "Specular rim glow and surface sheen on glass elements (0.00 = off, 2.00 = strong)", sc_light, "weather-clear-symbolic", "badge-appearance");
+    GtkWidget *sc_light = ui_scale(g_config.glass_light >= 0.0 ? g_config.glass_light : 1.00, 0.00, 4.00, 0.10, 2, on_glass_light_changed, NULL);
+    ui_add_row(c_opt, "Glass Effect", "Refractive edge rim, specular crest, and surface sheen on glass elements (0.00 = off, 4.00 = ultra)", sc_light, "weather-clear-symbolic", "badge-appearance");
+
+    GtkWidget *sc_bezel = ui_scale(g_config.glass_bezel >= 4.0 ? g_config.glass_bezel : 28.0, 4.0, 64.0, 2.0, 0, on_glass_bezel_changed, NULL);
+    ui_add_row(c_opt, "Glass Distortion Zone", "Width in pixels of the curved refraction band along glass edges (4 = thin, 64 = wide)", sc_bezel, "zoom-in-symbolic", "badge-appearance");
+
+    GtkWidget *sc_refract = ui_scale(g_config.glass_refraction >= 0.0 ? g_config.glass_refraction : 22.0, 0.0, 48.0, 2.0, 0, on_glass_refraction_changed, NULL);
+    ui_add_row(c_opt, "Glass Refraction", "Strength of edge lens bending and optical distortion (0 = flat, 48 = extreme)", sc_refract, "applications-graphics-symbolic", "badge-appearance");
 
     // Per-element Opacity, Blur & Liquid Glass Cards
     struct {
@@ -2615,6 +2646,16 @@ static void on_pwr_topbar_pct_toggled(bool active, gpointer user_data) {
     g_config.topbar_battery_percent = active;
 }
 
+static void on_pwr_low_res_toggled(bool active, gpointer user_data) {
+    (void)user_data;
+    g_config.low_resources_mode = active;
+}
+
+static void on_pwr_low_res_auto_toggled(bool active, gpointer user_data) {
+    (void)user_data;
+    g_config.low_resources_auto_battery = active;
+}
+
 static void on_pwr_charge_limit_changed(int idx, gpointer user_data) {
     const char *bat_dir = (const char *)user_data;
     static const int limits[4] = { 60, 80, 90, 100 };
@@ -2633,6 +2674,14 @@ static void on_pwr_dim_changed(int idx, gpointer user_data) {
     if (idx >= 0 && idx < 6) {
         g_config.power_idle_dim_min = vals[idx];
         gsettings_set_bool("org.gnome.settings-daemon.plugins.power", "idle-dim", vals[idx] > 0);
+    }
+}
+
+static void on_pwr_lock_changed(int idx, gpointer user_data) {
+    (void)user_data;
+    static const int vals[7] = { 0, 1, 2, 5, 10, 15, 30 };
+    if (idx >= 0 && idx < 7) {
+        g_config.power_idle_lock_min = vals[idx];
     }
 }
 
@@ -2816,6 +2865,13 @@ GtkWidget *build_page_power(void) {
     GtkWidget *sw_pct = ui_switch(g_config.topbar_battery_percent, on_pwr_topbar_pct_toggled, NULL);
     ui_add_row(c_mode, "Show Percentage in Top Bar", "Display numeric battery percentage next to the topbar battery icon", sw_pct, "preferences-desktop-display-symbolic", "badge-appearance");
 
+    GtkWidget *sw_lowres = ui_switch(g_config.low_resources_mode, on_pwr_low_res_toggled, NULL);
+    ui_add_row(c_mode, "Low-Resources Mode", "Turn off all blur, liquid glass and transparency to save CPU/GPU and battery", sw_lowres, "battery-level-30-symbolic", "badge-gestures");
+
+    GtkWidget *sw_lowres_auto = ui_switch(g_config.low_resources_auto_battery, on_pwr_low_res_auto_toggled, NULL);
+    ui_add_row(c_mode, "Auto Low-Resources on Battery", "Enable Low-Resources Mode automatically while running on battery power", sw_lowres_auto, "battery-caution-symbolic", "badge-gestures");
+
+
     // 3. Power Management Card
     GtkWidget *c_mgmt = ui_card(page, "POWER & BATTERY MANAGEMENT");
 
@@ -2839,6 +2895,13 @@ GtkWidget *build_page_power(void) {
     for (int i = 0; i < 6; i++) if (DIM_VALS[i] == g_config.power_idle_dim_min) sel_dim = i;
     GtkWidget *dd_dim = ui_dropdown(DIM_LABELS, 6, sel_dim, on_pwr_dim_changed, NULL);
     ui_add_row(c_mgmt, "Dim Screen After", "Automatically dim display when idle on battery", dd_dim, "display-brightness-symbolic", "badge-display");
+
+    static const char *const LOCK_LABELS[] = { "Never", "1 minute", "2 minutes", "5 minutes", "10 minutes", "15 minutes", "30 minutes", NULL };
+    static const int LOCK_VALS[7] = { 0, 1, 2, 5, 10, 15, 30 };
+    int sel_lock = 3;
+    for (int i = 0; i < 7; i++) if (LOCK_VALS[i] == g_config.power_idle_lock_min) sel_lock = i;
+    GtkWidget *dd_lock = ui_dropdown(LOCK_LABELS, 7, sel_lock, on_pwr_lock_changed, NULL);
+    ui_add_row(c_mgmt, "Lock Screen After", "Automatically lock screen after inactivity", dd_lock, "system-lock-screen-symbolic", "badge-workspaces");
 
     static const char *const SUSP_LABELS[] = { "Never", "10 minutes", "15 minutes", "30 minutes", "1 hour", NULL };
     static const int SUSP_VALS[5] = { 0, 10, 15, 30, 60 };

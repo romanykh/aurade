@@ -6,7 +6,7 @@ CFLAGS ?= -Wall -Wextra -O2 -pipe -g -D_GNU_SOURCE -DWLR_USE_UNSTABLE -MMD -MP
 PKG_PATHS := $(CURDIR)/deps/local/lib/pkgconfig:$(CURDIR)/deps/local/lib64/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:$(HOME)/.local/lib/pkgconfig:/home/user/AI/local/lib/pkgconfig:$(PKG_CONFIG_PATH)
 PKGS := scenefx-0.5 wlroots-0.20 wayland-server xkbcommon cairo pangocairo json-c libinput libdrm librsvg-2.0 gio-2.0 gio-unix-2.0 xcb xcb-icccm xcb-ewmh pixman-1
 
-SKIP_DEP_CHECK_GOALS := clean deps uninstall settings
+SKIP_DEP_CHECK_GOALS := clean deps uninstall settings screenshot
 ifeq ($(filter $(SKIP_DEP_CHECK_GOALS),$(MAKECMDGOALS)),)
 ifneq ($(shell PKG_CONFIG_PATH="$(PKG_PATHS)" pkg-config --exists $(PKGS) && echo ok),ok)
 $(info Missing required pkg-config packages:)
@@ -30,6 +30,7 @@ SRCS = src/main.c \
        src/gestures/physics.c \
        src/gestures/gesture_engine.c \
        src/config/config.c \
+       src/config/config_cli.c \
        src/render/cairo_buffer.c \
        src/util/apps.c \
        src/ext/extension.c \
@@ -61,8 +62,9 @@ PREVIEW_SRCS = tools/cc_preview.c src/shell/control_center.c \
                src/render/cairo_buffer.c src/util/apps.c
 
 SETTINGS = settings/aurade-settings
+SCREENSHOT = screenshot/aurade-screenshot
 
-all: $(TARGET) $(SETTINGS)
+all: $(TARGET) $(SETTINGS) $(SCREENSHOT)
 
 deps:
 	./scripts/install-deps.sh
@@ -72,6 +74,9 @@ $(TARGET): $(OBJS)
 
 $(SETTINGS): src/config/config.o src/gestures/physics.o settings/main.c settings/pages.c settings/ui_helpers.c settings/settings.h settings/css.h
 	$(MAKE) -C settings
+
+$(SCREENSHOT): screenshot/main.c screenshot/Makefile
+	$(MAKE) -C screenshot
 
 $(PREVIEW): $(PREVIEW_SRCS) src/shell/control_center.h src/render/cairo_buffer.h
 	$(CC) $(CFLAGS) $(INCLUDES) $(PREVIEW_SRCS) $(LIBS) -o $(PREVIEW)
@@ -90,9 +95,12 @@ preview: $(PREVIEW)
 
 settings: $(SETTINGS)
 
+screenshot: $(SCREENSHOT)
+
 install: all
 	install -Dm755 $(TARGET) "$(DESTDIR)$(PREFIX)/bin/$(TARGET)"
 	install -Dm755 $(SETTINGS) "$(DESTDIR)$(PREFIX)/bin/aurade-settings"
+	install -Dm755 $(SCREENSHOT) "$(DESTDIR)$(PREFIX)/bin/aurade-screenshot"
 	install -Dm755 session/aurade-session "$(DESTDIR)$(PREFIX)/bin/aurade-session"
 	install -Dm644 session/aurade.desktop "$(DESTDIR)$(DATADIR)/wayland-sessions/aurade.desktop"
 	install -Dm644 settings/aurade-settings.desktop "$(DESTDIR)$(PREFIX)/share/applications/aurade-settings.desktop"
@@ -105,6 +113,7 @@ install: all
 uninstall:
 	rm -f "$(DESTDIR)$(PREFIX)/bin/$(TARGET)" \
 	      "$(DESTDIR)$(PREFIX)/bin/aurade-settings" \
+	      "$(DESTDIR)$(PREFIX)/bin/aurade-screenshot" \
 	      "$(DESTDIR)$(PREFIX)/bin/aurade-session" \
 	      "$(DESTDIR)$(DATADIR)/wayland-sessions/aurade.desktop" \
 	      "$(DESTDIR)$(PREFIX)/share/applications/aurade-settings.desktop"
@@ -115,8 +124,9 @@ uninstall:
 clean:
 	rm -f $(OBJS) $(DEPS) $(TARGET) $(PREVIEW) $(GESTURE_SIM)
 	$(MAKE) -C settings clean
+	$(MAKE) -C screenshot clean
 
 # Rebuild objects when any header they include changes (e.g. server.h layout).
 -include $(DEPS)
 
-.PHONY: all clean deps install uninstall preview test-gestures settings
+.PHONY: all clean deps install uninstall preview test-gestures settings screenshot

@@ -139,6 +139,8 @@ typedef struct {
     double blur_noise;
     bool liquid_glass;
     double glass_light;
+    double glass_bezel;
+    double glass_refraction;
 
     // Per-element Blur, Liquid Glass & Opacity
     glass_element_t glass_windows;
@@ -162,6 +164,9 @@ typedef struct {
     bool desktop_icons_enabled;
     int desktop_icon_size;
 
+    // Launchpad Theme ("window" or "fullscreen")
+    char launchpad_style[16];
+
     // Desktop Widgets
 #define MAX_DESKTOP_WIDGETS 16
     bool widgets_enabled;
@@ -179,9 +184,16 @@ typedef struct {
 
     // Power & Battery Management
     int power_idle_dim_min;
+    int power_idle_lock_min;
     int power_idle_suspend_min;
     int power_low_battery_pct;
     char power_lid_action[16];
+    bool low_resources_mode;        // disables all blur, glass and transparency
+    bool low_resources_auto_battery;// auto-enable low_resources_mode while on battery
+
+    // Display / Night Light
+    bool night_light;
+    int night_light_temp;           // Kelvin (1700..6500, default 3500)
 
     // Custom Keyboard Shortcuts
     int custom_shortcuts_count;
@@ -225,6 +237,31 @@ const char *action_to_string(const gesture_action_t *action, char *buf, size_t b
  * Get default config file path in ~/.config/aurade/config.json.
  */
 const char *config_get_default_path(void);
+
+/**
+ * Console access to settings. Keys are dotted names (see `aurade-settings --list`),
+ * e.g. "dock.icon_size", "glass.dock.blur", "power.low_resources_mode".
+ * config_set_by_key parses `value` according to the key type; returns false
+ * (and writes a message into err) on unknown key or invalid value.
+ */
+bool config_set_by_key(aurade_config_t *cfg, const char *key, const char *value,
+                       char *err, size_t err_size);
+bool config_get_by_key(const aurade_config_t *cfg, const char *key, char *out, size_t out_size);
+void config_list_keys(const aurade_config_t *cfg, void (*cb)(const char *key, const char *value, const char *type, void *ud), void *ud);
+
+/**
+ * Returns true if the system currently runs on battery (a BAT* is "Discharging").
+ */
+bool config_on_battery(void);
+
+/**
+ * Overrides a loaded config in-memory so that all blur, liquid glass and
+ * transparency are disabled when low-resources mode is effective
+ * (low_resources_mode, or low_resources_auto_battery while on battery).
+ * Never call config_save() on a config modified this way.
+ */
+bool config_low_resources_active(const aurade_config_t *cfg);
+void config_apply_low_resources(aurade_config_t *cfg);
 
 /*
  * Session Hardware State (Volume, Brightness & Per-Device Earbuds Memory)

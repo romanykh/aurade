@@ -3832,23 +3832,29 @@ static void cc_handle_subpage_motion(aurade_control_center_t *cc, double px, dou
     cc->sub_hover_connect = false;
     cc->sub_hover_mute = false;
 
+    bool in_panel_x = (px >= 0.0 && px <= (double)CC_WIDTH);
+
     if (cc->current_page == CC_PAGE_WIFI) {
         if (cc->password_prompt_open) {
             cc->sub_hover_cancel = cc_sub_hit(px, py, cc->pw_cancel_rect);
             cc->sub_hover_connect = cc_sub_hit(px, py, cc->pw_connect_rect);
         }
         int max_show = cc->password_prompt_open ? 5 : 8;
-        for (int i = 0; i < cc->wifi_count && i < max_show; i++) {
-            if (py >= cc->wifi_items[i].y && py <= cc->wifi_items[i].y + cc->wifi_items[i].h) {
-                cc->sub_hover_row = i;
-                break;
+        if (in_panel_x) {
+            for (int i = 0; i < cc->wifi_count && i < max_show; i++) {
+                if (py >= cc->wifi_items[i].y && py <= cc->wifi_items[i].y + cc->wifi_items[i].h) {
+                    cc->sub_hover_row = i;
+                    break;
+                }
             }
         }
     } else if (cc->current_page == CC_PAGE_BLUETOOTH) {
-        for (int i = 0; i < cc->bt_count && i < 6; i++) {
-            if (py >= cc->bt_items[i].y && py <= cc->bt_items[i].y + cc->bt_items[i].h) {
-                cc->sub_hover_row = i;
-                break;
+        if (in_panel_x) {
+            for (int i = 0; i < cc->bt_count && i < 6; i++) {
+                if (py >= cc->bt_items[i].y && py <= cc->bt_items[i].y + cc->bt_items[i].h) {
+                    cc->sub_hover_row = i;
+                    break;
+                }
             }
         }
         for (int i = 0; i < cc->bt_codec_count; i++) {
@@ -3859,17 +3865,19 @@ static void cc_handle_subpage_motion(aurade_control_center_t *cc, double px, dou
         }
     } else if (cc->current_page == CC_PAGE_SOUND) {
         cc->sub_hover_mute = cc_sub_hit(px, py, cc->sound_sub_mute_rect);
-        for (int i = 0; i < cc->audio_output_count && i < 4; i++) {
-            if (py >= cc->audio_outputs[i].y && py <= cc->audio_outputs[i].y + cc->audio_outputs[i].h) {
-                cc->sub_hover_row = i;
-                break;
-            }
-        }
-        if (cc->sub_hover_row == -1) {
-            for (int i = 0; i < cc->audio_input_count && i < 3; i++) {
-                if (py >= cc->audio_inputs[i].y && py <= cc->audio_inputs[i].y + cc->audio_inputs[i].h) {
-                    cc->sub_hover_row = 100 + i;
+        if (in_panel_x) {
+            for (int i = 0; i < cc->audio_output_count && i < 4; i++) {
+                if (py >= cc->audio_outputs[i].y && py <= cc->audio_outputs[i].y + cc->audio_outputs[i].h) {
+                    cc->sub_hover_row = i;
                     break;
+                }
+            }
+            if (cc->sub_hover_row == -1) {
+                for (int i = 0; i < cc->audio_input_count && i < 3; i++) {
+                    if (py >= cc->audio_inputs[i].y && py <= cc->audio_inputs[i].y + cc->audio_inputs[i].h) {
+                        cc->sub_hover_row = 100 + i;
+                        break;
+                    }
                 }
             }
         }

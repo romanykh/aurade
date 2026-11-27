@@ -39,5 +39,6 @@ bool screenshot_handle_motion(struct aurade_screenshot *shot, double x, double y
 bool screenshot_handle_button(struct aurade_screenshot *shot, double x, double y,
                               uint32_t button, bool pressed);
 bool screenshot_handle_key(struct aurade_screenshot *shot, uint32_t sym, bool pressed);
+bool screenshot_handle_axis(struct aurade_screenshot *shot, double x, double y, double delta);
 
 #endif // AURADE_SCREENSHOT_H

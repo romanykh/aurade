@@ -138,7 +138,7 @@ aurade_lockscreen_t *lockscreen_create(aurade_server_t *server) {
     ls->state = LOCKSCREEN_STATE_UNLOCKED;
     ls->progress = 0.0;
 
-    ls->buffer = cairo_buffer_create(ls->width, ls->height);
+    ls->buffer = cairo_buffer_create(1, 1);
     ls->scene_tree = wlr_scene_tree_create(server->lock_tree);
     ls->scene_buffer = wlr_scene_buffer_create(ls->scene_tree, &ls->buffer->base);
     wlr_scene_node_set_enabled(&ls->scene_tree->node, false);
@@ -160,15 +160,75 @@ void lockscreen_destroy(aurade_lockscreen_t *ls) {
     free(ls);
 }
 
+static void lockscreen_sync_bg_buffer(aurade_lockscreen_t *ls) {
+    if (!ls || !ls->server || !ls->scene_tree || !ls->scene_buffer) return;
+    aurade_wallpaper_t *wp = ls->server->wallpaper;
+    if (!wp) return;
+
+    glass_element_t gl = ls->server->config.glass_lockscreen;
+    struct wlr_buffer *bg_buf = NULL;
+    if (gl.blur > 0.01 && wp->blurred_buffer) {
+        bg_buf = &wp->blurred_buffer->base;
+    } else if (wp->buffer) {
+        bg_buf = &wp->buffer->base;
+    }
+    if (!bg_buf) return;
+
+    if (!ls->bg_scene_buffer) {
+        ls->bg_scene_buffer = wlr_scene_buffer_create(ls->scene_tree, bg_buf);
+        if (ls->bg_scene_buffer) {
+            wlr_scene_node_place_below(&ls->bg_scene_buffer->node, &ls->scene_buffer->node);
+        }
+    } else {
+        wlr_scene_buffer_set_buffer(ls->bg_scene_buffer, bg_buf);
+    }
+    if (ls->bg_scene_buffer && ls->width > 0 && ls->height > 0) {
+        wlr_scene_buffer_set_dest_size(ls->bg_scene_buffer, ls->width, ls->height);
+    }
+}
+
+static void lockscreen_apply_animation(aurade_lockscreen_t *ls) {
+    if (!ls || !ls->scene_buffer) return;
+    double p = ls->progress;
+    if (p < 0.0) p = 0.0;
+    if (p > 1.0) p = 1.0;
+
+    // Stage 1 (0.0 -> 0.62): Wallpaper slides down from top (reverse on unlock: slides back up)
+    double bg_t = p / 0.62;
+    if (bg_t > 1.0) bg_t = 1.0;
+    double bg_e = 1.0 - pow(1.0 - bg_t, 3.0);
+    int h = ls->height > 0 ? ls->height : 1080;
+    int bg_y = (int)llround(-(1.0 - bg_e) * (double)h);
+    if (ls->bg_scene_buffer) {
+        wlr_scene_node_set_position(&ls->bg_scene_buffer->node, 0, bg_y);
+    }
+
+    // Stage 2 (0.45 -> 1.0): Lockscreen UI fades in smoothly (reverse on unlock: fades out first)
+    double ui_t = (p - 0.45) / 0.55;
+    if (ui_t < 0.0) ui_t = 0.0;
+    if (ui_t > 1.0) ui_t = 1.0;
+    double ui_e = ui_t * ui_t * (3.0 - 2.0 * ui_t);
+    int ui_y = (int)llround(-(1.0 - ui_e) * 24.0);
+    wlr_scene_node_set_position(&ls->scene_buffer->node, 0, ui_y);
+    wlr_scene_buffer_set_opacity(ls->scene_buffer, (float)ui_e);
+}
+
 void lockscreen_resize(aurade_lockscreen_t *ls, int width, int height) {
     if (!ls || (ls->width == width && ls->height == height)) return;
     ls->width = width;
     ls->height = height;
-    cairo_buffer_resize(ls->buffer, width, height);
-    ls->needs_render = true;
+    if (ls->state != LOCKSCREEN_STATE_UNLOCKED) {
+        cairo_buffer_resize(ls->buffer, width, height);
+        lockscreen_sync_bg_buffer(ls);
+        lockscreen_apply_animation(ls);
+        ls->needs_render = true;
+    }
 }
 
 static void lockscreen_prepare_show(aurade_lockscreen_t *ls, lockscreen_state_t state, double progress) {
+    if (ls->buffer && (ls->buffer->width != ls->width || ls->buffer->height != ls->height)) {
+        cairo_buffer_resize(ls->buffer, ls->width, ls->height);
+    }
     ls->state = state;
     ls->progress = progress;
     ls->password_len = 0;
@@ -179,7 +239,11 @@ static void lockscreen_prepare_show(aurade_lockscreen_t *ls, lockscreen_state_t 
     ls->authenticating = false;
     ls->hover_submit = false;
     ls->hover_action = 0;
-    ls->needs_render = true;
+    ls->needs_render = false;
+
+    lockscreen_sync_bg_buffer(ls);
+    lockscreen_render(ls);
+    lockscreen_apply_animation(ls);
 
     wlr_scene_node_set_enabled(&ls->scene_tree->node, true);
     wlr_scene_node_raise_to_top(&ls->scene_tree->node);
@@ -194,8 +258,6 @@ void lockscreen_show(aurade_lockscreen_t *ls) {
 void lockscreen_show_immediate(aurade_lockscreen_t *ls) {
     if (!ls) return;
     lockscreen_prepare_show(ls, LOCKSCREEN_STATE_LOCKED, 1.0);
-    lockscreen_render(ls);
-    ls->needs_render = false;
     schedule_all_outputs(ls->server);
 }
 
@@ -205,7 +267,7 @@ void lockscreen_unlock(aurade_lockscreen_t *ls) {
     ls->progress = 1.0;
     ls->password_len = 0;
     memset(ls->password, 0, sizeof(ls->password));
-    ls->needs_render = true;
+    lockscreen_apply_animation(ls);
     schedule_all_outputs(ls->server);
 }
 
@@ -224,20 +286,23 @@ void lockscreen_tick(aurade_lockscreen_t *ls, double dt) {
     if (!ls || ls->state == LOCKSCREEN_STATE_UNLOCKED) return;
 
     if (ls->state == LOCKSCREEN_STATE_LOCKING) {
-        ls->progress += dt / 0.24;
+        ls->progress += dt / 0.55;
         if (ls->progress >= 1.0) {
             ls->progress = 1.0;
             ls->state = LOCKSCREEN_STATE_LOCKED;
         }
-        ls->needs_render = true;
+        lockscreen_apply_animation(ls);
     } else if (ls->state == LOCKSCREEN_STATE_UNLOCKING) {
-        ls->progress -= dt / 0.22;
+        ls->progress -= dt / 0.48;
         if (ls->progress <= 0.0) {
             ls->progress = 0.0;
             ls->state = LOCKSCREEN_STATE_UNLOCKED;
+            lockscreen_apply_animation(ls);
             wlr_scene_node_set_enabled(&ls->scene_tree->node, false);
+            if (ls->buffer) cairo_buffer_resize(ls->buffer, 1, 1);
+        } else {
+            lockscreen_apply_animation(ls);
         }
-        ls->needs_render = true;
     }
 
     if (ls->shake_active) {
@@ -310,29 +375,23 @@ void lockscreen_render(aurade_lockscreen_t *ls) {
     cairo_t *cr = ls->buffer->cr;
     cairo_buffer_clear(ls->buffer);
 
-    double p = ls->progress;
-    if (p <= 0.001) {
-        cairo_buffer_apply_to_scene(ls->buffer, ls->scene_buffer);
-        return;
-    }
-    if (p > 1.0) p = 1.0;
-    double alpha = p;
+    double alpha = 1.0;
 
     int w = ls->width > 0 ? ls->width : 1920;
     int h = ls->height > 0 ? ls->height : 1080;
 
-    // 1. Wallpaper background backdrop
-    glass_element_t gl = ls->server ? ls->server->config.glass_lockscreen : (glass_element_t){ 0.85, 1.0, false };
-    bool blur_lock = (gl.blur > 0.01);
-    if (ls->server && ls->server->wallpaper && blur_lock) {
-        wallpaper_draw_backdrop(ls->server->wallpaper, cr, w, h, 0.35, alpha);
-    }
-
-    // 2. Translucent dark frosted glass overlay
-    cairo_set_source_rgba(cr, 0.03, 0.04, 0.06, (blur_lock ? (1.0 - gl.opacity * 0.55) : gl.opacity) * alpha);
+    // 1. Subtle cinematic vertical vignette over the sliding wallpaper buffer
+    // (keeps wallpaper vibrant while ensuring crisp contrast for clock and controls)
+    cairo_pattern_t *vig = cairo_pattern_create_linear(0, 0, 0, h);
+    cairo_pattern_add_color_stop_rgba(vig, 0.00, 0.02, 0.03, 0.06, 0.34);
+    cairo_pattern_add_color_stop_rgba(vig, 0.35, 0.02, 0.03, 0.06, 0.12);
+    cairo_pattern_add_color_stop_rgba(vig, 0.68, 0.02, 0.03, 0.06, 0.16);
+    cairo_pattern_add_color_stop_rgba(vig, 1.00, 0.02, 0.03, 0.06, 0.44);
+    cairo_set_source(cr, vig);
     cairo_paint(cr);
+    cairo_pattern_destroy(vig);
 
-    // 3. Top status indicators (Battery, Wi-Fi, Keyboard layout)
+    // 2. Top status indicators (Battery, Wi-Fi, Keyboard layout)
     double top_y = 22.0;
     double cur_right = w - 28.0;
 
@@ -394,7 +453,7 @@ void lockscreen_render(aurade_lockscreen_t *ls) {
     draw_text(cr, layout_str, FONT_UI, 10.5, true, 1.0, 1.0, 1.0, 0.95 * alpha,
               cur_right + lay_w / 2.0, top_y, true, true);
 
-    // 4. Time & Date (Upper-center)
+    // 3. Time & Date (Upper-center)
     time_t now = time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
@@ -405,14 +464,14 @@ void lockscreen_render(aurade_lockscreen_t *ls) {
     strftime(date_str, sizeof(date_str), "%A, %B %-d", &tm);
 
     double cx = w / 2.0;
-    double time_y = h * 0.17;
+    double time_y = h * 0.18;
 
-    draw_text_shadowed(cr, time_str, FONT_UI, 72.0, true,
-                       1.0, 1.0, 1.0, 0.98 * alpha, 0.50 * alpha,
-                       cx, time_y, true, true);
-    draw_text_shadowed(cr, date_str, FONT_UI, 16.5, false,
-                       0.94, 0.95, 0.98, 0.92 * alpha, 0.35 * alpha,
-                       cx, time_y + 60.0, true, true);
+    draw_text_shadowed(cr, date_str, FONT_UI, 17.5, true,
+                       0.96, 0.97, 1.0, 0.90 * alpha, 0.42 * alpha,
+                       cx, time_y - 54.0, true, true);
+    draw_text_shadowed(cr, time_str, FONT_UI, 84.0, true,
+                       1.0, 1.0, 1.0, 0.98 * alpha, 0.48 * alpha,
+                       cx, time_y + 4.0, true, true);
 
     // 5. User Avatar & Display Name
     double avatar_y = h * 0.43;

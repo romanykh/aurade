@@ -1,4 +1,5 @@
 #include "widgets.h"
+#include "topbar.h"
 #include <cairo.h>
 #include <pango/pangocairo.h>
 #include <gio/gio.h>
@@ -815,9 +816,22 @@ static void render_slot(aurade_widgets_t *w, int idx) {
     wlr_scene_node_set_position(&sl->scene_buffer->node, cfg->widgets[idx].x, cfg->widgets[idx].y);
     wlr_scene_node_set_enabled(&sl->scene_buffer->node, true);
     if (sl->blur_node) {
-        wlr_scene_node_set_position(&sl->blur_node->node, cfg->widgets[idx].x, cfg->widgets[idx].y);
-        wlr_scene_blur_set_liquid_glass(sl->blur_node, cfg->liquid_glass);
-        wlr_scene_node_set_enabled(&sl->blur_node->node, true);
+        if (sl->blur_node->node.x != cfg->widgets[idx].x ||
+            sl->blur_node->node.y != cfg->widgets[idx].y) {
+            wlr_scene_node_set_position(&sl->blur_node->node, cfg->widgets[idx].x, cfg->widgets[idx].y);
+        }
+        if (!sl->blur_node->should_only_blur_bottom_layer) {
+            wlr_scene_blur_set_should_only_blur_bottom_layer(sl->blur_node, true);
+        }
+        if (sl->blur_node->liquid_glass) {
+            wlr_scene_blur_set_liquid_glass(sl->blur_node, false);
+        }
+        if (sl->blur_node->strength != 1.0f) {
+            wlr_scene_blur_set_strength(sl->blur_node, 1.0f);
+        }
+        if (!sl->blur_node->node.enabled) {
+            wlr_scene_node_set_enabled(&sl->blur_node->node, true);
+        }
     }
 }
 
@@ -903,6 +917,7 @@ void widgets_render_all(aurade_widgets_t *w) {
 
 void widgets_tick_1s(aurade_widgets_t *w) {
     if (!w || !w->server || !w->server->config.widgets_enabled) return;
+    if (w->server->topbar && !topbar_is_visible(w->server->topbar)) return;
 
     time_t now = time(NULL);
     struct tm tmv;
@@ -934,9 +949,9 @@ void widgets_tick_1s(aurade_widgets_t *w) {
             int iv = cfg->widgets[i].interval_sec > 0 ? cfg->widgets[i].interval_sec : 10;
             if (now - w->slots[i].last_exec_time >= iv) {
                 trigger_custom_exec(w, i);
+                render_slot(w, i);
+                any_rendered = true;
             }
-            render_slot(w, i);
-            any_rendered = true;
         }
     }
 
@@ -1245,6 +1260,16 @@ bool widgets_handle_key(aurade_widgets_t *w, xkb_keysym_t sym,
 
 bool widgets_is_notes_focused(const aurade_widgets_t *w) {
     return w && w->notes_focused;
+}
+
+void widgets_unfocus(aurade_widgets_t *w) {
+    if (!w || !w->notes_focused) return;
+    w->notes_focused = false;
+    if (w->server && w->notes_widget_idx >= 0 &&
+        w->notes_widget_idx < w->server->config.widgets_count) {
+        render_slot(w, w->notes_widget_idx);
+        schedule_all_outputs(w->server);
+    }
 }
 
 bool widgets_is_dragging(const aurade_widgets_t *w) {

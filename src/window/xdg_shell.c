@@ -4,11 +4,13 @@
 #include "../shell/topbar.h"
 #include "../shell/dock.h"
 #include "../shell/mission_control.h"
+#include "../shell/widgets.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 
 
 #include "../shell/launchpad.h"
@@ -165,6 +167,12 @@ static void view_scale_buffer_iterator(struct wlr_scene_buffer *scene_buffer,
                     if (scene_buffer->opacity != target_alpha) {
                         wlr_scene_buffer_set_opacity(scene_buffer, target_alpha);
                     }
+                    if (target_alpha < 0.999f) {
+                        pixman_region32_t empty;
+                        pixman_region32_init(&empty);
+                        wlr_scene_buffer_set_opaque_region(scene_buffer, &empty);
+                        pixman_region32_fini(&empty);
+                    }
                     int off_x = ix1 - surf_x;
                     int off_y = iy1 - surf_y;
                     if (scene_buffer->node.x != off_x || scene_buffer->node.y != off_y) {
@@ -179,26 +187,38 @@ static void view_scale_buffer_iterator(struct wlr_scene_buffer *scene_buffer,
             wlr_scene_buffer_set_source_box(scene_buffer, &base_src);
             wlr_scene_buffer_set_dest_size(scene_buffer, orig_w, orig_h);
             float target_alpha = view_effective_alpha(view);
-            if (target_alpha < 0.999f) {
-                pixman_region32_t empty;
-                pixman_region32_init(&empty);
-                wlr_scene_buffer_set_opaque_region(scene_buffer, &empty);
-                pixman_region32_fini(&empty);
-            } else if (surf) {
-                wlr_scene_buffer_set_opaque_region(scene_buffer, &surf->opaque_region);
-            }
 
             if (view->is_tiled && (geo.x == 0 && geo.y == 0) && surf == root_surf) {
                 int max_r = (orig_w < orig_h ? orig_w : orig_h) / 4;
                 int rad = 12;
                 if (rad > max_r) rad = max_r;
                 wlr_scene_buffer_set_corner_radius(scene_buffer, rad);
-                pixman_region32_t empty;
-                pixman_region32_init(&empty);
-                wlr_scene_buffer_set_opaque_region(scene_buffer, &empty);
-                pixman_region32_fini(&empty);
+                if (target_alpha < 0.999f) {
+                    pixman_region32_t empty;
+                    pixman_region32_init(&empty);
+                    wlr_scene_buffer_set_opaque_region(scene_buffer, &empty);
+                    pixman_region32_fini(&empty);
+                } else {
+                    // Preserve interior opaque region so scenefx culls wallpaper/widgets
+                    // behind opaque tiled windows while keeping rounded corners blended.
+                    pixman_region32_t inset;
+                    int iw_in = orig_w > 2 * rad ? orig_w - 2 * rad : 0;
+                    int ih_in = orig_h > 2 * rad ? orig_h - 2 * rad : 0;
+                    pixman_region32_init_rect(&inset, rad, rad, iw_in, ih_in);
+                    pixman_region32_intersect(&inset, &inset, &surf->opaque_region);
+                    wlr_scene_buffer_set_opaque_region(scene_buffer, &inset);
+                    pixman_region32_fini(&inset);
+                }
             } else {
                 wlr_scene_buffer_set_corner_radius(scene_buffer, 0);
+                if (target_alpha < 0.999f) {
+                    pixman_region32_t empty;
+                    pixman_region32_init(&empty);
+                    wlr_scene_buffer_set_opaque_region(scene_buffer, &empty);
+                    pixman_region32_fini(&empty);
+                } else if (surf) {
+                    wlr_scene_buffer_set_opaque_region(scene_buffer, &surf->opaque_region);
+                }
             }
 
             if (scene_buffer->opacity != target_alpha) {
@@ -371,6 +391,12 @@ static void view_scale_buffer_iterator(struct wlr_scene_buffer *scene_buffer,
                 if (scene_buffer->opacity != target_alpha) {
                     wlr_scene_buffer_set_opacity(scene_buffer, target_alpha);
                 }
+                if (target_alpha < 0.999f) {
+                    pixman_region32_t empty;
+                    pixman_region32_init(&empty);
+                    wlr_scene_buffer_set_opaque_region(scene_buffer, &empty);
+                    pixman_region32_fini(&empty);
+                }
                 if (scene_buffer->node.x != ix1 || scene_buffer->node.y != iy1) {
                     wlr_scene_node_set_position(&scene_buffer->node, ix1, iy1);
                 }
@@ -378,19 +404,29 @@ static void view_scale_buffer_iterator(struct wlr_scene_buffer *scene_buffer,
             }
         }
         wlr_scene_buffer_set_source_box(scene_buffer, NULL);
+        struct wlr_surface *surf = scene_surface ? scene_surface->surface : NULL;
+        float target_alpha = view_effective_alpha(view);
         if (view->is_tiled) {
             int max_r = (orig_w < orig_h ? orig_w : orig_h) / 4;
             int rad = 12;
             if (rad > max_r) rad = max_r;
             wlr_scene_buffer_set_corner_radius(scene_buffer, rad);
-            pixman_region32_t empty;
-            pixman_region32_init(&empty);
-            wlr_scene_buffer_set_opaque_region(scene_buffer, &empty);
-            pixman_region32_fini(&empty);
+            if (target_alpha < 0.999f) {
+                pixman_region32_t empty;
+                pixman_region32_init(&empty);
+                wlr_scene_buffer_set_opaque_region(scene_buffer, &empty);
+                pixman_region32_fini(&empty);
+            } else if (surf) {
+                pixman_region32_t inset;
+                int iw_in = orig_w > 2 * rad ? orig_w - 2 * rad : 0;
+                int ih_in = orig_h > 2 * rad ? orig_h - 2 * rad : 0;
+                pixman_region32_init_rect(&inset, rad, rad, iw_in, ih_in);
+                pixman_region32_intersect(&inset, &inset, &surf->opaque_region);
+                wlr_scene_buffer_set_opaque_region(scene_buffer, &inset);
+                pixman_region32_fini(&inset);
+            }
         } else {
             wlr_scene_buffer_set_corner_radius(scene_buffer, 0);
-            struct wlr_surface *surf = scene_surface ? scene_surface->surface : NULL;
-            float target_alpha = view_effective_alpha(view);
             if (target_alpha < 0.999f) {
                 pixman_region32_t empty;
                 pixman_region32_init(&empty);
@@ -400,7 +436,6 @@ static void view_scale_buffer_iterator(struct wlr_scene_buffer *scene_buffer,
                 wlr_scene_buffer_set_opaque_region(scene_buffer, &surf->opaque_region);
             }
         }
-        float target_alpha = view_effective_alpha(view);
         if (scene_buffer->opacity != target_alpha) {
             wlr_scene_buffer_set_opacity(scene_buffer, target_alpha);
         }
@@ -438,107 +473,253 @@ static void view_scale_buffer_iterator(struct wlr_scene_buffer *scene_buffer,
     }
 }
 
+static void blur_node_configure(struct wlr_scene_blur *blur, struct wlr_scene_tree *below,
+                                int x, int y, int w, int h, int rad,
+                                bool only_bottom, bool liquid_glass, float strength) {
+    if (!blur) return;
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    if (blur->node.x != x || blur->node.y != y) {
+        wlr_scene_node_set_position(&blur->node, x, y);
+    }
+    if (blur->width != w || blur->height != h) {
+        wlr_scene_blur_set_size(blur, w, h);
+    }
+    if (blur->corners.top_left != rad || blur->corners.top_right != rad ||
+        blur->corners.bottom_left != rad || blur->corners.bottom_right != rad) {
+        wlr_scene_blur_set_corner_radius(blur, rad);
+    }
+    if (blur->should_only_blur_bottom_layer != only_bottom) {
+        wlr_scene_blur_set_should_only_blur_bottom_layer(blur, only_bottom);
+    }
+    if (blur->liquid_glass != liquid_glass) {
+        wlr_scene_blur_set_liquid_glass(blur, liquid_glass);
+    }
+    if (fabsf(blur->strength - strength) > 1e-4f) {
+        wlr_scene_blur_set_strength(blur, strength);
+    }
+    if (below && blur->node.link.next != &below->node.link) {
+        wlr_scene_node_place_below(&blur->node, &below->node);
+    }
+}
+
 static void view_set_panel_blur(struct wlr_scene_blur **node_ptr, struct wlr_scene_tree *parent,
                                 struct wlr_scene_tree *below, int x, int y, int w, int h,
-                                int rad, bool liquid_glass, float strength, bool enabled) {
+                                int rad, bool only_bottom, bool liquid_glass, float strength,
+                                bool enabled) {
     if (!*node_ptr && enabled && parent) {
         *node_ptr = wlr_scene_blur_create(parent, w > 0 ? w : 100, h > 0 ? h : 100);
     }
     if (!*node_ptr) return;
-    wlr_scene_node_set_enabled(&(*node_ptr)->node, enabled);
+    if ((*node_ptr)->node.enabled != enabled) {
+        wlr_scene_node_set_enabled(&(*node_ptr)->node, enabled);
+    }
     if (enabled) {
         if (w < 1) w = 1;
         if (h < 1) h = 1;
         int max_r = (w < h ? w : h) / 2;
         if (rad > max_r) rad = max_r;
-        wlr_scene_node_set_position(&(*node_ptr)->node, x, y);
-        wlr_scene_blur_set_size(*node_ptr, w, h);
-        wlr_scene_blur_set_corner_radius(*node_ptr, rad);
-        wlr_scene_blur_set_liquid_glass(*node_ptr, liquid_glass);
-        wlr_scene_blur_set_strength(*node_ptr, strength);
-        if (below) wlr_scene_node_place_below(&(*node_ptr)->node, &below->node);
+        blur_node_configure(*node_ptr, below, x, y, w, h, rad, only_bottom, liquid_glass, strength);
     }
 }
 
 static void view_disable_all_blur(aurade_view_t *view) {
     if (!view) return;
-    if (view->blur_node) wlr_scene_node_set_enabled(&view->blur_node->node, false);
-    if (view->settings_sidebar_blur) wlr_scene_node_set_enabled(&view->settings_sidebar_blur->node, false);
-    if (view->settings_content_blur) wlr_scene_node_set_enabled(&view->settings_content_blur->node, false);
+    if (view->blur_node && view->blur_node->node.enabled) {
+        wlr_scene_node_set_enabled(&view->blur_node->node, false);
+    }
+    if (view->settings_sidebar_blur && view->settings_sidebar_blur->node.enabled) {
+        wlr_scene_node_set_enabled(&view->settings_sidebar_blur->node, false);
+    }
+    if (view->settings_content_blur && view->settings_content_blur->node.enabled) {
+        wlr_scene_node_set_enabled(&view->settings_content_blur->node, false);
+    }
+}
+
+static bool view_is_transparent_or_glass(aurade_view_t *view, bool is_settings) {
+    if (!view) return false;
+    if (is_settings) return true;
+    if (view_effective_alpha(view) < 0.999f) return true;
+
+    // For alpha == 1.0 windows, check if the client declared its interior opaque.
+    // Opaque apps (Firefox, GIMP, Nautilus, etc.) have no visible backdrop behind
+    // them, so skipping blur avoids full-screen Kawase passes behind opaque pixels.
+    struct wlr_surface *root_surf = NULL;
+    struct wlr_box geo = {0, 0, view->width, view->height};
+    if (view->xdg_toplevel && view->xdg_toplevel->base) {
+        root_surf = view->xdg_toplevel->base->surface;
+        if (view->xdg_toplevel->base->geometry.width > 0 &&
+            view->xdg_toplevel->base->geometry.height > 0) {
+            geo = view->xdg_toplevel->base->geometry;
+        }
+    } else if (view->xwayland_surface) {
+        root_surf = view->xwayland_surface->surface;
+    }
+    if (root_surf && geo.width > 0 && geo.height > 0 &&
+        pixman_region32_not_empty(&root_surf->opaque_region)) {
+        int margin = (geo.width > 48 && geo.height > 48) ? 16 : 0;
+        pixman_box32_t inner = {
+            .x1 = geo.x + margin,
+            .y1 = geo.y + margin,
+            .x2 = geo.x + geo.width - margin,
+            .y2 = geo.y + geo.height - margin,
+        };
+        if (inner.x2 > inner.x1 && inner.y2 > inner.y1 &&
+            pixman_region32_contains_rectangle(&root_surf->opaque_region, &inner) == PIXMAN_REGION_IN) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool view_overlaps_other_window(aurade_view_t *view) {
+    if (!view || !view->server || view->is_tiled) return false;
+    if (!view->server->views.next || !view->server->views.prev) return false;
+    aurade_view_t *other;
+    wl_list_for_each(other, &view->server->views, link) {
+        if (other == view || other->minimized) continue;
+        if (other->workspace != view->workspace) continue;
+        if (!other->scene_tree || !other->scene_tree->node.enabled) continue;
+        if (other->width <= 0 || other->height <= 0) continue;
+        if (other->x < view->x + view->width &&
+            other->x + other->width > view->x &&
+            other->y < view->y + view->height &&
+            other->y + other->height > view->y) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void read_settings_panel_rects(int win_w, int win_h,
+                                      int *sx0, int *sy0, int *sw0, int *sh0,
+                                      int *cx0, int *cy0, int *cw0, int *ch0) {
+    static time_t cached_mtime = 0;
+    static bool cached_valid = false;
+    static int cached_a[8] = {0};
+
+    *sx0 = 12; *sy0 = 52; *sw0 = 157; *sh0 = win_h - 64;
+    *cx0 = 181; *cy0 = 52; *cw0 = win_w - 193; *ch0 = win_h - 64;
+
+    struct stat st;
+    if (stat("/tmp/aurade-settings-panels.rect", &st) == 0) {
+        if (!cached_valid || st.st_mtime != cached_mtime) {
+            FILE *fp = fopen("/tmp/aurade-settings-panels.rect", "r");
+            if (fp) {
+                int a[8];
+                if (fscanf(fp, "%d %d %d %d %d %d %d %d",
+                           &a[0], &a[1], &a[2], &a[3],
+                           &a[4], &a[5], &a[6], &a[7]) == 8 &&
+                    a[2] > 20 && a[3] > 20 && a[6] > 20 && a[7] > 20) {
+                    memcpy(cached_a, a, sizeof(cached_a));
+                    cached_valid = true;
+                    cached_mtime = st.st_mtime;
+                }
+                fclose(fp);
+            }
+        }
+        if (cached_valid) {
+            *sx0 = cached_a[0]; *sy0 = cached_a[1]; *sw0 = cached_a[2]; *sh0 = cached_a[3];
+            *cx0 = cached_a[4]; *cy0 = cached_a[5]; *cw0 = cached_a[6]; *ch0 = cached_a[7];
+        }
+    }
 }
 
 void view_update_blur(aurade_view_t *view) {
     if (!view || !view->blur_node || !view->server) return;
-    bool pause_blur = (
-        view->server->gesture_mode != GESTURE_MODE_IDLE ||
-        view->server->gesture_in_progress ||
-        view->server->gesture_animating ||
-        view->server->workspace_animating ||
-        (view->server->mission_control && view->server->mission_control->active) ||
-        (view->server->launchpad && view->server->launchpad->active)
+    aurade_server_t *server = view->server;
+
+    bool ws_transition = (
+        server->gesture_mode == GESTURE_MODE_WORKSPACE_CAROUSEL ||
+        server->workspace_animating ||
+        fabs(server->workspace_offset) >= 0.5
     );
+    bool pause_blur = (
+        (!ws_transition && (
+            server->gesture_mode != GESTURE_MODE_IDLE ||
+            server->gesture_in_progress ||
+            server->gesture_animating
+        )) ||
+        (server->mission_control && server->mission_control->active) ||
+        (server->launchpad && server->launchpad->active)
+    );
+
+    int screen_w = server->screen_width > 0 ? server->screen_width : 1920;
+    int center_ws = (int)llround((double)server->current_workspace -
+                                 server->workspace_offset / (double)screen_w);
+    bool is_active_or_adjacent = (
+        abs(view->workspace - center_ws) <= 1 ||
+        abs(view->workspace - server->current_workspace) <= 1
+    );
+
     const char *app_id = view_get_app_id(view);
     bool is_settings_app = (app_id && (strcasestr(app_id, "settings") != NULL || strcasestr(app_id, "aurade-settings") != NULL));
     bool is_settings = is_settings_app && (!view->xdg_toplevel || !view->xdg_toplevel->parent);
-    glass_element_t gw = view->server->config.glass_windows;
+    glass_element_t gw = server->config.glass_windows;
     bool enabled = (gw.blur > 0.01 || gw.liquid_glass || is_settings) &&
                    !pause_blur &&
                    !view->minimized &&
+                   is_active_or_adjacent &&
+                   view_is_transparent_or_glass(view, is_settings) &&
                    (view->scene_tree && view->scene_tree->node.enabled) &&
                    view->width > 0 && view->height > 0;
     double sx = (view->current_scale > 0.0) ? view->current_scale : 1.0;
 
+    // Use scenefx's zero-Kawase cached wallpaper blur during workspace swipes,
+    // view animations, and for non-overlapping standard blur windows so
+    // transitions stay 60+ FPS with blur intact.
+    bool use_fast_cached_blur = (server->optimized_blur != NULL) && (
+        ws_transition ||
+        view->anim_type != VIEW_ANIM_NONE ||
+        (!gw.liquid_glass && gw.blur >= 0.99 && !view_overlaps_other_window(view))
+    );
+
     if (is_settings && enabled && view->width > 240 && view->height > 100) {
         // Only the two transparent glass panels (.sidebar & .content-stack) get Liquid Glass refraction;
         // the outer gray window frame stays crisp and unblurred.
-        wlr_scene_node_set_enabled(&view->blur_node->node, false);
-        bool lg = gw.liquid_glass || view->server->config.liquid_glass;
-        float str = (gw.blur > 0.01) ? (float)gw.blur : 1.0f;
-        int sx0 = 12, sy0 = 52, sw0 = 157, sh0 = view->height - 64;
-        int cx0 = 181, cy0 = 52, cw0 = view->width - 193, ch0 = view->height - 64;
-        FILE *fp = fopen("/tmp/aurade-settings-panels.rect", "r");
-        if (fp) {
-            int a[8];
-            if (fscanf(fp, "%d %d %d %d %d %d %d %d",
-                       &a[0], &a[1], &a[2], &a[3],
-                       &a[4], &a[5], &a[6], &a[7]) == 8 &&
-                a[2] > 20 && a[3] > 20 && a[6] > 20 && a[7] > 20) {
-                sx0 = a[0]; sy0 = a[1]; sw0 = a[2]; sh0 = a[3];
-                cx0 = a[4]; cy0 = a[5]; cw0 = a[6]; ch0 = a[7];
-            }
-            fclose(fp);
+        if (view->blur_node->node.enabled) {
+            wlr_scene_node_set_enabled(&view->blur_node->node, false);
         }
+        bool lg = use_fast_cached_blur ? false : (gw.liquid_glass || server->config.liquid_glass);
+        float str = use_fast_cached_blur ? 1.0f : ((gw.blur > 0.01) ? (float)gw.blur : 1.0f);
+        int sx0, sy0, sw0, sh0, cx0, cy0, cw0, ch0;
+        read_settings_panel_rects(view->width, view->height,
+                                  &sx0, &sy0, &sw0, &sh0,
+                                  &cx0, &cy0, &cw0, &ch0);
         int rad = (int)round(16.0 * sx);
         view_set_panel_blur(&view->settings_sidebar_blur, view->scene_tree, view->content_tree,
                             (int)round(sx0 * sx), (int)round(sy0 * sx),
                             (int)round(sw0 * sx), (int)round(sh0 * sx),
-                            rad, lg, str, true);
+                            rad, use_fast_cached_blur, lg, str, true);
         view_set_panel_blur(&view->settings_content_blur, view->scene_tree, view->content_tree,
                             (int)round(cx0 * sx), (int)round(cy0 * sx),
                             (int)round(cw0 * sx), (int)round(ch0 * sx),
-                            rad, lg, str, true);
+                            rad, use_fast_cached_blur, lg, str, true);
         return;
     }
 
-    if (view->settings_sidebar_blur) wlr_scene_node_set_enabled(&view->settings_sidebar_blur->node, false);
-    if (view->settings_content_blur) wlr_scene_node_set_enabled(&view->settings_content_blur->node, false);
+    if (view->settings_sidebar_blur && view->settings_sidebar_blur->node.enabled) {
+        wlr_scene_node_set_enabled(&view->settings_sidebar_blur->node, false);
+    }
+    if (view->settings_content_blur && view->settings_content_blur->node.enabled) {
+        wlr_scene_node_set_enabled(&view->settings_content_blur->node, false);
+    }
 
-    wlr_scene_node_set_enabled(&view->blur_node->node, enabled);
+    if (view->blur_node->node.enabled != enabled) {
+        wlr_scene_node_set_enabled(&view->blur_node->node, enabled);
+    }
     if (enabled) {
         int bw = (int)round(view->width * sx);
         int bh = (int)round(view->height * sx);
         if (bw < 1) bw = 1;
         if (bh < 1) bh = 1;
-        wlr_scene_blur_set_size(view->blur_node, bw, bh);
         int rad = is_settings ? 14 : 12;
         int max_r = (bw < bh ? bw : bh) / 4;
         if (rad > max_r) rad = max_r;
-        wlr_scene_blur_set_corner_radius(view->blur_node, rad);
-        wlr_scene_blur_set_liquid_glass(view->blur_node, gw.liquid_glass);
-        wlr_scene_blur_set_strength(view->blur_node, (float)gw.blur);
-        if (view->content_tree) {
-            wlr_scene_node_place_below(&view->blur_node->node, &view->content_tree->node);
-        }
+        bool lg = use_fast_cached_blur ? false : gw.liquid_glass;
+        float str = use_fast_cached_blur ? 1.0f : (float)gw.blur;
+        blur_node_configure(view->blur_node, view->content_tree,
+                            0, 0, bw, bh, rad, use_fast_cached_blur, lg, str);
     }
 }
 
@@ -916,6 +1097,9 @@ void view_focus(aurade_view_t *view) {
     if (!view) return;
     struct aurade_server *server = view->server;
     struct wlr_seat *seat = server->seat;
+    if (server && server->widgets) {
+        widgets_unfocus(server->widgets);
+    }
 
     if (view->xdg_toplevel) {
         if (!view->xdg_toplevel->base->initialized) return;
@@ -1562,6 +1746,7 @@ void view_set_fullscreen(aurade_view_t *view, bool fullscreen) {
     int bottom_margin = hide_dock ? 0 : 96;
 
     if (fullscreen) {
+        view->pre_fullscreen_maximized = view->maximized;
         if (!view->fullscreen && !view->maximized) {
             view->prev_x = view->x;
             view->prev_y = view->y;
@@ -1578,6 +1763,8 @@ void view_set_fullscreen(aurade_view_t *view, bool fullscreen) {
         view->width = screen_w;
         view->height = screen_h;
     } else {
+        bool restore_maximized = view->pre_fullscreen_maximized;
+        view->pre_fullscreen_maximized = false;
         view->fullscreen = false;
         view->maximized = false;
         if (server->config.tiling_enabled && !view->is_floating) {
@@ -1593,7 +1780,14 @@ void view_set_fullscreen(aurade_view_t *view, bool fullscreen) {
             if (server->dock) dock_update_visibility(server->dock);
             return;
         }
-        if (view->prev_w >= 240 && view->prev_h >= 180) {
+        if (restore_maximized) {
+            view->maximized = true;
+            view->is_tiled = false;
+            view->x = 0;
+            view->y = TOPBAR_HEIGHT;
+            view->width = screen_w;
+            view->height = screen_h - TOPBAR_HEIGHT - bottom_margin;
+        } else if (view->prev_w >= 240 && view->prev_h >= 180) {
             view->x = view->prev_x;
             view->y = view->prev_y;
             if (view->y < TOPBAR_HEIGHT) view->y = TOPBAR_HEIGHT;

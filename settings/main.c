@@ -417,7 +417,87 @@ static int on_app_command_line(GApplication *app, GApplicationCommandLine *cmdli
     return 0;
 }
 
+static void cli_print_key(const char *key, const char *value, const char *type, void *ud) {
+    (void)ud;
+    printf("%-42s %-7s %s\n", key, type, value);
+}
+
+static int cli_usage(FILE *out) {
+    fprintf(out,
+        "Usage: aurade-settings [PAGE]                 open the settings window\n"
+        "       aurade-settings --list                 list all keys with type and value\n"
+        "       aurade-settings --get KEY              print a value\n"
+        "       aurade-settings --set KEY VALUE [KEY VALUE ...]\n"
+        "       aurade-settings --set KEY=VALUE [KEY=VALUE ...]\n"
+        "Booleans: true/false/on/off/1/0. Gesture actions: mission_control, app_expose,\n"
+        "workspace_next, workspace_prev, launchpad, show_desktop, control_center, none, custom:<cmd>.\n"
+        "Example: aurade-settings --set power.low_resources_mode on dock.icon_size 56\n");
+    return out == stdout ? 0 : 2;
+}
+
+// Returns -1 when argv is not a console command (GUI should start).
+static int cli_run(int argc, char **argv) {
+    if (argc < 2) return -1;
+    const char *cmd = argv[1];
+    if (!strcmp(cmd, "--help") || !strcmp(cmd, "-h")) return cli_usage(stdout);
+    if (strcmp(cmd, "--list") && strcmp(cmd, "--get") && strcmp(cmd, "--set")) return -1;
+
+    aurade_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    config_load(&cfg, NULL);
+
+    if (!strcmp(cmd, "--list")) {
+        config_list_keys(&cfg, cli_print_key, NULL);
+        return 0;
+    }
+    if (!strcmp(cmd, "--get")) {
+        if (argc != 3) return cli_usage(stderr);
+        char buf[320];
+        if (!config_get_by_key(&cfg, argv[2], buf, sizeof(buf))) {
+            fprintf(stderr, "unknown key '%s' (see --list)\n", argv[2]);
+            return 1;
+        }
+        printf("%s\n", buf);
+        return 0;
+    }
+
+    if (argc < 3) return cli_usage(stderr);
+    char err[160];
+    int i = 2;
+    while (i < argc) {
+        char *eq = strchr(argv[i], '=');
+        const char *key = argv[i];
+        const char *val = NULL;
+        char keybuf[128];
+        if (eq && (size_t)(eq - argv[i]) < sizeof(keybuf)) {
+            memcpy(keybuf, argv[i], (size_t)(eq - argv[i]));
+            keybuf[eq - argv[i]] = '\0';
+            key = keybuf;
+            val = eq + 1;
+            i += 1;
+        } else if (i + 1 < argc) {
+            val = argv[i + 1];
+            i += 2;
+        } else {
+            fprintf(stderr, "missing value for '%s'\n", argv[i]);
+            return 2;
+        }
+        if (!config_set_by_key(&cfg, key, val, err, sizeof(err))) {
+            fprintf(stderr, "%s: %s\n", key, err);
+            return 1;
+        }
+    }
+    if (!config_save(&cfg, NULL)) {
+        fprintf(stderr, "failed to save config\n");
+        return 1;
+    }
+    return 0;
+}
+
 int main(int argc, char *argv[]) {
+    int cli = cli_run(argc, argv);
+    if (cli >= 0) return cli;
+
     // Parse target page from command line if provided
     for (int i = 1; i < argc; i++) {
         if (argv[i][0] != '-') {

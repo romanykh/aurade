@@ -3,6 +3,7 @@
 *.d
 aurade
 settings/aurade-settings
+screenshot/aurade-screenshot
 tools/cc_preview
 tools/gesture_sim
 build/

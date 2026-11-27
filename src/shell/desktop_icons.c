@@ -1246,8 +1246,12 @@ void desktop_icons_apply_config(aurade_desktop_icons_t *di) {
         desktop_icons_close_context_menu(di);
         desktop_icons_cancel_drag(di);
         if (di->scene_buffer) wlr_scene_node_set_enabled(&di->scene_buffer->node, false);
+        if (di->buffer) cairo_buffer_resize(di->buffer, 1, 1);
         if (di->server) schedule_all_outputs(di->server);
         return;
+    }
+    if (di->buffer && (di->buffer->width != di->screen_w || di->buffer->height != di->screen_h)) {
+        cairo_buffer_resize(di->buffer, di->screen_w, di->screen_h);
     }
     int cw = (int)di_cell_w(di);
     int ch = (int)di_cell_h(di);

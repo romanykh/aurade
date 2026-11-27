@@ -24,6 +24,7 @@
 
 #include <xkbcommon/xkbcommon.h>
 #include <wlr/backend/libinput.h>
+#include <wlr/render/color.h>
 #include <dirent.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -40,6 +41,10 @@
 #if defined(__GLIBC__)
 #include <execinfo.h>
 #endif
+
+static bool server_has_overlay_layer_surface(aurade_server_t *server);
+static void layer_surface_focus_keyboard(aurade_server_t *server,
+                                         struct wlr_layer_surface_v1 *layer_surface);
 
 // Touchpad travel arrives in 1920x1080 reference pixels (gesture_engine.c).
 // fluid moves the Spaces carousel further than the fingers travel, so one
@@ -88,56 +93,110 @@ void server_update_blur_config(aurade_server_t *server) {
     float contrast = (float)(server->config.blur_contrast > 0.1 ? server->config.blur_contrast : (server->config.liquid_glass ? 1.04f : 1.0f));
     float saturation = (float)(server->config.blur_saturation > 0.1 ? server->config.blur_saturation : (server->config.liquid_glass ? 1.25f : 1.0f));
 
-    wlr_scene_set_blur_data(server->scene, passes, eff_rad, noise, brightness, contrast, saturation);
+    bool blur_changed = !server->blur_data_initialized ||
+                        server->last_blur_passes != passes ||
+                        server->last_blur_radius != eff_rad ||
+                        fabsf(server->last_blur_noise - noise) > 1e-4f ||
+                        fabsf(server->last_blur_brightness - brightness) > 1e-4f ||
+                        fabsf(server->last_blur_contrast - contrast) > 1e-4f ||
+                        fabsf(server->last_blur_saturation - saturation) > 1e-4f;
+    if (blur_changed) {
+        wlr_scene_set_blur_data(server->scene, passes, eff_rad, noise, brightness, contrast, saturation);
+        server->blur_data_initialized = true;
+        server->last_blur_passes = passes;
+        server->last_blur_radius = eff_rad;
+        server->last_blur_noise = noise;
+        server->last_blur_brightness = brightness;
+        server->last_blur_contrast = contrast;
+        server->last_blur_saturation = saturation;
+        if (server->optimized_blur) {
+            wlr_scene_optimized_blur_mark_dirty(server->optimized_blur);
+        }
+    }
 
+    float lg_bezel = (float)(server->config.glass_bezel >= 4.0 ? server->config.glass_bezel : 28.0);
+    float lg_refract = (float)(server->config.glass_refraction >= 0.0 ? server->config.glass_refraction : 22.0);
+    wlr_scene_set_liquid_glass_params(server->scene, lg_bezel, lg_refract, 0.05f);
+
+    bool ws_transition = (
+        server->gesture_mode == GESTURE_MODE_WORKSPACE_CAROUSEL ||
+        server->workspace_animating ||
+        fabs(server->workspace_offset) >= 0.5
+    );
     bool pause_blur = (
-        server->gesture_in_progress ||
-        server->gesture_animating ||
-        server->workspace_animating
+        !ws_transition && (
+            server->gesture_in_progress ||
+            server->gesture_animating
+        )
     );
 
     if (server->dock && server->dock->blur_node) {
         glass_element_t g = server->config.glass_dock;
         bool dock_glass = (g.blur > 0.01 || g.liquid_glass);
         float dock_str = pause_blur ? 0.0f : (float)g.blur;
-        wlr_scene_blur_set_liquid_glass(server->dock->blur_node, g.liquid_glass);
-        wlr_scene_blur_set_strength(server->dock->blur_node, dock_str);
-        wlr_scene_node_set_enabled(&server->dock->blur_node->node,
-                                   server->dock->enabled &&
-                                   server->dock->hide_progress < 0.999 &&
-                                   dock_uses_pill_blur(server->dock) &&
-                                   dock_glass &&
-                                   (g.opacity > 0.05));
+        if (server->dock->blur_node->liquid_glass != g.liquid_glass) {
+            wlr_scene_blur_set_liquid_glass(server->dock->blur_node, g.liquid_glass);
+        }
+        if (fabsf(server->dock->blur_node->strength - dock_str) > 1e-4f) {
+            wlr_scene_blur_set_strength(server->dock->blur_node, dock_str);
+        }
+        bool dock_en = server->dock->enabled &&
+                       server->dock->hide_progress < 0.999 &&
+                       dock_uses_pill_blur(server->dock) &&
+                       dock_glass &&
+                       (g.opacity > 0.05);
+        if (server->dock->blur_node->node.enabled != dock_en) {
+            wlr_scene_node_set_enabled(&server->dock->blur_node->node, dock_en);
+        }
     }
     if (server->topbar) {
         if (server->topbar->blur_node) {
             glass_element_t g = server->config.glass_topbar;
             bool topbar_blur = (g.blur > 0.01 || g.liquid_glass);
             float topbar_str = pause_blur ? 0.0f : (float)g.blur;
-            wlr_scene_blur_set_liquid_glass(server->topbar->blur_node, g.liquid_glass);
-            wlr_scene_blur_set_strength(server->topbar->blur_node, topbar_str);
-            wlr_scene_node_set_enabled(&server->topbar->blur_node->node, topbar_blur && !pause_blur);
+            if (server->topbar->blur_node->liquid_glass != g.liquid_glass) {
+                wlr_scene_blur_set_liquid_glass(server->topbar->blur_node, g.liquid_glass);
+            }
+            if (fabsf(server->topbar->blur_node->strength - topbar_str) > 1e-4f) {
+                wlr_scene_blur_set_strength(server->topbar->blur_node, topbar_str);
+            }
+            bool tb_en = topbar_blur && !pause_blur;
+            if (server->topbar->blur_node->node.enabled != tb_en) {
+                wlr_scene_node_set_enabled(&server->topbar->blur_node->node, tb_en);
+            }
         }
         if (server->topbar->power_menu_blur_node) {
             glass_element_t g = server->config.glass_power_menu;
             bool pm_glass = (g.blur > 0.01 || g.liquid_glass);
             float pm_str = pause_blur ? 0.0f : (float)g.blur;
-            wlr_scene_blur_set_liquid_glass(server->topbar->power_menu_blur_node, g.liquid_glass);
-            wlr_scene_blur_set_strength(server->topbar->power_menu_blur_node, pm_str);
+            if (server->topbar->power_menu_blur_node->liquid_glass != g.liquid_glass) {
+                wlr_scene_blur_set_liquid_glass(server->topbar->power_menu_blur_node, g.liquid_glass);
+            }
+            if (fabsf(server->topbar->power_menu_blur_node->strength - pm_str) > 1e-4f) {
+                wlr_scene_blur_set_strength(server->topbar->power_menu_blur_node, pm_str);
+            }
             bool pm_open = topbar_power_menu_is_open(server->topbar);
-            wlr_scene_node_set_enabled(&server->topbar->power_menu_blur_node->node,
-                                       pm_open && pm_glass && !pause_blur);
+            bool pm_en = pm_open && pm_glass && !pause_blur;
+            if (server->topbar->power_menu_blur_node->node.enabled != pm_en) {
+                wlr_scene_node_set_enabled(&server->topbar->power_menu_blur_node->node, pm_en);
+            }
         }
     }
     if (server->control_center && server->control_center->blur_node) {
         glass_element_t g = server->config.glass_control_center;
         bool cc_glass = (g.blur > 0.01 || g.liquid_glass);
-        wlr_scene_blur_set_liquid_glass(server->control_center->blur_node, g.liquid_glass);
-        wlr_scene_blur_set_strength(server->control_center->blur_node, (float)g.blur);
-        wlr_scene_node_set_enabled(&server->control_center->blur_node->node,
-                                   server->control_center->active &&
-                                   (server->control_center->progress > 0.05) &&
-                                   cc_glass);
+        if (server->control_center->blur_node->liquid_glass != g.liquid_glass) {
+            wlr_scene_blur_set_liquid_glass(server->control_center->blur_node, g.liquid_glass);
+        }
+        if (fabsf(server->control_center->blur_node->strength - (float)g.blur) > 1e-4f) {
+            wlr_scene_blur_set_strength(server->control_center->blur_node, (float)g.blur);
+        }
+        bool cc_en = server->control_center->active &&
+                     (server->control_center->progress > 0.05) &&
+                     cc_glass;
+        if (server->control_center->blur_node->node.enabled != cc_en) {
+            wlr_scene_node_set_enabled(&server->control_center->blur_node->node, cc_en);
+        }
     }
     if (server->notifications) {
         glass_element_t g = server->config.glass_notifications;
@@ -145,9 +204,13 @@ void server_update_blur_config(aurade_server_t *server) {
         float notif_str = pause_blur ? 0.0f : (float)g.blur;
         for (int i = 0; i < NOTIF_MAX_VISIBLE; i++) {
             if (server->notifications->blur_nodes[i]) {
-                wlr_scene_blur_set_liquid_glass(server->notifications->blur_nodes[i], g.liquid_glass);
-                wlr_scene_blur_set_strength(server->notifications->blur_nodes[i], notif_str);
-                if (!notif_glass) {
+                if (server->notifications->blur_nodes[i]->liquid_glass != g.liquid_glass) {
+                    wlr_scene_blur_set_liquid_glass(server->notifications->blur_nodes[i], g.liquid_glass);
+                }
+                if (fabsf(server->notifications->blur_nodes[i]->strength - notif_str) > 1e-4f) {
+                    wlr_scene_blur_set_strength(server->notifications->blur_nodes[i], notif_str);
+                }
+                if (!notif_glass && server->notifications->blur_nodes[i]->node.enabled) {
                     wlr_scene_node_set_enabled(&server->notifications->blur_nodes[i]->node, false);
                 }
             }
@@ -157,9 +220,13 @@ void server_update_blur_config(aurade_server_t *server) {
         glass_element_t g = server->config.glass_music_pill;
         bool pill_glass = (g.blur > 0.01 || g.liquid_glass);
         float pill_str = pause_blur ? 0.0f : (float)g.blur;
-        wlr_scene_blur_set_liquid_glass(server->music_pill->blur_node, g.liquid_glass);
-        wlr_scene_blur_set_strength(server->music_pill->blur_node, pill_str);
-        if (!pill_glass) {
+        if (server->music_pill->blur_node->liquid_glass != g.liquid_glass) {
+            wlr_scene_blur_set_liquid_glass(server->music_pill->blur_node, g.liquid_glass);
+        }
+        if (fabsf(server->music_pill->blur_node->strength - pill_str) > 1e-4f) {
+            wlr_scene_blur_set_strength(server->music_pill->blur_node, pill_str);
+        }
+        if (!pill_glass && server->music_pill->blur_node->node.enabled) {
             wlr_scene_node_set_enabled(&server->music_pill->blur_node->node, false);
         }
     }
@@ -210,6 +277,8 @@ void server_export_running_windows(aurade_server_t *server) {
     json_object_put(arr);
 }
 
+static void server_reload_config(aurade_server_t *server);
+
 static int config_inotify_handler(int fd, uint32_t mask, void *data) {
     (void)mask; // Unused
     aurade_server_t *server = data;
@@ -230,6 +299,81 @@ static int config_inotify_handler(int fd, uint32_t mask, void *data) {
         return 0;
     }
 
+    server_reload_config(server);
+    return 0;
+}
+
+static void server_update_night_light(aurade_server_t *server) {
+    if (!server) return;
+    if (server->night_light_transform) {
+        wlr_color_transform_unref(server->night_light_transform);
+        server->night_light_transform = NULL;
+    }
+
+    double mr = 1.0, mg = 1.0, mb = 1.0;
+    if (server->config.night_light) {
+        double kelvin = (double)(server->config.night_light_temp >= 1700 &&
+                                 server->config.night_light_temp <= 6500
+                                 ? server->config.night_light_temp : 3500);
+        double temp = kelvin / 100.0;
+        if (temp <= 66.0) {
+            mr = 1.0;
+            mg = (99.4708025861 * log(temp) - 161.1195681661) / 255.0;
+        } else {
+            mr = (329.698727446 * pow(temp - 60.0, -0.1332047592)) / 255.0;
+            mg = (288.1221695283 * pow(temp - 60.0, -0.0755148492)) / 255.0;
+        }
+        if (temp >= 66.0) {
+            mb = 1.0;
+        } else if (temp <= 19.0) {
+            mb = 0.0;
+        } else {
+            mb = (138.5177312231 * log(temp - 10.0) - 305.0447927307) / 255.0;
+        }
+        if (mr < 0.0) mr = 0.0; else if (mr > 1.0) mr = 1.0;
+        if (mg < 0.0) mg = 0.0; else if (mg > 1.0) mg = 1.0;
+        if (mb < 0.0) mb = 0.0; else if (mb > 1.0) mb = 1.0;
+    }
+
+    aurade_output_t *out;
+    wl_list_for_each(out, &server->outputs, link) {
+        if (!out->wlr_output) continue;
+        struct wlr_color_transform *tr = NULL;
+        if (server->config.night_light) {
+            size_t dim = wlr_output_get_gamma_size(out->wlr_output);
+            if (dim >= 2 && dim <= (1u << 20)) {
+                uint16_t *lut = malloc(dim * 3 * sizeof(uint16_t));
+                if (lut) {
+                    uint16_t *r = lut;
+                    uint16_t *g = lut + dim;
+                    uint16_t *b = lut + dim * 2;
+                    for (size_t i = 0; i < dim; i++) {
+                        double lin = (double)i / (double)(dim - 1);
+                        r[i] = (uint16_t)lround(lin * mr * 65535.0);
+                        g[i] = (uint16_t)lround(lin * mg * 65535.0);
+                        b[i] = (uint16_t)lround(lin * mb * 65535.0);
+                    }
+                    tr = wlr_color_transform_init_lut_3x1d(dim, r, g, b);
+                    free(lut);
+                }
+            }
+            fprintf(stderr, "[AuraDE] Night Light on %s: %dK gamma_size=%zu rgb=(%.2f,%.2f,%.2f) lut=%s\n",
+                    out->wlr_output->name, server->config.night_light_temp, dim, mr, mg, mb,
+                    tr ? "ok" : "none");
+        }
+        struct wlr_output_state st;
+        wlr_output_state_init(&st);
+        wlr_output_state_set_color_transform(&st, tr);
+        if (!wlr_output_commit_state(out->wlr_output, &st)) {
+            fprintf(stderr, "[AuraDE] Failed to commit Night Light gamma LUT on %s\n", out->wlr_output->name);
+        }
+        wlr_output_state_finish(&st);
+        if (tr) wlr_color_transform_unref(tr);
+        wlr_output_schedule_frame(out->wlr_output);
+    }
+}
+
+static void server_reload_config(aurade_server_t *server) {
     char prev_wallpaper[512];
     snprintf(prev_wallpaper, sizeof(prev_wallpaper), "%s", server->config.wallpaper_path);
     double prev_blur_strength = server->config.blur_strength;
@@ -241,12 +385,14 @@ static int config_inotify_handler(int fd, uint32_t mask, void *data) {
     inotify_add_watch(server->config_inotify_fd, cfg_path, IN_MODIFY | IN_ATTRIB);
 
     config_load(&server->config, NULL);
+    config_apply_low_resources(&server->config);
     fprintf(stderr, "[AuraDE] Config reloaded from %s (DWT=%s, tiling=%s)\n",
             config_get_default_path(),
             server->config.disable_while_typing ? "enabled" : "disabled",
             server->config.tiling_enabled ? "on" : "off");
 
     server_update_blur_config(server);
+    server_update_night_light(server);
 
     // Apply live: re-render everything that depends on configuration.
     if (server->config.num_workspaces > 0 && server->config.num_workspaces != server->num_workspaces) {
@@ -272,7 +418,7 @@ static int config_inotify_handler(int fd, uint32_t mask, void *data) {
     }
     if (server->desktop_icons) desktop_icons_apply_config(server->desktop_icons);
     if (server->widgets) widgets_apply_config(server->widgets);
-    if (server->launchpad) launchpad_render(server->launchpad);
+    if (server->launchpad) launchpad_refresh(server->launchpad);
     if (server->mission_control) mission_control_render(server->mission_control);
     if (server->control_center) control_center_render(server->control_center);
     if (server->notifications) notifications_render(server->notifications);
@@ -285,6 +431,63 @@ static int config_inotify_handler(int fd, uint32_t mask, void *data) {
     server_export_running_windows(server);
     server_update_touchpad_settings(server);
     schedule_all_outputs(server);
+}
+
+// Re-evaluates automatic low-resources mode (battery <-> AC) and reloads the
+// effective config only when the effective state changes.
+static bool g_low_res_last = false;
+static int low_res_battery_poll_cb(void *data) {
+    aurade_server_t *server = data;
+    bool now = config_low_resources_active(&server->config);
+    if (now != g_low_res_last) {
+        g_low_res_last = now;
+        fprintf(stderr, "[AuraDE] Low-resources mode %s\n", now ? "ON" : "OFF");
+        server_reload_config(server);
+    }
+    if (server->low_res_timer) wl_event_source_timer_update(server->low_res_timer, 5000);
+    return 0;
+}
+
+
+static int apps_reload_timer_cb(void *data) {
+    aurade_server_t *server = data;
+    if (!server) return 0;
+
+    desktop_apps_t *new_apps = apps_scanner_load();
+    if (!new_apps) return 0;
+
+    desktop_apps_t *old_apps = server->apps;
+    if (server->launchpad) launchpad_cancel_drag(server->launchpad);
+    server->apps = new_apps;
+
+    if (server->launchpad) launchpad_refresh(server->launchpad);
+    if (server->dock) dock_refresh(server);
+    if (old_apps) apps_scanner_free(old_apps);
+
+    fprintf(stderr, "[AuraDE] Applications database reloaded (%d apps)\n", new_apps->count);
+    schedule_all_outputs(server);
+    return 0;
+}
+
+static int apps_inotify_handler(int fd, uint32_t mask, void *data) {
+    (void)mask;
+    aurade_server_t *server = data;
+    char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+    bool changed = false;
+    ssize_t len;
+    while ((len = read(fd, buf, sizeof(buf))) > 0) {
+        char *ptr = buf;
+        while (ptr < buf + len) {
+            struct inotify_event *ev = (struct inotify_event *)ptr;
+            if (ev->len == 0 || strstr(ev->name, ".desktop") != NULL) {
+                changed = true;
+            }
+            ptr += sizeof(struct inotify_event) + ev->len;
+        }
+    }
+    if (changed && server && server->apps_reload_timer) {
+        wl_event_source_timer_update(server->apps_reload_timer, 500);
+    }
     return 0;
 }
 
@@ -293,8 +496,19 @@ static int config_inotify_handler(int fd, uint32_t mask, void *data) {
 static int clock_tick(void *data) {
     aurade_server_t *server = data;
     if (server->topbar) {
-        topbar_render(server->topbar);
         topbar_update_visibility(server->topbar);
+        if (topbar_is_visible(server->topbar)) {
+            static int last_min = -1;
+            static int sub_ticks = 0;
+            time_t now = time(NULL);
+            struct tm tmv;
+            localtime_r(&now, &tmv);
+            if (tmv.tm_min != last_min || ++sub_ticks >= 5 || server->topbar->needs_render) {
+                last_min = tmv.tm_min;
+                sub_ticks = 0;
+                topbar_render(server->topbar);
+            }
+        }
     }
     if (server->widgets) widgets_tick_1s(server->widgets);
     if (server->clock_timer) wl_event_source_timer_update(server->clock_timer, 1000);
@@ -453,6 +667,7 @@ static void server_new_output(struct wl_listener *listener, void *data) {
     if (server->osd) osd_resize(server->osd, output->width, output->height);
     if (server->notifications) notifications_resize(server->notifications, output->width, output->height);
     if (server->lockscreen) lockscreen_resize(server->lockscreen, output->width, output->height);
+    server_update_night_light(server);
 }
 
 // Keep edge resizing forgiving: the visible border is only a few pixels and
@@ -462,7 +677,170 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 static uint64_t now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL);
+}
+
+static bool query_hardware_brightness(double *out_br);
+
+static void server_note_activity(aurade_server_t *server) {
+    if (!server) return;
+    server->last_activity_ms = now_ms();
+    if (server->idle_dimmed) {
+        server->idle_dimmed = false;
+        int pct = (int)lround((server->idle_pre_dim_brightness > 0.05 ? server->idle_pre_dim_brightness : 0.60) * 100.0);
+        if (pct < 5) pct = 5;
+        if (pct > 100) pct = 100;
+        char cmd[128];
+        snprintf(cmd, sizeof(cmd), "brightnessctl set %d%% 2>/dev/null &", pct);
+        int rc = system(cmd);
+        (void)rc;
+        if (server->control_center) {
+            control_center_sync_brightness(server->control_center, pct / 100.0);
+        }
+    }
+    if (server->idle_locked && (!server->lockscreen || !lockscreen_is_active(server->lockscreen))) {
+        server->idle_locked = false;
+    }
+    server->idle_suspended = false;
+}
+
+static bool pactl_has_active_stream(const char *kind) {
+    char cmd[96];
+    snprintf(cmd, sizeof(cmd), "pactl list %s 2>/dev/null", kind);
+    FILE *fp = popen(cmd, "r");
+    if (!fp) return false;
+
+    bool in_block = false;
+    bool uncorked = false;
+    bool ignored = false;
+    bool found = false;
+    char line[256];
+
+    while (fgets(line, sizeof(line), fp)) {
+        if (strncmp(line, "Sink Input #", 12) == 0 ||
+            strncmp(line, "Source Output #", 15) == 0) {
+            if (in_block && uncorked && !ignored) {
+                found = true;
+                break;
+            }
+            in_block = true;
+            uncorked = false;
+            ignored = false;
+            continue;
+        }
+        if (!in_block) continue;
+        if (strstr(line, "Corked: no") != NULL) {
+            uncorked = true;
+        } else if (strstr(line, "speech-dispatcher") != NULL ||
+                   strstr(line, "peak detect") != NULL ||
+                   strstr(line, "pavucontrol") != NULL) {
+            ignored = true;
+        }
+    }
+    if (!found && in_block && uncorked && !ignored) {
+        found = true;
+    }
+    pclose(fp);
+    return found;
+}
+
+static bool server_is_idle_inhibited(aurade_server_t *server, uint64_t now, uint64_t idle_ms) {
+    if (!server) return false;
+
+    // 1. Wayland idle-inhibit-unstable-v1 protocol (Firefox, Chrome, mpv, VLC, Zoom, Meet, etc.)
+    if (server->idle_inhibit && !wl_list_empty(&server->idle_inhibit->inhibitors)) {
+        struct wlr_idle_inhibitor_v1 *inhibitor;
+        wl_list_for_each(inhibitor, &server->idle_inhibit->inhibitors, link) {
+            if (inhibitor->surface && inhibitor->surface->mapped) {
+                return true;
+            }
+        }
+    }
+
+    // 2. Visible fullscreen window on the active workspace (e.g. fullscreen video/player)
+    aurade_view_t *v;
+    wl_list_for_each(v, &server->views, link) {
+        if (!v->minimized && v->fullscreen && v->workspace == server->current_workspace) {
+            return true;
+        }
+    }
+
+    // 3. Active audio playback or microphone capture (Google Meet, Zoom, Discord, videos)
+    // Only poll pactl when user has been idle for >= 25s, throttled to once per 10s.
+    if (idle_ms >= 25000ULL) {
+        static uint64_t last_audio_check_ms = 0;
+        static bool last_audio_active = false;
+        if (now - last_audio_check_ms >= 10000ULL) {
+            last_audio_check_ms = now;
+            last_audio_active = pactl_has_active_stream("sink-inputs") ||
+                                pactl_has_active_stream("source-outputs");
+        }
+        if (last_audio_active) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static int idle_timer_cb(void *data) {
+    aurade_server_t *server = data;
+    if (!server) return 0;
+
+    uint64_t now = now_ms();
+    if (server->last_activity_ms == 0) {
+        server->last_activity_ms = now;
+    }
+    uint64_t idle_ms = now - server->last_activity_ms;
+
+    if (server_is_idle_inhibited(server, now, idle_ms)) {
+        server_note_activity(server);
+        if (server->idle_timer) {
+            wl_event_source_timer_update(server->idle_timer, 2000);
+        }
+        return 0;
+    }
+
+    // 1. Dim screen after inactivity
+    if (server->config.power_idle_dim_min > 0 && !server->idle_dimmed &&
+        idle_ms >= (uint64_t)server->config.power_idle_dim_min * 60000ULL) {
+        double br = server->state.brightness > 0.05 ? server->state.brightness : 0.60;
+        query_hardware_brightness(&br);
+        server->idle_pre_dim_brightness = br;
+        server->idle_dimmed = true;
+        int dim_pct = (int)lround(br * 25.0);
+        if (dim_pct < 5) dim_pct = 5;
+        if (dim_pct > 25) dim_pct = 25;
+        char cmd[128];
+        snprintf(cmd, sizeof(cmd), "brightnessctl set %d%% 2>/dev/null &", dim_pct);
+        int rc = system(cmd);
+        (void)rc;
+    }
+
+    // 2. Lock screen after inactivity
+    if (server->config.power_idle_lock_min > 0 && !server->idle_locked &&
+        server->lockscreen && !lockscreen_is_active(server->lockscreen) &&
+        idle_ms >= (uint64_t)server->config.power_idle_lock_min * 60000ULL) {
+        server->idle_locked = true;
+        lockscreen_show(server->lockscreen);
+    }
+
+    // 3. Auto-suspend after inactivity
+    if (server->config.power_idle_suspend_min > 0 && !server->idle_suspended &&
+        idle_ms >= (uint64_t)server->config.power_idle_suspend_min * 60000ULL) {
+        server->idle_suspended = true;
+        if (server->lockscreen && !lockscreen_is_active(server->lockscreen)) {
+            server->idle_locked = true;
+            lockscreen_show_immediate(server->lockscreen);
+        }
+        int rc = system("(systemctl suspend 2>/dev/null || loginctl suspend 2>/dev/null) &");
+        (void)rc;
+    }
+
+    if (server->idle_timer) {
+        wl_event_source_timer_update(server->idle_timer, 2000);
+    }
+    return 0;
 }
 
 #define RESIZE_MARGIN_OUT 8
@@ -832,6 +1210,7 @@ static void drag_icons_update_position(aurade_server_t *server) {
 static void cursor_motion(struct wl_listener *listener, void *data) {
     aurade_server_t *server = wl_container_of(listener, server, cursor_motion);
     struct wlr_pointer_motion_event *event = data;
+    server_note_activity(server);
 
     if (server->gesture_in_progress) {
         return;
@@ -1105,6 +1484,21 @@ static void cursor_motion(struct wl_listener *listener, void *data) {
         return;
     }
 
+    // Overlay layer-shell surfaces (e.g. aurade-screenshot) sit above all DE overlays.
+    if (server_has_overlay_layer_surface(server)) {
+        struct wlr_surface *ls_surf = NULL;
+        double lsx = 0.0, lsy = 0.0;
+        aurade_view_t *ls_view = server_view_at(server, lx, ly, &ls_surf, &lsx, &lsy);
+        if (!ls_view && ls_surf && wlr_layer_surface_v1_try_from_wlr_surface(ls_surf)) {
+            if (server->seat->pointer_state.focused_surface != ls_surf) {
+                wlr_seat_pointer_notify_enter(server->seat, ls_surf, lsx, lsy);
+            }
+            wlr_seat_pointer_notify_motion(server->seat, event->time_msec, lsx, lsy);
+            drag_icons_update_position(server);
+            return;
+        }
+    }
+
     // Overlays capture the pointer while open.
     if (server->mission_control && server->mission_control->active) {
         mission_control_handle_motion(server->mission_control, lx, ly);
@@ -1299,16 +1693,18 @@ static void gesture_spring_close(aurade_server_t *server) {
             schedule_all_outputs(server);
         }
         if (server->launchpad && server->launchpad->active) {
-            launchpad_end(server->launchpad, false);
-            schedule_all_outputs(server);
+            server->gesture_mode = GESTURE_MODE_LAUNCHPAD;
+            server->gesture_progress = server->launchpad->progress > 0.01 ? server->launchpad->progress : 1.0;
+        } else {
+            return;
         }
-        return;
     }
     if (server->gesture_animating) {
         if (server->gesture_spring.target_pos != 0.0) {
             spring_simulation_start(&server->gesture_spring, &server->config.spring,
                                     server->gesture_progress, 0.0, 0.0);
             server->gesture_is_closing = true;
+            schedule_all_outputs(server);
         }
         return;
     }
@@ -1320,6 +1716,7 @@ static void gesture_spring_close(aurade_server_t *server) {
                             cur_p > 0.01 ? cur_p : 1.0, 0.0, 0.0);
     server->gesture_animating = true;
     server->gesture_in_progress = false;
+    schedule_all_outputs(server);
 }
 
 static void close_overlay(aurade_server_t *server) {
@@ -1388,6 +1785,7 @@ static inline uint32_t pointer_button_bit(uint32_t button) {
 static void cursor_button(struct wl_listener *listener, void *data) {
     aurade_server_t *server = wl_container_of(listener, server, cursor_button);
     struct wlr_pointer_button_event *event = data;
+    server_note_activity(server);
 
     double lx = server->cursor->x;
     double ly = server->cursor->y;
@@ -1517,6 +1915,14 @@ static void cursor_button(struct wl_listener *listener, void *data) {
             server->cursor_mode = CURSOR_PASSTHROUGH;
             server->grabbed_view = NULL;
             server->grab_button = 0;
+            if (server->views.next && server->views.prev) {
+                aurade_view_t *v_it;
+                wl_list_for_each(v_it, &server->views, link) {
+                    if (v_it->workspace == server->current_workspace && !v_it->minimized) {
+                        view_update_blur(v_it);
+                    }
+                }
+            }
             if (server->dock) dock_update_visibility(server->dock);
         }
 
@@ -1644,6 +2050,32 @@ static void cursor_button(struct wl_listener *listener, void *data) {
         server_dismiss_popups(server);
         wlr_seat_pointer_clear_focus(server->seat);
         return;
+    }
+
+    // Overlay layer-shell surfaces (e.g. aurade-screenshot) sit above Launchpad/Dock/Topbar.
+    if (server_has_overlay_layer_surface(server)) {
+        struct wlr_surface *ls_surf = NULL;
+        double lsx = 0.0, lsy = 0.0;
+        aurade_view_t *ls_view = server_view_at(server, lx, ly, &ls_surf, &lsx, &lsy);
+        if (!ls_view && ls_surf) {
+            struct wlr_layer_surface_v1 *layer_surf =
+                wlr_layer_surface_v1_try_from_wlr_surface(ls_surf);
+            if (layer_surf) {
+                if (layer_surf->current.keyboard_interactive !=
+                    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE) {
+                    layer_surface_focus_keyboard(server, layer_surf);
+                }
+                if (server->seat->pointer_state.focused_surface != ls_surf) {
+                    wlr_seat_pointer_notify_enter(server->seat, ls_surf, lsx, lsy);
+                }
+                wlr_seat_pointer_notify_motion(server->seat, event->time_msec, lsx, lsy);
+                wlr_seat_pointer_notify_button(server->seat, event->time_msec,
+                                               event->button, event->state);
+                wlr_seat_pointer_notify_frame(server->seat);
+                server->pointer_buttons_forwarded |= button_bit;
+                return;
+            }
+        }
     }
 
     // Pressed — overlays first. Left click operates the overlay; any other
@@ -1817,6 +2249,25 @@ static void cursor_button(struct wl_listener *listener, void *data) {
         return;
     }
 
+    if (surface) {
+        struct wlr_layer_surface_v1 *layer_surf = wlr_layer_surface_v1_try_from_wlr_surface(surface);
+        if (layer_surf) {
+            if (layer_surf->current.keyboard_interactive !=
+                ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE) {
+                layer_surface_focus_keyboard(server, layer_surf);
+            }
+            if (server->seat->pointer_state.focused_surface != surface) {
+                wlr_seat_pointer_notify_enter(server->seat, surface, sx, sy);
+            }
+            wlr_seat_pointer_notify_motion(server->seat, event->time_msec, sx, sy);
+            wlr_seat_pointer_notify_button(server->seat, event->time_msec,
+                                           event->button, event->state);
+            wlr_seat_pointer_notify_frame(server->seat);
+            server->pointer_buttons_forwarded |= button_bit;
+            return;
+        }
+    }
+
     // Clicking the desktop deselects the foreground window, like Finder.
     server_dismiss_popups(server);
     unfocus_view(server);
@@ -1910,27 +2361,10 @@ static bool view_prefers_discrete_wheel(aurade_view_t *view) {
 static void cursor_axis(struct wl_listener *listener, void *data) {
     aurade_server_t *server = wl_container_of(listener, server, cursor_axis);
     struct wlr_pointer_axis_event *event = data;
+    server_note_activity(server);
 
     double delta = event->delta;
     int32_t delta_discrete = event->delta_discrete;
-
-    if (server->mission_control && server->mission_control->active) {
-        mission_control_handle_axis(server->mission_control, event->orientation, delta, delta_discrete);
-        return;
-    }
-
-    if (server->launchpad && server->launchpad->active) {
-        launchpad_handle_axis(server->launchpad, event->orientation, delta, delta_discrete);
-        return;
-    }
-
-    // Suppress horizontal scroll events while performing a 2-finger touchpad edge swipe
-    if (event->source == WL_POINTER_AXIS_SOURCE_FINGER &&
-        event->orientation == WL_POINTER_AXIS_HORIZONTAL_SCROLL &&
-        server->gesture_engine &&
-        (server->gesture_engine->nc_in_edge || server->gesture_engine->nc_two_finger_triggered)) {
-        return;
-    }
 
     // libinput defaults to traditional scrolling. "Natural Direction" only
     // affects two-finger scrolling; touchpad gestures always follow the
@@ -1942,6 +2376,33 @@ static void cursor_axis(struct wl_listener *listener, void *data) {
     if (use_natural) {
         delta = -delta;
         delta_discrete = -delta_discrete;
+    }
+
+    if (server->screenshot && screenshot_is_active(server->screenshot)) {
+        if (event->orientation == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+            screenshot_handle_axis(server->screenshot, server->cursor->x, server->cursor->y, delta);
+            schedule_all_outputs(server);
+        }
+        return;
+    }
+
+    if (server->mission_control && server->mission_control->active) {
+        mission_control_handle_axis(server->mission_control, event->orientation, delta, delta_discrete);
+        return;
+    }
+
+    if (server->launchpad && server->launchpad->active) {
+        launchpad_handle_axis(server->launchpad, event->orientation, delta, delta_discrete);
+        schedule_all_outputs(server);
+        return;
+    }
+
+    // Suppress horizontal scroll events while performing a 2-finger touchpad edge swipe
+    if (event->source == WL_POINTER_AXIS_SOURCE_FINGER &&
+        event->orientation == WL_POINTER_AXIS_HORIZONTAL_SCROLL &&
+        server->gesture_engine &&
+        (server->gesture_engine->nc_in_edge || server->gesture_engine->nc_two_finger_triggered)) {
+        return;
     }
 
     if (event->orientation == WL_POINTER_AXIS_VERTICAL_SCROLL && server->notifications &&
@@ -2091,6 +2552,213 @@ static void seat_handle_start_drag(struct wl_listener *listener, void *data) {
     }
 }
 
+typedef struct aurade_layer_surface {
+    struct wl_list link;
+    aurade_server_t *server;
+    struct wlr_layer_surface_v1 *layer_surface;
+    struct wlr_scene_layer_surface_v1 *scene_layer;
+    struct wl_listener map;
+    struct wl_listener unmap;
+    struct wl_listener commit;
+    struct wl_listener destroy;
+} aurade_layer_surface_t;
+
+static struct wlr_scene_tree *layer_tree_for_layer(aurade_server_t *server,
+                                                   enum zwlr_layer_shell_v1_layer layer) {
+    if (!server) return NULL;
+    if ((int)layer >= 0 && (int)layer < 4 && server->layer_trees[layer]) {
+        return server->layer_trees[layer];
+    }
+    return server->layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY];
+}
+
+static void layer_surface_configure_bounds(aurade_layer_surface_t *ls) {
+    if (!ls || !ls->server || !ls->layer_surface || !ls->scene_layer) return;
+    aurade_server_t *server = ls->server;
+    struct wlr_box full_area = {
+        .x = 0,
+        .y = 0,
+        .width = server->screen_width > 0 ? server->screen_width : 1920,
+        .height = server->screen_height > 0 ? server->screen_height : 1080,
+    };
+    if (ls->layer_surface->output && server->output_layout) {
+        struct wlr_box box;
+        wlr_output_layout_get_box(server->output_layout, ls->layer_surface->output, &box);
+        if (box.width > 0 && box.height > 0) {
+            full_area = box;
+        }
+    }
+    struct wlr_box usable = full_area;
+    wlr_scene_layer_surface_v1_configure(ls->scene_layer, &full_area, &usable);
+}
+
+static void layer_surface_focus_keyboard(aurade_server_t *server,
+                                         struct wlr_layer_surface_v1 *layer_surface) {
+    if (!server || !server->seat || !layer_surface || !layer_surface->surface) return;
+    if (!layer_surface->surface->mapped) return;
+    struct wlr_keyboard *kb = wlr_seat_get_keyboard(server->seat);
+    if (kb) {
+        wlr_seat_keyboard_notify_enter(server->seat, layer_surface->surface,
+                                       kb->keycodes, kb->num_keycodes, &kb->modifiers);
+    } else {
+        wlr_seat_keyboard_notify_enter(server->seat, layer_surface->surface, NULL, 0, NULL);
+    }
+}
+
+static void layer_surface_restore_keyboard(aurade_server_t *server,
+                                           struct wlr_surface *leaving) {
+    if (!server || !server->seat) return;
+    if (server->seat->keyboard_state.focused_surface != leaving) return;
+    if (server->focused_view) {
+        view_focus(server->focused_view);
+    } else {
+        wlr_seat_keyboard_clear_focus(server->seat);
+    }
+}
+
+static void layer_surface_map(struct wl_listener *listener, void *data) {
+    (void)data;
+    aurade_layer_surface_t *ls = wl_container_of(listener, ls, map);
+    if (!ls || !ls->server || !ls->layer_surface) return;
+    if (ls->layer_surface->current.keyboard_interactive !=
+        ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE) {
+        layer_surface_focus_keyboard(ls->server, ls->layer_surface);
+    }
+    schedule_all_outputs(ls->server);
+}
+
+static void layer_surface_unmap(struct wl_listener *listener, void *data) {
+    (void)data;
+    aurade_layer_surface_t *ls = wl_container_of(listener, ls, unmap);
+    if (!ls || !ls->server || !ls->layer_surface) return;
+    layer_surface_restore_keyboard(ls->server, ls->layer_surface->surface);
+    schedule_all_outputs(ls->server);
+}
+
+static void layer_surface_commit(struct wl_listener *listener, void *data) {
+    (void)data;
+    aurade_layer_surface_t *ls = wl_container_of(listener, ls, commit);
+    if (!ls || !ls->server || !ls->layer_surface || !ls->scene_layer) return;
+
+    if (!ls->layer_surface->initialized) {
+        return;
+    }
+
+    if (ls->layer_surface->current.layer != ls->layer_surface->pending.layer) {
+        struct wlr_scene_tree *target_tree =
+            layer_tree_for_layer(ls->server, ls->layer_surface->current.layer);
+        if (target_tree && ls->scene_layer->tree) {
+            wlr_scene_node_reparent(&ls->scene_layer->tree->node, target_tree);
+        }
+    }
+
+    if (ls->layer_surface->initial_commit || ls->layer_surface->current.committed != 0) {
+        layer_surface_configure_bounds(ls);
+    }
+    if (ls->layer_surface->surface && ls->layer_surface->surface->mapped &&
+        ls->layer_surface->current.keyboard_interactive ==
+        ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE &&
+        ls->server->seat->keyboard_state.focused_surface != ls->layer_surface->surface) {
+        layer_surface_focus_keyboard(ls->server, ls->layer_surface);
+    }
+    schedule_all_outputs(ls->server);
+}
+
+static void layer_surface_destroy(struct wl_listener *listener, void *data) {
+    (void)data;
+    aurade_layer_surface_t *ls = wl_container_of(listener, ls, destroy);
+    if (!ls) return;
+    if (ls->server && ls->layer_surface) {
+        layer_surface_restore_keyboard(ls->server, ls->layer_surface->surface);
+    }
+    wl_list_remove(&ls->map.link);
+    wl_list_remove(&ls->unmap.link);
+    wl_list_remove(&ls->commit.link);
+    wl_list_remove(&ls->destroy.link);
+    wl_list_remove(&ls->link);
+    if (ls->server) schedule_all_outputs(ls->server);
+    free(ls);
+}
+
+static void handle_new_layer_surface(struct wl_listener *listener, void *data) {
+    aurade_server_t *server = wl_container_of(listener, server, new_layer_surface);
+    struct wlr_layer_surface_v1 *layer_surface = data;
+    if (!server || !layer_surface) return;
+
+    if (!layer_surface->output) {
+        aurade_output_t *out;
+        wl_list_for_each(out, &server->outputs, link) {
+            layer_surface->output = out->wlr_output;
+            break;
+        }
+        if (!layer_surface->output) {
+            wlr_layer_surface_v1_destroy(layer_surface);
+            return;
+        }
+    }
+
+    struct wlr_scene_tree *parent = layer_tree_for_layer(server, layer_surface->pending.layer);
+    if (!parent) {
+        wlr_layer_surface_v1_destroy(layer_surface);
+        return;
+    }
+
+    struct wlr_scene_layer_surface_v1 *scene_layer =
+        wlr_scene_layer_surface_v1_create(parent, layer_surface);
+    if (!scene_layer) {
+        wlr_layer_surface_v1_destroy(layer_surface);
+        return;
+    }
+
+    aurade_layer_surface_t *ls = calloc(1, sizeof(*ls));
+    if (!ls) {
+        wlr_layer_surface_v1_destroy(layer_surface);
+        return;
+    }
+    ls->server = server;
+    ls->layer_surface = layer_surface;
+    ls->scene_layer = scene_layer;
+    layer_surface->data = ls;
+
+    ls->map.notify = layer_surface_map;
+    wl_signal_add(&layer_surface->surface->events.map, &ls->map);
+    ls->unmap.notify = layer_surface_unmap;
+    wl_signal_add(&layer_surface->surface->events.unmap, &ls->unmap);
+    ls->commit.notify = layer_surface_commit;
+    wl_signal_add(&layer_surface->surface->events.commit, &ls->commit);
+    ls->destroy.notify = layer_surface_destroy;
+    wl_signal_add(&layer_surface->events.destroy, &ls->destroy);
+
+    wl_list_insert(&server->layer_surfaces, &ls->link);
+}
+
+static bool server_has_overlay_layer_surface(aurade_server_t *server) {
+    if (!server || !server->layer_surfaces.next) return false;
+    aurade_layer_surface_t *ls;
+    wl_list_for_each(ls, &server->layer_surfaces, link) {
+        if (ls->layer_surface && ls->layer_surface->surface &&
+            ls->layer_surface->surface->mapped &&
+            ls->layer_surface->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool server_has_exclusive_layer_surface(aurade_server_t *server) {
+    if (!server || !server->layer_surfaces.next) return false;
+    aurade_layer_surface_t *ls;
+    wl_list_for_each(ls, &server->layer_surfaces, link) {
+        if (ls->layer_surface && ls->layer_surface->surface &&
+            ls->layer_surface->surface->mapped &&
+            ls->layer_surface->current.keyboard_interactive ==
+            ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void handle_request_activate(struct wl_listener *listener, void *data) {
     aurade_server_t *server = wl_container_of(listener, server, request_activate);
     struct wlr_xdg_activation_v1_request_activate_event *event = data;
@@ -2194,10 +2862,86 @@ void server_cycle_keyboard_layout(aurade_server_t *server) {
     }
 }
 
+static void de_key_repeat_stop(aurade_server_t *server) {
+    if (!server) return;
+    if (server->key_repeat_timer) {
+        wl_event_source_timer_update(server->key_repeat_timer, 0);
+    }
+    server->repeat_keyboard = NULL;
+    server->repeat_keycode = 0;
+}
+
+static int de_key_repeat_cb(void *data) {
+    aurade_server_t *server = data;
+    if (!server || !server->repeat_keyboard || server->repeat_keycode == 0) {
+        return 0;
+    }
+    struct wlr_keyboard *keyboard = server->repeat_keyboard;
+    if (!keyboard->xkb_state || !keyboard->keymap ||
+        !xkb_keymap_key_repeats(keyboard->keymap, server->repeat_keycode)) {
+        de_key_repeat_stop(server);
+        return 0;
+    }
+
+    const xkb_keysym_t *syms = NULL;
+    int nsyms = xkb_state_key_get_syms(keyboard->xkb_state, server->repeat_keycode, &syms);
+    if (nsyms <= 0) {
+        de_key_repeat_stop(server);
+        return 0;
+    }
+
+    bool handled = false;
+    if (server->lockscreen && lockscreen_is_active(server->lockscreen)) {
+        lockscreen_handle_key(server->lockscreen, syms[0], keyboard->xkb_state, true);
+        handled = true;
+    } else if (server->widgets && widgets_is_notes_focused(server->widgets)) {
+        handled = widgets_handle_key(server->widgets, syms[0], keyboard->xkb_state, true);
+    } else if (!server_has_exclusive_layer_surface(server)) {
+        if (server->control_center && control_center_is_open(server->control_center)) {
+            handled = control_center_handle_key(server->control_center, syms[0], true);
+        } else if (server->launchpad && server->launchpad->active) {
+            handled = launchpad_handle_key(server->launchpad, syms[0], true);
+        }
+    }
+
+    if (!handled) {
+        de_key_repeat_stop(server);
+        return 0;
+    }
+
+    int rate = keyboard->repeat_info.rate > 0 ? keyboard->repeat_info.rate : 25;
+    int interval_ms = 1000 / rate;
+    if (interval_ms < 15) interval_ms = 15;
+    wl_event_source_timer_update(server->key_repeat_timer, interval_ms);
+    return 0;
+}
+
+static void de_key_repeat_start(aurade_server_t *server,
+                                struct wlr_keyboard *keyboard, uint32_t keycode) {
+    if (!server || !keyboard || !keyboard->keymap) return;
+    if (!xkb_keymap_key_repeats(keyboard->keymap, keycode)) {
+        de_key_repeat_stop(server);
+        return;
+    }
+    if (!server->key_repeat_timer && server->wl_display) {
+        struct wl_event_loop *loop = wl_display_get_event_loop(server->wl_display);
+        if (loop) {
+            server->key_repeat_timer = wl_event_loop_add_timer(loop, de_key_repeat_cb, server);
+        }
+    }
+    if (!server->key_repeat_timer) return;
+
+    server->repeat_keyboard = keyboard;
+    server->repeat_keycode = keycode;
+    int delay_ms = keyboard->repeat_info.delay > 0 ? keyboard->repeat_info.delay : 400;
+    wl_event_source_timer_update(server->key_repeat_timer, delay_ms);
+}
+
 static void keyboard_handle_key(struct wl_listener *listener, void *data) {
     struct wlr_keyboard_key_event *event = data;
     aurade_keyboard_t *kbd = wl_container_of(listener, kbd, key);
     aurade_server_t *server = kbd->server;
+    server_note_activity(server);
     struct wlr_keyboard *keyboard = kbd->wlr_keyboard;
     if (!keyboard) return;
 
@@ -2232,6 +2976,10 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
     xkb_keysym_t latin_sym = (n_latin_syms > 0) ? latin_syms[0] : XKB_KEY_NoSymbol;
 
     bool pressed = event->state == WL_KEYBOARD_KEY_STATE_PRESSED;
+    if (!pressed && keycode == server->repeat_keycode) {
+        de_key_repeat_stop(server);
+    }
+
     bool super = xkb_state_mod_name_is_active(keyboard->xkb_state, XKB_MOD_NAME_LOGO,
                                               XKB_STATE_MODS_EFFECTIVE) > 0;
     bool shift = xkb_state_mod_name_is_active(keyboard->xkb_state, XKB_MOD_NAME_SHIFT,
@@ -2250,6 +2998,10 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
         }
         if (nsyms > 0) {
             lockscreen_handle_key(server->lockscreen, syms[0], keyboard->xkb_state, pressed);
+            if (pressed && syms[0] != XKB_KEY_Escape &&
+                syms[0] != XKB_KEY_Return && syms[0] != XKB_KEY_KP_Enter) {
+                de_key_repeat_start(server, keyboard, keycode);
+            }
         }
         return;
     }
@@ -2264,8 +3016,24 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
             }
         }
 
+        // Exclusive-keyboard layer-shell overlays (e.g. aurade-screenshot) sit above
+        // Launchpad / Control Center and receive all remaining keys including Escape.
+        bool exclusive_layer = server_has_exclusive_layer_surface(server);
+
+        // Input-source switch (Super+Space) must work inside Notes, Launchpad, and Control Center
+        // instead of typing a literal space into their text fields.
+        if (pressed && super && !exclusive_layer &&
+            (sym == XKB_KEY_space || (n_base_syms > 0 && base_syms[0] == XKB_KEY_space) ||
+             latin_sym == XKB_KEY_space)) {
+            keyboard_cycle_layout(server, keyboard);
+            return;
+        }
+
         if (server->widgets && widgets_is_notes_focused(server->widgets) &&
             widgets_handle_key(server->widgets, sym, keyboard->xkb_state, pressed)) {
+            if (pressed && sym != XKB_KEY_Escape) {
+                de_key_repeat_start(server, keyboard, keycode);
+            }
             return;
         }
 
@@ -2282,21 +3050,59 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
             return;
         }
 
+        // Global screenshot / screen recording shortcuts must work even when
+        // Launchpad (fullscreen or windowed) or Control Center is active.
+        if (pressed && (sym == XKB_KEY_Print || sym == XKB_KEY_Sys_Req)) {
+            if (server->screenshot) {
+                if (screenshot_is_recording(server->screenshot)) {
+                    screenshot_stop_recording(server->screenshot);
+                } else if (shift) {
+                    screenshot_begin_region(server->screenshot);
+                } else {
+                    screenshot_begin(server->screenshot);
+                }
+            }
+            return;
+        }
+        if (pressed && super && shift) {
+            if (sym == XKB_KEY_s || sym == XKB_KEY_S || latin_sym == XKB_KEY_s || latin_sym == XKB_KEY_S ||
+                sym == XKB_KEY_5 || (n_base_syms > 0 && base_syms[0] == XKB_KEY_5)) {
+                if (server->screenshot) screenshot_begin(server->screenshot);
+                return;
+            }
+            if (sym == XKB_KEY_r || sym == XKB_KEY_R || latin_sym == XKB_KEY_r || latin_sym == XKB_KEY_R) {
+                if (server->screenshot) screenshot_begin_video(server->screenshot);
+                return;
+            }
+        }
+
         // Control Center gets text input and keys (Esc, Enter, Wi-Fi password) first.
-        if (server->control_center && control_center_is_open(server->control_center)) {
+        if (!exclusive_layer && server->control_center && control_center_is_open(server->control_center)) {
             if (control_center_handle_key(server->control_center, sym, pressed)) {
+                if (pressed && sym != XKB_KEY_Escape &&
+                    sym != XKB_KEY_Return && sym != XKB_KEY_KP_Enter) {
+                    de_key_repeat_start(server, keyboard, keycode);
+                }
                 return;
             }
         }
 
         // Launchpad gets text input first.
-        if (server->launchpad && server->launchpad->active) {
+        if (!exclusive_layer && server->launchpad && server->launchpad->active) {
             if (launchpad_handle_key(server->launchpad, sym, pressed)) {
+                if (pressed && sym != XKB_KEY_Escape &&
+                    sym != XKB_KEY_Return && sym != XKB_KEY_KP_Enter) {
+                    de_key_repeat_start(server, keyboard, keycode);
+                }
                 return;
             }
         }
 
         if (!pressed) continue;
+
+        if (exclusive_layer) {
+            continue;
+        }
 
         // Hardware multimedia keys (Volume & Brightness)
         if (sym == XKB_KEY_XF86AudioRaiseVolume) {
@@ -2824,8 +3630,10 @@ void server_handle_gesture_begin(aurade_server_t *server, gesture_action_type_t 
         return;
     }
 
-    // Opening an overlay dismisses the system menu.
+    // Opening an overlay or swiping workspaces dismisses the system menu and widget text focus.
     if (server->topbar) topbar_close_power_menu(server->topbar);
+    if (server->widgets) widgets_unfocus(server->widgets);
+    de_key_repeat_stop(server);
 
     // An overlay is already visible. Direct manipulation closing:
     if (server->gesture_mode != GESTURE_MODE_IDLE) {
@@ -3198,6 +4006,7 @@ void server_handle_gesture_end(aurade_server_t *server, bool cancelled, double v
         if (server->dock) dock_update_visibility(server->dock);
         if (server->topbar) topbar_update_visibility(server->topbar);
         if (old_ws != target_workspace) {
+            if (server->widgets) widgets_unfocus(server->widgets);
             server_workspace_auto_focus(server);
         }
         return;
@@ -4104,6 +4913,9 @@ int main(int argc, char *argv[]) {
     wl_list_init(&server.outputs);
     wl_list_init(&server.input_devices);
     config_load(&server.config, NULL);
+    g_low_res_last = config_low_resources_active(&server.config);
+    config_apply_low_resources(&server.config);
+    server_update_night_light(&server);
 
     // Build + effective tuning in the session log. This is the quickest way to
     // tell whether the running compositor is the freshly built binary and what
@@ -4146,6 +4958,7 @@ int main(int argc, char *argv[]) {
     server.ext_data_control = wlr_ext_data_control_manager_v1_create(server.wl_display, 1);
     server.primary_selection_mgr = wlr_primary_selection_v1_device_manager_create(server.wl_display);
     server.presentation = wlr_presentation_create(server.wl_display, server.backend, 1);
+    server.idle_inhibit = wlr_idle_inhibit_v1_create(server.wl_display);
     server.xdg_activation = wlr_xdg_activation_v1_create(server.wl_display);
     server.request_activate.notify = handle_request_activate;
     wl_signal_add(&server.xdg_activation->events.request_activate, &server.request_activate);
@@ -4170,16 +4983,26 @@ int main(int argc, char *argv[]) {
     server.scene_layout = wlr_scene_attach_output_layout(server.scene, server.output_layout);
 
     server.wallpaper_tree = wlr_scene_tree_create(&server.scene->tree);
+    server.layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND] = wlr_scene_tree_create(&server.scene->tree);
+    server.layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM] = wlr_scene_tree_create(&server.scene->tree);
     server_init_workspaces(&server);
     server.shell_tree = wlr_scene_tree_create(&server.scene->tree);
+    server.layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_TOP] = wlr_scene_tree_create(&server.scene->tree);
     server.overlay_tree = wlr_scene_tree_create(&server.scene->tree);
     server.dock_tree = wlr_scene_tree_create(&server.scene->tree);
     // Client popups (context menus, dropdowns) sit above all desktop chrome.
     server.popup_tree = wlr_scene_tree_create(&server.scene->tree);
+    // Overlay layer-shell surfaces (e.g. aurade-screenshot) sit above Launchpad, Dock, and popups.
+    server.layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY] = wlr_scene_tree_create(&server.scene->tree);
     // Drag-and-drop icons render on top of popups and chrome.
     server.drag_tree = wlr_scene_tree_create(&server.scene->tree);
     // Lock screen sits above everything: popups, drag icons, chrome, windows.
     server.lock_tree = wlr_scene_tree_create(&server.scene->tree);
+
+    wl_list_init(&server.layer_surfaces);
+    server.layer_shell = wlr_layer_shell_v1_create(server.wl_display, 4);
+    server.new_layer_surface.notify = handle_new_layer_surface;
+    wl_signal_add(&server.layer_shell->events.new_surface, &server.new_layer_surface);
 
     server_init_xdg_shell(&server);
 
@@ -4302,6 +5125,28 @@ if (server.config_inotify_fd >= 0) {
     fprintf(stderr, "[AuraDE] inotify_init failed, config hot‑reload disabled\n");
 }
 
+server.apps_reload_timer = wl_event_loop_add_timer(event_loop, apps_reload_timer_cb, &server);
+server.apps_inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+if (server.apps_inotify_fd >= 0) {
+    uint32_t app_mask = IN_CREATE | IN_DELETE | IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM;
+    inotify_add_watch(server.apps_inotify_fd, "/usr/share/applications", app_mask);
+    inotify_add_watch(server.apps_inotify_fd, "/usr/local/share/applications", app_mask);
+    inotify_add_watch(server.apps_inotify_fd, "/var/lib/flatpak/exports/share/applications", app_mask);
+    const char *home = getenv("HOME");
+    if (home) {
+        char udir[512];
+        snprintf(udir, sizeof(udir), "%s/.local/share/applications", home);
+        inotify_add_watch(server.apps_inotify_fd, udir, app_mask);
+        snprintf(udir, sizeof(udir), "%s/.local/share/applications/wine/Programs", home);
+        inotify_add_watch(server.apps_inotify_fd, udir, app_mask);
+    }
+    server.apps_inotify_source = wl_event_loop_add_fd(event_loop,
+        server.apps_inotify_fd,
+        WL_EVENT_READABLE,
+        apps_inotify_handler,
+        &server);
+}
+
     if (!wlr_backend_start(server.backend)) {
         fprintf(stderr, "Failed to start backend\n");
         return 1;
@@ -4310,6 +5155,15 @@ if (server.config_inotify_fd >= 0) {
     server.clock_timer = wl_event_loop_add_timer(event_loop, clock_tick, &server);
     if (server.clock_timer) {
         wl_event_source_timer_update(server.clock_timer, 1000);
+    }
+    server.low_res_timer = wl_event_loop_add_timer(event_loop, low_res_battery_poll_cb, &server);
+    if (server.low_res_timer) {
+        wl_event_source_timer_update(server.low_res_timer, 5000);
+    }
+    server.last_activity_ms = now_ms();
+    server.idle_timer = wl_event_loop_add_timer(event_loop, idle_timer_cb, &server);
+    if (server.idle_timer) {
+        wl_event_source_timer_update(server.idle_timer, 2000);
     }
 
     // Restore saved hardware brightness and volume, and subscribe to audio sink change events
@@ -4362,6 +5216,9 @@ if (server.config_inotify_fd >= 0) {
     if (server.osd) osd_destroy(server.osd);
     screenshot_destroy(server.screenshot);
     gesture_engine_destroy(server.gesture_engine);
+    if (server.apps_inotify_source) wl_event_source_remove(server.apps_inotify_source);
+    if (server.apps_reload_timer) wl_event_source_remove(server.apps_reload_timer);
+    if (server.apps_inotify_fd >= 0) close(server.apps_inotify_fd);
     apps_scanner_free(server.apps);
     wl_display_destroy_clients(server.wl_display);
     wl_display_destroy(server.wl_display);

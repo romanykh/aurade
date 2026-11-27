@@ -353,6 +353,9 @@ static void render_wallpaper_graphics(aurade_wallpaper_t *wp) {
     cairo_buffer_set_wallpaper_surface(wp->buffer ? wp->buffer->surface : NULL);
     rebuild_blurred_copy(wp);
     update_blurred_scene_buffer(wp);
+    if (wp->server && wp->server->optimized_blur) {
+        wlr_scene_optimized_blur_mark_dirty(wp->server->optimized_blur);
+    }
 }
 
 aurade_wallpaper_t *wallpaper_create(aurade_server_t *server) {
@@ -368,6 +371,13 @@ aurade_wallpaper_t *wallpaper_create(aurade_server_t *server) {
     wp->blurred_scene_buffer = wlr_scene_buffer_create(server->wallpaper_tree, &wp->blurred_buffer->base);
     wlr_scene_node_set_enabled(&wp->blurred_scene_buffer->node, false);
 
+    // Pre-blurred wallpaper cache sampled in 1 draw call by widgets and
+    // non-overlapping / sliding windows (zero Kawase passes per frame).
+    if (!server->optimized_blur) {
+        server->optimized_blur = wlr_scene_optimized_blur_create(
+            server->wallpaper_tree, wp->width, wp->height);
+    }
+
     render_wallpaper_graphics(wp);
     return wp;
 }
@@ -378,6 +388,9 @@ void wallpaper_resize(aurade_wallpaper_t *wp, int width, int height) {
     wp->height = height;
     cairo_buffer_resize(wp->buffer, width, height);
     if (wp->blurred_buffer) cairo_buffer_resize(wp->blurred_buffer, width, height);
+    if (wp->server && wp->server->optimized_blur) {
+        wlr_scene_optimized_blur_set_size(wp->server->optimized_blur, width, height);
+    }
     render_wallpaper_graphics(wp);
 }
 

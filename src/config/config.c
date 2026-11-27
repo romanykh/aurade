@@ -226,7 +226,9 @@ aurade_config_t config_get_defaults(void) {
         .blur_contrast = 1.04,
         .blur_noise = 0.015,
         .liquid_glass = true,
-        .glass_light = 0.50,
+        .glass_light = 1.00,
+        .glass_bezel = 28.0,
+        .glass_refraction = 22.0,
 
         // Per-element Blur, Liquid Glass & Opacity
         .glass_windows            = { .opacity = 1.00, .blur = 0.0, .liquid_glass = false },
@@ -247,6 +249,7 @@ aurade_config_t config_get_defaults(void) {
         .topbar_battery_percent = false,
         .desktop_icons_enabled = true,
         .desktop_icon_size = 52,
+        .launchpad_style = "window",
         .widgets_enabled = true,
         .widgets_count = 4,
         .widgets = {
@@ -256,9 +259,12 @@ aurade_config_t config_get_defaults(void) {
             { .type = "notes",     .title = "Quick Notes", .command = "", .size = "medium", .x = 214, .y = 244, .interval_sec = 10, .enabled = true },
         },
         .power_idle_dim_min = 5,
+        .power_idle_lock_min = 5,
         .power_idle_suspend_min = 30,
         .power_low_battery_pct = 20,
         .power_lid_action = "suspend",
+        .night_light = false,
+        .night_light_temp = 3500,
 
         // Custom Shortcuts
         .custom_shortcuts_count = 1,
@@ -576,7 +582,15 @@ bool config_load(aurade_config_t *cfg, const char *path) {
         }
         if (json_object_object_get_ex(blur, "glass_light", &v)) {
             double gl = json_object_get_double(v);
-            if (gl >= 0.0 && gl <= 2.0) cfg->glass_light = gl;
+            if (gl >= 0.0 && gl <= 4.0) cfg->glass_light = gl;
+        }
+        if (json_object_object_get_ex(blur, "glass_bezel", &v)) {
+            double gb = json_object_get_double(v);
+            if (gb >= 4.0 && gb <= 64.0) cfg->glass_bezel = gb;
+        }
+        if (json_object_object_get_ex(blur, "glass_refraction", &v)) {
+            double gr = json_object_get_double(v);
+            if (gr >= 0.0 && gr <= 48.0) cfg->glass_refraction = gr;
         }
         if (json_object_object_get_ex(blur, "brightness", &v)) {
             double b = json_object_get_double(v);
@@ -656,6 +670,17 @@ bool config_load(aurade_config_t *cfg, const char *path) {
         }
     }
 
+    struct json_object *lp_obj = NULL;
+    if (json_object_object_get_ex(root, "launchpad", &lp_obj) && json_object_is_type(lp_obj, json_type_object)) {
+        struct json_object *v = NULL;
+        if (json_object_object_get_ex(lp_obj, "style", &v)) {
+            const char *s = json_object_get_string(v);
+            if (s && (strcmp(s, "window") == 0 || strcmp(s, "fullscreen") == 0)) {
+                snprintf(cfg->launchpad_style, sizeof(cfg->launchpad_style), "%s", s);
+            }
+        }
+    }
+
     struct json_object *w_obj = NULL;
     if (json_object_object_get_ex(root, "widgets", &w_obj) && json_object_is_type(w_obj, json_type_object)) {
         struct json_object *v = NULL;
@@ -705,11 +730,24 @@ bool config_load(aurade_config_t *cfg, const char *path) {
     if (json_object_object_get_ex(root, "power", &pwr) && json_object_is_type(pwr, json_type_object)) {
         struct json_object *v = NULL;
         if (json_object_object_get_ex(pwr, "idle_dim_min", &v)) cfg->power_idle_dim_min = json_object_get_int(v);
+        if (json_object_object_get_ex(pwr, "idle_lock_min", &v)) cfg->power_idle_lock_min = json_object_get_int(v);
+        if (json_object_object_get_ex(pwr, "low_resources_mode", &v)) cfg->low_resources_mode = json_object_get_boolean(v);
+        if (json_object_object_get_ex(pwr, "low_resources_auto_battery", &v)) cfg->low_resources_auto_battery = json_object_get_boolean(v);
         if (json_object_object_get_ex(pwr, "idle_suspend_min", &v)) cfg->power_idle_suspend_min = json_object_get_int(v);
         if (json_object_object_get_ex(pwr, "low_battery_pct", &v)) cfg->power_low_battery_pct = json_object_get_int(v);
         if (json_object_object_get_ex(pwr, "lid_action", &v)) {
             const char *s = json_object_get_string(v);
             if (s && *s) strncpy(cfg->power_lid_action, s, sizeof(cfg->power_lid_action) - 1);
+        }
+    }
+
+    struct json_object *disp = NULL;
+    if (json_object_object_get_ex(root, "display", &disp) && json_object_is_type(disp, json_type_object)) {
+        struct json_object *v = NULL;
+        if (json_object_object_get_ex(disp, "night_light", &v)) cfg->night_light = json_object_get_boolean(v);
+        if (json_object_object_get_ex(disp, "night_light_temp", &v)) {
+            int t = json_object_get_int(v);
+            if (t >= 1700 && t <= 6500) cfg->night_light_temp = t;
         }
     }
 
@@ -877,7 +915,9 @@ bool config_save(const aurade_config_t *cfg, const char *path) {
     json_object_object_add(blur, "brightness", json_object_new_double(cfg->blur_brightness > 0.1 ? cfg->blur_brightness : 1.02));
     json_object_object_add(blur, "contrast", json_object_new_double(cfg->blur_contrast > 0.1 ? cfg->blur_contrast : 1.04));
     json_object_object_add(blur, "noise", json_object_new_double(cfg->blur_noise >= 0.0 ? cfg->blur_noise : 0.015));
-    json_object_object_add(blur, "glass_light", json_object_new_double(cfg->glass_light >= 0.0 ? cfg->glass_light : 0.50));
+    json_object_object_add(blur, "glass_light", json_object_new_double(cfg->glass_light >= 0.0 ? cfg->glass_light : 1.00));
+    json_object_object_add(blur, "glass_bezel", json_object_new_double(cfg->glass_bezel >= 4.0 ? cfg->glass_bezel : 28.0));
+    json_object_object_add(blur, "glass_refraction", json_object_new_double(cfg->glass_refraction >= 0.0 ? cfg->glass_refraction : 22.0));
 
     struct json_object *elems = json_object_new_object();
     struct { const char *key; const glass_element_t *src; } map[] = {
@@ -914,6 +954,10 @@ bool config_save(const aurade_config_t *cfg, const char *path) {
     json_object_object_add(di_obj, "icon_size", json_object_new_int(cfg->desktop_icon_size > 0 ? cfg->desktop_icon_size : 52));
     json_object_object_add(root, "desktop_icons", di_obj);
 
+    struct json_object *lp_obj = json_object_new_object();
+    json_object_object_add(lp_obj, "style", json_object_new_string(cfg->launchpad_style[0] ? cfg->launchpad_style : "window"));
+    json_object_object_add(root, "launchpad", lp_obj);
+
     struct json_object *w_obj = json_object_new_object();
     json_object_object_add(w_obj, "enabled", json_object_new_boolean(cfg->widgets_enabled));
     struct json_object *w_arr = json_object_new_array();
@@ -937,10 +981,18 @@ bool config_save(const aurade_config_t *cfg, const char *path) {
 
     struct json_object *pwr = json_object_new_object();
     json_object_object_add(pwr, "idle_dim_min", json_object_new_int(cfg->power_idle_dim_min));
+    json_object_object_add(pwr, "idle_lock_min", json_object_new_int(cfg->power_idle_lock_min));
+    json_object_object_add(pwr, "low_resources_mode", json_object_new_boolean(cfg->low_resources_mode));
+    json_object_object_add(pwr, "low_resources_auto_battery", json_object_new_boolean(cfg->low_resources_auto_battery));
     json_object_object_add(pwr, "idle_suspend_min", json_object_new_int(cfg->power_idle_suspend_min));
     json_object_object_add(pwr, "low_battery_pct", json_object_new_int(cfg->power_low_battery_pct));
     json_object_object_add(pwr, "lid_action", json_object_new_string(cfg->power_lid_action[0] ? cfg->power_lid_action : "suspend"));
     json_object_object_add(root, "power", pwr);
+
+    struct json_object *disp = json_object_new_object();
+    json_object_object_add(disp, "night_light", json_object_new_boolean(cfg->night_light));
+    json_object_object_add(disp, "night_light_temp", json_object_new_int(cfg->night_light_temp >= 1700 && cfg->night_light_temp <= 6500 ? cfg->night_light_temp : 3500));
+    json_object_object_add(root, "display", disp);
 
     struct json_object *shortcuts_arr = json_object_new_array();
     for (int i = 0; i < cfg->custom_shortcuts_count; i++) {

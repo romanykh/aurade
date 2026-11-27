@@ -542,7 +542,7 @@ aurade_mission_control_t *mission_control_create(aurade_server_t *server) {
     mc->drag_target_workspace = -1;
     mc->hovered_workspace = -1;
 
-    mc->buffer = cairo_buffer_create(mc->screen_width, mc->screen_height);
+    mc->buffer = cairo_buffer_create(1, 1);
     mc->scene_buffer = wlr_scene_buffer_create(server->overlay_tree, &mc->buffer->base);
     wlr_scene_node_set_enabled(&mc->scene_buffer->node, false);
     mc->hovered_ws_close = -1;
@@ -561,7 +561,9 @@ void mission_control_resize(aurade_mission_control_t *mc, int width, int height)
     if (!mc) return;
     mc->screen_width = width;
     mc->screen_height = height;
-    cairo_buffer_resize(mc->buffer, width, height);
+    if (mc->active || mc->progress > 0.001) {
+        cairo_buffer_resize(mc->buffer, width, height);
+    }
     if (mc->spaces_bar_surf) {
         cairo_surface_destroy(mc->spaces_bar_surf);
         mc->spaces_bar_surf = NULL;
@@ -710,6 +712,7 @@ void mission_control_update_progress(aurade_mission_control_t *mc, double progre
         }
         mc_restore_slots_to_desktop(mc);
         wlr_scene_node_set_enabled(&mc->scene_buffer->node, false);
+        if (mc->buffer) cairo_buffer_resize(mc->buffer, 1, 1);
         mc->needs_render = false;
         server_update_workspace_positions(mc->server);
         if (mc->server && !mc->server->gesture_in_progress && !mc->server->gesture_animating) {
@@ -720,6 +723,10 @@ void mission_control_update_progress(aurade_mission_control_t *mc, double progre
             topbar_update_visibility(mc->server->topbar);
         }
         return;
+    }
+
+    if (mc->buffer && (mc->buffer->width != mc->screen_width || mc->buffer->height != mc->screen_height)) {
+        cairo_buffer_resize(mc->buffer, mc->screen_width, mc->screen_height);
     }
 
     if (mc->server && mc->server->topbar) {
