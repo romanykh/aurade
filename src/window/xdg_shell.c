@@ -2338,6 +2338,9 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
     }
 
     dock_refresh(view->server);
+    if (view->server && view->server->mission_control) {
+        mission_control_notify_view_mapped(view->server->mission_control, view);
+    }
     server_export_running_windows(view->server);
     if (view->server && view->server->ext) {
         ext_manager_notify_window_open(view->server->ext, view);

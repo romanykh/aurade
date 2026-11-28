@@ -67,6 +67,7 @@ NVGcontext *nvg_buffer_begin(nvg_buffer_t *buf);
 void nvg_buffer_end(nvg_buffer_t *buf, struct wlr_scene_buffer *scene_buf);
 void nvg_buffer_end_damage(nvg_buffer_t *buf, struct wlr_scene_buffer *scene_buf,
                            int x, int y, int w, int h);
+void nvg_buffer_bind_scene(nvg_buffer_t *buf, struct wlr_scene_buffer *scene_buf);
 
 /**
  * Upload/cache an aura_image_t as a NanoVG GPU texture handle.

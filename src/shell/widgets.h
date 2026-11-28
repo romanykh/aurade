@@ -21,5 +21,9 @@ bool widgets_handle_key(aurade_widgets_t *w, xkb_keysym_t sym,
 bool widgets_is_notes_focused(const aurade_widgets_t *w);
 void widgets_unfocus(aurade_widgets_t *w);
 bool widgets_is_dragging(const aurade_widgets_t *w);
+void widgets_set_opacity(aurade_widgets_t *w, float opacity);
+bool widgets_config_overlaps_rect(const aurade_config_t *cfg,
+                                  double x, double y, double rw, double rh);
+void widgets_set_swipe_offset(aurade_widgets_t *w, int x1, bool has_second, int x2);
 
 #endif // AURADE_WIDGETS_H

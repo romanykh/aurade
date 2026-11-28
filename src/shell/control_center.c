@@ -2156,6 +2156,7 @@ void control_center_end(aurade_control_center_t *cc, bool opened) {
     if (!opened) {
         cc_schedule_refresh(cc, 3500);
         if (cc->np_timer) wl_event_source_timer_update(cc->np_timer, 0);
+        if (cc->anim_timer) wl_event_source_timer_update(cc->anim_timer, 0);
         cc->hover = CC_MODULE_NONE;
         cc->pressed = CC_MODULE_NONE;
         cc->dragging = 0;
@@ -2169,6 +2170,8 @@ void control_center_end(aurade_control_center_t *cc, bool opened) {
         cc->sub_dragging_slider = false;
         cc->sub_hover_row = -1;
         cc->anim_panel_h = cc_layout(cc).panel_h;
+        cc->dirty_slider = 0;
+        cc->needs_render = true;
         wlr_scene_node_set_enabled(&cc->scene_buffer->node, false);
         wlr_scene_buffer_set_opacity(cc->scene_buffer, 1.0f);
         if (cc->blur_node) {

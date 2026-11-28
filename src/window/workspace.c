@@ -4,6 +4,8 @@
 #include "../shell/dock.h"
 #include "../shell/topbar.h"
 #include "../shell/widgets.h"
+#include "../shell/wallpaper.h"
+#include "../shell/desktop_icons.h"
 #include <math.h>
 
 void server_init_workspaces(aurade_server_t *server) {
@@ -178,6 +180,11 @@ void server_update_workspace_positions(aurade_server_t *server) {
     int screen_w = server->screen_width > 0 ? server->screen_width : 1920;
     int num_ws = server->num_workspaces > 0 ? server->num_workspaces : DEFAULT_WORKSPACES;
 
+    int wp_x1 = 0, wp_x2 = 0;
+    bool wp_has_second = false;
+    int wp_found = 0;
+    bool swiping = (fabs(server->workspace_offset) >= 0.5);
+
     for (int i = 0; i < MAX_WORKSPACES; i++) {
         if (i >= num_ws) {
             if (server->workspace_trees[i]) {
@@ -191,10 +198,34 @@ void server_update_workspace_positions(aurade_server_t *server) {
 
         wlr_scene_node_set_position(&server->workspace_trees[i]->node, ipx, 0);
         // Only enable a workspace tree if its [0, screen_w] zone actually overlaps [0, screen_w] on screen
-        bool visible = (fabs(server->workspace_offset) < 0.5)
+        bool visible = !swiping
                        ? (i == server->current_workspace)
                        : (abs(ipx) < screen_w);
         wlr_scene_node_set_enabled(&server->workspace_trees[i]->node, visible);
+
+        if (swiping && visible) {
+            if (wp_found == 0) {
+                wp_x1 = ipx;
+                wp_found = 1;
+            } else if (wp_found == 1) {
+                wp_x2 = ipx;
+                wp_has_second = true;
+                wp_found = 2;
+            }
+        }
+    }
+
+    if (swiping && wp_found == 0) {
+        wp_x1 = (int)round(server->workspace_offset);
+    }
+    if (server->wallpaper) {
+        wallpaper_set_swipe_offset(server->wallpaper, wp_x1, wp_has_second, wp_x2);
+    }
+    if (server->desktop_icons) {
+        desktop_icons_set_swipe_offset(server->desktop_icons, wp_x1, wp_has_second, wp_x2);
+    }
+    if (server->widgets) {
+        widgets_set_swipe_offset(server->widgets, wp_x1, wp_has_second, wp_x2);
     }
 
     int center_ws = (int)llround((double)server->current_workspace -

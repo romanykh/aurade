@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "desktop_icons.h"
+#include "widgets.h"
 #include "topbar.h"
 #include "../util/apps.h"
 
@@ -31,7 +32,7 @@
 #define DI_DEFAULT_ICON_SZ 52.0
 #define DI_PAD_X           18.0
 #define DI_PAD_TOP         (TOPBAR_HEIGHT + 16.0)
-#define DI_PAD_BOT         106.0
+#define DI_PAD_BOT         112.0
 #define DI_FONT            "Inter, Noto Sans, sans-serif"
 
 #define DI_MENU_W    210.0
@@ -64,6 +65,10 @@ struct aurade_desktop_icons {
 
     nvg_buffer_t *buffer;
     struct wlr_scene_buffer *scene_buffer;
+    struct wlr_scene_buffer *swipe_clone;
+    float opacity;
+    int swipe_x1, swipe_x2;
+    bool swipe_has_second;
 
     // Context menu overlay
     bool ctx_open;
@@ -177,7 +182,15 @@ static void di_cell_rect(const aurade_desktop_icons_t *di, int col, int row,
     if (oy) *oy = DI_PAD_TOP + row * di_cell_h(di);
 }
 
+static bool di_slot_blocked_by_widget(const aurade_desktop_icons_t *di, int col, int row) {
+    if (!di || !di->server) return false;
+    double cx = 0.0, cy = 0.0;
+    di_cell_rect(di, col, row, &cx, &cy);
+    return widgets_config_overlaps_rect(&di->server->config, cx, cy, di_cell_w(di), di_cell_h(di));
+}
+
 static bool di_slot_occupied(const aurade_desktop_icons_t *di, int col, int row, int skip_idx) {
+    if (di_slot_blocked_by_widget(di, col, row)) return true;
     for (int i = 0; i < di->count; i++) {
         if (i == skip_idx || !di->items[i].has_pos) continue;
         if (di->items[i].col == col && di->items[i].row == row) return true;
@@ -200,6 +213,33 @@ static void di_find_free_slot(const aurade_desktop_icons_t *di, int *out_c, int 
     }
     *out_c = 0;
     *out_r = 0;
+}
+
+static void di_find_free_slot_near(const aurade_desktop_icons_t *di, int pref_c, int pref_r,
+                                   int skip_idx, int *out_c, int *out_r) {
+    int mc = di_max_cols(di);
+    int mr = di_max_rows(di);
+    int best_c = -1, best_r = -1;
+    double best_dist = 1e18;
+    for (int c = 0; c < mc; c++) {
+        for (int r = 0; r < mr; r++) {
+            if (di_slot_occupied(di, c, r, skip_idx)) continue;
+            double dc = (double)(c - pref_c);
+            double dr = (double)(r - pref_r);
+            double dist = dc * dc + dr * dr;
+            if (dist < best_dist) {
+                best_dist = dist;
+                best_c = c;
+                best_r = r;
+            }
+        }
+    }
+    if (best_c >= 0) {
+        *out_c = best_c;
+        *out_r = best_r;
+    } else {
+        di_find_free_slot(di, out_c, out_r);
+    }
 }
 
 static void di_save_positions(const aurade_desktop_icons_t *di) {
@@ -498,9 +538,13 @@ void desktop_icons_render(aurade_desktop_icons_t *di) {
     if (!di || !di->buffer) return;
     if (di->server && !di->server->config.desktop_icons_enabled) {
         if (di->scene_buffer) wlr_scene_node_set_enabled(&di->scene_buffer->node, false);
+        if (di->swipe_clone) wlr_scene_node_set_enabled(&di->swipe_clone->node, false);
         return;
     }
-    if (di->scene_buffer) wlr_scene_node_set_enabled(&di->scene_buffer->node, true);
+    if (di->scene_buffer) {
+        wlr_scene_buffer_set_opacity(di->scene_buffer, di->opacity);
+        wlr_scene_node_set_enabled(&di->scene_buffer->node, di->opacity > 0.005f);
+    }
     NVGcontext *vg = nvg_buffer_begin(di->buffer);
     if (!vg) return;
 
@@ -515,6 +559,9 @@ void desktop_icons_render(aurade_desktop_icons_t *di) {
     }
 
     nvg_buffer_end(di->buffer, di->scene_buffer);
+    if (di->swipe_clone) {
+        nvg_buffer_bind_scene(di->buffer, di->swipe_clone);
+    }
 }
 
 
@@ -1179,12 +1226,18 @@ aurade_desktop_icons_t *desktop_icons_create(aurade_server_t *server) {
     di->ctx_hover = -1;
     di->inotify_fd = -1;
     di->watch_wd = -1;
+    di->opacity = 1.0f;
 
     di_resolve_paths(di);
 
     di->buffer = nvg_buffer_create(di->screen_w, di->screen_h);
     di->scene_buffer = wlr_scene_buffer_create(server->wallpaper_tree, NULL);
     wlr_scene_node_set_position(&di->scene_buffer->node, 0, 0);
+    di->swipe_clone = wlr_scene_buffer_create(server->wallpaper_tree, NULL);
+    if (di->swipe_clone) {
+        wlr_scene_node_set_position(&di->swipe_clone->node, 0, 0);
+        wlr_scene_node_set_enabled(&di->swipe_clone->node, false);
+    }
 
     di->ctx_buffer = nvg_buffer_create((int)DI_MENU_W, (int)(12.0 + CTX_BG_COUNT * DI_MENU_ROW));
     di->ctx_scene = wlr_scene_buffer_create(server->overlay_tree, NULL);
@@ -1206,6 +1259,74 @@ aurade_desktop_icons_t *desktop_icons_create(aurade_server_t *server) {
     return di;
 }
 
+void desktop_icons_set_opacity(aurade_desktop_icons_t *di, float opacity) {
+    if (!di) return;
+    if (opacity < 0.0f) opacity = 0.0f;
+    if (opacity > 1.0f) opacity = 1.0f;
+    di->opacity = opacity;
+    bool enabled = !di->server || di->server->config.desktop_icons_enabled;
+    bool show = enabled && (opacity > 0.005f);
+    if (di->scene_buffer) {
+        wlr_scene_buffer_set_opacity(di->scene_buffer, opacity);
+        wlr_scene_node_set_enabled(&di->scene_buffer->node, show);
+    }
+    if (di->swipe_clone) {
+        wlr_scene_buffer_set_opacity(di->swipe_clone, opacity);
+        wlr_scene_node_set_enabled(&di->swipe_clone->node, show && di->swipe_has_second);
+    }
+}
+
+void desktop_icons_set_swipe_offset(aurade_desktop_icons_t *di, int x1, bool has_second, int x2) {
+    if (!di || !di->scene_buffer) return;
+    di->swipe_x1 = x1;
+    di->swipe_has_second = has_second;
+    di->swipe_x2 = x2;
+    wlr_scene_node_set_position(&di->scene_buffer->node, x1, 0);
+    if (di->swipe_clone) {
+        bool enabled = !di->server || di->server->config.desktop_icons_enabled;
+        bool show = enabled && (di->opacity > 0.005f) && has_second && di->buffer && di->buffer->tex != 0;
+        if (show) {
+            wlr_scene_buffer_set_opacity(di->swipe_clone, di->opacity);
+            wlr_scene_node_set_position(&di->swipe_clone->node, x2, 0);
+            wlr_scene_node_set_enabled(&di->swipe_clone->node, true);
+        } else {
+            wlr_scene_node_set_enabled(&di->swipe_clone->node, false);
+        }
+    }
+}
+
+void desktop_icons_reflow_around_widgets(aurade_desktop_icons_t *di) {
+    if (!di || !di->server) return;
+    int mc = di_max_cols(di);
+    int mr = di_max_rows(di);
+    bool moved = false;
+    for (int i = 0; i < di->count; i++) {
+        if (!di->items[i].has_pos) continue;
+        bool oob = (di->items[i].col < 0 || di->items[i].col >= mc ||
+                    di->items[i].row < 0 || di->items[i].row >= mr);
+        if (oob || di_slot_blocked_by_widget(di, di->items[i].col, di->items[i].row)) {
+            int pref_c = di->items[i].col;
+            int pref_r = di->items[i].row;
+            if (pref_c < 0) pref_c = 0;
+            if (pref_c >= mc) pref_c = mc - 1;
+            if (pref_r < 0) pref_r = 0;
+            if (pref_r >= mr) pref_r = mr - 1;
+            int nc = pref_c, nr = pref_r;
+            di_find_free_slot_near(di, pref_c, pref_r, i, &nc, &nr);
+            if (nc != di->items[i].col || nr != di->items[i].row) {
+                di->items[i].col = nc;
+                di->items[i].row = nr;
+                moved = true;
+            }
+        }
+    }
+    if (moved) {
+        di_save_positions(di);
+        desktop_icons_render(di);
+        schedule_all_outputs(di->server);
+    }
+}
+
 void desktop_icons_apply_config(aurade_desktop_icons_t *di) {
     if (!di) return;
     bool enabled = !di->server || di->server->config.desktop_icons_enabled;
@@ -1213,6 +1334,7 @@ void desktop_icons_apply_config(aurade_desktop_icons_t *di) {
         desktop_icons_close_context_menu(di);
         desktop_icons_cancel_drag(di);
         if (di->scene_buffer) wlr_scene_node_set_enabled(&di->scene_buffer->node, false);
+        if (di->swipe_clone) wlr_scene_node_set_enabled(&di->swipe_clone->node, false);
         if (di->buffer) nvg_buffer_resize(di->buffer, 1, 1);
         if (di->server) schedule_all_outputs(di->server);
         return;
@@ -1225,7 +1347,11 @@ void desktop_icons_apply_config(aurade_desktop_icons_t *di) {
     if (di->drag_buffer && (di->drag_buffer->width != cw || di->drag_buffer->height != ch)) {
         nvg_buffer_resize(di->drag_buffer, cw, ch);
     }
-    if (di->scene_buffer) wlr_scene_node_set_enabled(&di->scene_buffer->node, true);
+    if (di->scene_buffer) {
+        wlr_scene_buffer_set_opacity(di->scene_buffer, di->opacity);
+        wlr_scene_node_set_enabled(&di->scene_buffer->node, di->opacity > 0.005f);
+    }
+    desktop_icons_reflow_around_widgets(di);
     desktop_icons_render(di);
     if (di->server) schedule_all_outputs(di->server);
 }
@@ -1236,6 +1362,7 @@ void desktop_icons_resize(aurade_desktop_icons_t *di, int width, int height) {
     di->screen_w = width;
     di->screen_h = height;
     nvg_buffer_resize(di->buffer, width, height);
+    desktop_icons_reflow_around_widgets(di);
     desktop_icons_render(di);
 }
 
@@ -1244,6 +1371,7 @@ void desktop_icons_destroy(aurade_desktop_icons_t *di) {
     if (di->inotify_src) wl_event_source_remove(di->inotify_src);
     if (di->inotify_fd >= 0) close(di->inotify_fd);
     di_free_items(di);
+    if (di->swipe_clone) wlr_scene_node_destroy(&di->swipe_clone->node);
     if (di->drag_buffer) nvg_buffer_destroy(di->drag_buffer);
     if (di->ctx_buffer) nvg_buffer_destroy(di->ctx_buffer);
     if (di->buffer) nvg_buffer_destroy(di->buffer);

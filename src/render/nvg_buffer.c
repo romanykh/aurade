@@ -277,6 +277,13 @@ void nvg_buffer_end(nvg_buffer_t *buf, struct wlr_scene_buffer *scene_buf) {
     }
 }
 
+void nvg_buffer_bind_scene(nvg_buffer_t *buf, struct wlr_scene_buffer *scene_buf) {
+    if (!buf || !scene_buf || !g_wlr_renderer || buf->tex == 0) return;
+    wlr_scene_buffer_set_transform(scene_buf, WL_OUTPUT_TRANSFORM_FLIPPED_180);
+    wlr_scene_buffer_set_gl_texture(scene_buf, g_wlr_renderer,
+                                    buf->tex, buf->width, buf->height, NULL);
+}
+
 void nvg_buffer_end_damage(nvg_buffer_t *buf, struct wlr_scene_buffer *scene_buf,
                            int x, int y, int w, int h) {
     if (!buf || !g_nvg || !g_wlr_renderer) return;

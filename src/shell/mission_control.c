@@ -1,6 +1,8 @@
 #include "mission_control.h"
 #include "topbar.h"
 #include "dock.h"
+#include "widgets.h"
+#include "desktop_icons.h"
 #include "../shell/wallpaper.h"
 #include "../util/apps.h"
 #include "../window/xdg_shell.h"
@@ -179,6 +181,12 @@ static void mc_slot_current_rect(aurade_mission_control_t *mc, int idx, double e
         cur_scale = s->close_start_scale * (1.0 - 0.40 * ct);
         fx_local = s->close_start_x + (s->orig_w * (s->close_start_scale - cur_scale)) / 2.0;
         fy = s->close_start_y + (s->orig_h * (s->close_start_scale - cur_scale)) / 2.0;
+    } else if (s->is_appearing) {
+        double at = mc_ease_out_cubic(fmin(1.0, s->appear_progress));
+        double target_sc = cur_scale;
+        cur_scale = target_sc * (0.78 + 0.22 * at);
+        fx_local = s->target_x + (s->orig_w * (target_sc - cur_scale)) / 2.0;
+        fy = s->target_y + (s->orig_h * (target_sc - cur_scale)) / 2.0 + 14.0 * (1.0 - at);
     } else if (s->is_relayout) {
         double rt = mc_ease_out_cubic(fmin(1.0, s->relayout_progress));
         cur_scale = mc_lerp(s->from_scale, s->scale, rt);
@@ -232,17 +240,17 @@ static void mc_compute_layout(aurade_mission_control_t *mc) {
     mc_bar_geom_t bar;
     mc_compute_bar_geom(mc, &bar, 1.0);
 
-    double avail_x = mc->screen_width * 0.06;
-    double avail_w = mc->screen_width * 0.88;
-    double avail_y = bar.bar_h + 16.0;
-    double avail_h = mc->screen_height - avail_y - 96.0; // Dock clearance at bottom
+    double avail_x = mc->screen_width * 0.035;
+    double avail_w = mc->screen_width * 0.93;
+    double avail_y = bar.bar_h + 14.0;
+    double avail_h = mc->screen_height - avail_y - 36.0;
     if (avail_w < 300.0) avail_w = 300.0;
     if (avail_h < 220.0) avail_h = 220.0;
 
     int num_ws = (mc->server && mc->server->num_workspaces > 0)
                  ? mc->server->num_workspaces : DEFAULT_WORKSPACES;
 
-    double label_reserve = 44.0;
+    double label_reserve = 36.0;
 
     for (int ws = 0; ws < num_ws; ws++) {
         int ws_indices[MC_MAX_SLOTS];
@@ -262,15 +270,15 @@ static void mc_compute_layout(aurade_mission_control_t *mc) {
 
         int rows = (n + cols - 1) / cols;
 
-        double gap_x = (n <= 2) ? 44.0 : 32.0;
-        double gap_y = (rows <= 1) ? 0.0 : 44.0;
+        double gap_x = (n <= 2) ? 36.0 : 28.0;
+        double gap_y = (rows <= 1) ? 0.0 : 32.0;
 
         double cell_w = (avail_w - gap_x * (cols - 1)) / (double)cols;
         double cell_h = (avail_h - gap_y * (rows - 1)) / (double)rows;
 
-        double max_scale_cap = (n == 1) ? 0.72 : (n == 2 ? 0.58 : 0.50);
-        double fit_ratio_w = (n == 1) ? 0.65 : (n == 2 ? 0.92 : 0.90);
-        double fit_ratio_h = (n == 1) ? 0.70 : (n == 2 ? 0.78 : 0.84);
+        double max_scale_cap = (n == 1) ? 0.78 : (n == 2 ? 0.68 : 0.62);
+        double fit_ratio_w = (n == 1) ? 0.82 : 0.96;
+        double fit_ratio_h = (n == 1) ? 0.88 : (n == 2 ? 0.92 : 0.94);
 
         double total_grid_h = rows * cell_h + (rows - 1) * gap_y;
         double start_y = avail_y + (avail_h - total_grid_h) / 2.0;
@@ -431,6 +439,9 @@ static void mc_apply_slots_scene_state(aurade_mission_control_t *mc, double ep) 
         if (mc->slots[i].is_closing) {
             double ct = mc_ease_out_cubic(fmin(1.0, mc->slots[i].close_progress));
             view_set_opacity(view, (float)fmax(0.0, 1.0 - ct));
+        } else if (mc->slots[i].is_appearing) {
+            double at = mc_ease_out_cubic(fmin(1.0, mc->slots[i].appear_progress));
+            view_set_opacity(view, (float)at);
         } else {
             view_set_opacity(view, 1.0f);
         }
@@ -458,6 +469,67 @@ void mission_control_forget_view(aurade_mission_control_t *mc, aurade_view_t *vi
         i--;
     }
     mc->spaces_bar_dirty = true;
+}
+
+void mission_control_notify_view_mapped(aurade_mission_control_t *mc, aurade_view_t *view) {
+    if (!mc || !view || (!mc->active && mc->progress <= 0.001)) return;
+
+    // Cancel normal map pop animation so it doesn't overwrite Mission Control scaling/position
+    view->anim_type = VIEW_ANIM_NONE;
+
+    double p = mc->progress > 1.0 ? 1.0 : mc->progress;
+    double ep = mc_ease_out_cubic(p);
+
+    // Snapshot current positions/scales of existing slots so they reflow smoothly
+    typedef struct {
+        aurade_view_t *v;
+        double x, y, sc;
+    } prev_slot_t;
+    prev_slot_t prev[MC_MAX_SLOTS];
+    int prev_count = 0;
+    for (int i = 0; i < mc->slot_count && prev_count < MC_MAX_SLOTS; i++) {
+        if (!mc->slots[i].view || mc->slots[i].is_closing) continue;
+        int local_rx = 0, ry = 0;
+        double cur_scale = 1.0;
+        mc_slot_current_rect(mc, i, ep, &local_rx, NULL, &ry, NULL, NULL, &cur_scale);
+        prev[prev_count++] = (prev_slot_t){
+            .v = mc->slots[i].view,
+            .x = (double)local_rx,
+            .y = (double)ry,
+            .sc = cur_scale,
+        };
+    }
+
+    mc_collect_workspace_slots(mc);
+
+    for (int i = 0; i < mc->slot_count; i++) {
+        mc_window_slot_t *s = &mc->slots[i];
+        if (s->view == view) {
+            s->is_appearing = true;
+            s->appear_progress = 0.0;
+            continue;
+        }
+        for (int k = 0; k < prev_count; k++) {
+            if (prev[k].v == s->view) {
+                if (fabs(prev[k].x - s->target_x) > 0.5 ||
+                    fabs(prev[k].y - s->target_y) > 0.5 ||
+                    fabs(prev[k].sc - s->scale) > 0.002) {
+                    s->from_x = prev[k].x;
+                    s->from_y = prev[k].y;
+                    s->from_scale = prev[k].sc;
+                    s->is_relayout = true;
+                    s->relayout_progress = 0.0;
+                }
+                break;
+            }
+        }
+    }
+
+    mc_apply_slots_scene_state(mc, ep);
+    mc->spaces_bar_dirty = true;
+    mc->needs_render = true;
+    mission_control_render(mc);
+    if (mc->server) schedule_all_outputs(mc->server);
 }
 
 aurade_mission_control_t *mission_control_create(aurade_server_t *server) {
@@ -501,7 +573,7 @@ bool mission_control_is_animating(const aurade_mission_control_t *mc) {
     if (mc->drop_anim.active) return true;
     if (mc->ws_bar_anim.active) return true;
     for (int i = 0; i < mc->slot_count; i++) {
-        if (mc->slots[i].is_closing || mc->slots[i].is_relayout) return true;
+        if (mc->slots[i].is_closing || mc->slots[i].is_relayout || mc->slots[i].is_appearing) return true;
     }
     return false;
 }
@@ -589,6 +661,13 @@ void mission_control_begin(aurade_mission_control_t *mc) {
         wlr_scene_node_set_enabled(&mc->server->dock->blur_node->node, dock_glass);
     }
 
+    if (mc->server && mc->server->widgets) {
+        widgets_unfocus(mc->server->widgets);
+    }
+    if (mc->server && mc->server->desktop_icons) {
+        desktop_icons_close_context_menu(mc->server->desktop_icons);
+    }
+
     wlr_scene_node_set_enabled(&mc->scene_buffer->node, true);
 
     // Pre-cache downscaled wallpaper thumbnail for Spaces bar
@@ -605,6 +684,12 @@ void mission_control_update_progress(aurade_mission_control_t *mc, double progre
     if (progress <= 0.001) {
         if (mc->server && mc->server->wallpaper) {
             wallpaper_set_overview_blur(mc->server->wallpaper, 0.0);
+        }
+        if (mc->server && mc->server->widgets) {
+            widgets_set_opacity(mc->server->widgets, 1.0f);
+        }
+        if (mc->server && mc->server->desktop_icons) {
+            desktop_icons_set_opacity(mc->server->desktop_icons, 1.0f);
         }
         if (mc->server && mc->server->popup_tree) {
             wlr_scene_node_set_enabled(&mc->server->popup_tree->node, true);
@@ -638,6 +723,13 @@ void mission_control_update_progress(aurade_mission_control_t *mc, double progre
     }
 
     double ep = mc_ease_out_cubic(progress);
+    float desktop_alpha = (float)(1.0 - ep);
+    if (mc->server && mc->server->widgets) {
+        widgets_set_opacity(mc->server->widgets, desktop_alpha);
+    }
+    if (mc->server && mc->server->desktop_icons) {
+        desktop_icons_set_opacity(mc->server->desktop_icons, desktop_alpha);
+    }
     mc_apply_slots_scene_state(mc, ep);
     mc->needs_render = true;
 }
@@ -693,6 +785,12 @@ void mission_control_end(aurade_mission_control_t *mc, bool opened) {
         if (mc->server && mc->server->topbar) {
             topbar_update_visibility(mc->server->topbar);
         }
+        if (mc->server && mc->server->widgets) {
+            widgets_set_opacity(mc->server->widgets, 1.0f);
+        }
+        if (mc->server && mc->server->desktop_icons) {
+            desktop_icons_set_opacity(mc->server->desktop_icons, 1.0f);
+        }
         if (mc->server && mc->server->dock && mc->server->dock->blur_node) {
             wlr_scene_node_set_enabled(&mc->server->dock->blur_node->node,
                                        dock_uses_pill_blur(mc->server->dock) &&
@@ -709,6 +807,13 @@ void mission_control_end(aurade_mission_control_t *mc, bool opened) {
         wlr_scene_node_set_enabled(&mc->scene_buffer->node, false);
         mc->needs_render = false;
         server_update_workspace_positions(mc->server);
+    } else {
+        if (mc->server && mc->server->widgets) {
+            widgets_set_opacity(mc->server->widgets, 0.0f);
+        }
+        if (mc->server && mc->server->desktop_icons) {
+            desktop_icons_set_opacity(mc->server->desktop_icons, 0.0f);
+        }
     }
 }
 
@@ -1491,8 +1596,15 @@ void mission_control_tick(aurade_mission_control_t *mc, double dt) {
                 continue;
             }
         }
+        if (s->is_appearing) {
+            s->appear_progress += dt / 0.28;
+            if (s->appear_progress >= 1.0) {
+                s->is_appearing = false;
+                s->appear_progress = 1.0;
+            }
+        }
         if (s->is_relayout) {
-            s->relayout_progress += dt / 0.26;
+            s->relayout_progress += dt / 0.28;
             if (s->relayout_progress >= 1.0) {
                 s->is_relayout = false;
                 s->relayout_progress = 1.0;
@@ -2066,6 +2178,9 @@ void mission_control_render(aurade_mission_control_t *mc) {
                 if (mc->slots[i].is_closing) {
                     double ct = mc_ease_out_cubic(fmin(1.0, mc->slots[i].close_progress));
                     slot_alpha_d = p * fmax(0.0, 1.0 - ct);
+                } else if (mc->slots[i].is_appearing) {
+                    double at = mc_ease_out_cubic(fmin(1.0, mc->slots[i].appear_progress));
+                    slot_alpha_d = p * at;
                 }
                 if (slot_alpha_d <= 0.001) continue;
                 float slot_alpha = (float)slot_alpha_d;

@@ -210,6 +210,9 @@ static void xwayland_surface_map(struct wl_listener *listener, void *data) {
 
     dock_refresh(server);
     server_export_running_windows(server);
+    if (!xsurface->override_redirect && server->mission_control) {
+        mission_control_notify_view_mapped(server->mission_control, view);
+    }
 }
 
 static void xwayland_surface_unmap(struct wl_listener *listener, void *data) {

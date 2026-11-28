@@ -1,4 +1,5 @@
 #include "widgets.h"
+#include "desktop_icons.h"
 #include "topbar.h"
 #include <gio/gio.h>
 #include <linux/input-event-codes.h>
@@ -44,6 +45,8 @@ typedef struct {
     nvg_buffer_t *buffer;
     struct wlr_scene_buffer *scene_buffer;
     struct wlr_scene_blur *blur_node;
+    struct wlr_scene_buffer *swipe_clone;
+    struct wlr_scene_blur *swipe_blur_clone;
     int width;
     int height;
     char output_text[512];
@@ -89,6 +92,10 @@ struct aurade_widgets {
     int last_sec;
     int last_min;
     int last_day;
+
+    float opacity;
+    int swipe_x1, swipe_x2;
+    bool swipe_has_second;
 };
 
 typedef enum {
@@ -858,12 +865,15 @@ static void render_slot(aurade_widgets_t *w, int idx) {
     }
 
     nvg_buffer_end(sl->buffer, sl->scene_buffer);
-    wlr_scene_node_set_position(&sl->scene_buffer->node, cfg->widgets[idx].x, cfg->widgets[idx].y);
-    wlr_scene_node_set_enabled(&sl->scene_buffer->node, true);
+    int bx = cfg->widgets[idx].x + w->swipe_x1;
+    int by = cfg->widgets[idx].y;
+    wlr_scene_node_set_position(&sl->scene_buffer->node, bx, by);
+    bool show = (w->opacity > 0.005f);
+    wlr_scene_buffer_set_opacity(sl->scene_buffer, w->opacity);
+    wlr_scene_node_set_enabled(&sl->scene_buffer->node, show);
     if (sl->blur_node) {
-        if (sl->blur_node->node.x != cfg->widgets[idx].x ||
-            sl->blur_node->node.y != cfg->widgets[idx].y) {
-            wlr_scene_node_set_position(&sl->blur_node->node, cfg->widgets[idx].x, cfg->widgets[idx].y);
+        if (sl->blur_node->node.x != bx || sl->blur_node->node.y != by) {
+            wlr_scene_node_set_position(&sl->blur_node->node, bx, by);
         }
         if (!sl->blur_node->should_only_blur_bottom_layer) {
             wlr_scene_blur_set_should_only_blur_bottom_layer(sl->blur_node, true);
@@ -874,8 +884,92 @@ static void render_slot(aurade_widgets_t *w, int idx) {
         if (sl->blur_node->strength != 1.0f) {
             wlr_scene_blur_set_strength(sl->blur_node, 1.0f);
         }
-        if (!sl->blur_node->node.enabled) {
-            wlr_scene_node_set_enabled(&sl->blur_node->node, true);
+        wlr_scene_blur_set_alpha(sl->blur_node, w->opacity);
+        if (sl->blur_node->node.enabled != show) {
+            wlr_scene_node_set_enabled(&sl->blur_node->node, show);
+        }
+    }
+    bool show2 = show && w->swipe_has_second && sl->buffer && sl->buffer->tex != 0;
+    if (sl->swipe_clone) {
+        nvg_buffer_bind_scene(sl->buffer, sl->swipe_clone);
+        wlr_scene_buffer_set_opacity(sl->swipe_clone, w->opacity);
+        wlr_scene_node_set_position(&sl->swipe_clone->node, cfg->widgets[idx].x + w->swipe_x2, by);
+        wlr_scene_node_set_enabled(&sl->swipe_clone->node, show2);
+    }
+    if (sl->swipe_blur_clone) {
+        wlr_scene_node_set_position(&sl->swipe_blur_clone->node, cfg->widgets[idx].x + w->swipe_x2, by);
+        wlr_scene_blur_set_alpha(sl->swipe_blur_clone, w->opacity);
+        wlr_scene_node_set_enabled(&sl->swipe_blur_clone->node, show2);
+    }
+}
+
+void widgets_set_opacity(aurade_widgets_t *w, float opacity) {
+    if (!w || !w->server) return;
+    if (opacity < 0.0f) opacity = 0.0f;
+    if (opacity > 1.0f) opacity = 1.0f;
+    w->opacity = opacity;
+    const aurade_config_t *cfg = &w->server->config;
+    bool show_global = cfg->widgets_enabled && (opacity > 0.005f);
+    for (int i = 0; i < MAX_DESKTOP_WIDGETS; i++) {
+        widget_slot_t *sl = &w->slots[i];
+        bool active = show_global && i < cfg->widgets_count && cfg->widgets[i].enabled;
+        bool active2 = active && w->swipe_has_second && sl->buffer && sl->buffer->tex != 0;
+        if (sl->scene_buffer) {
+            wlr_scene_buffer_set_opacity(sl->scene_buffer, opacity);
+            wlr_scene_node_set_enabled(&sl->scene_buffer->node, active);
+        }
+        if (sl->blur_node) {
+            wlr_scene_blur_set_alpha(sl->blur_node, opacity);
+            wlr_scene_node_set_enabled(&sl->blur_node->node, active);
+        }
+        if (sl->swipe_clone) {
+            wlr_scene_buffer_set_opacity(sl->swipe_clone, opacity);
+            wlr_scene_node_set_enabled(&sl->swipe_clone->node, active2);
+        }
+        if (sl->swipe_blur_clone) {
+            wlr_scene_blur_set_alpha(sl->swipe_blur_clone, opacity);
+            wlr_scene_node_set_enabled(&sl->swipe_blur_clone->node, active2);
+        }
+    }
+}
+
+void widgets_set_swipe_offset(aurade_widgets_t *w, int x1, bool has_second, int x2) {
+    if (!w || !w->server) return;
+    w->swipe_x1 = x1;
+    w->swipe_has_second = has_second;
+    w->swipe_x2 = x2;
+    const aurade_config_t *cfg = &w->server->config;
+    bool show_global = cfg->widgets_enabled && (w->opacity > 0.005f);
+    for (int i = 0; i < MAX_DESKTOP_WIDGETS; i++) {
+        widget_slot_t *sl = &w->slots[i];
+        bool active = show_global && i < cfg->widgets_count && cfg->widgets[i].enabled;
+        int bx1 = cfg->widgets[i].x + x1;
+        int bx2 = cfg->widgets[i].x + x2;
+        int by = cfg->widgets[i].y;
+        if (sl->scene_buffer) {
+            wlr_scene_node_set_position(&sl->scene_buffer->node, bx1, by);
+        }
+        if (sl->blur_node) {
+            wlr_scene_node_set_position(&sl->blur_node->node, bx1, by);
+        }
+        bool active2 = active && has_second && sl->buffer && sl->buffer->tex != 0;
+        if (sl->swipe_clone) {
+            if (active2) {
+                wlr_scene_buffer_set_opacity(sl->swipe_clone, w->opacity);
+                wlr_scene_node_set_position(&sl->swipe_clone->node, bx2, by);
+                wlr_scene_node_set_enabled(&sl->swipe_clone->node, true);
+            } else {
+                wlr_scene_node_set_enabled(&sl->swipe_clone->node, false);
+            }
+        }
+        if (sl->swipe_blur_clone) {
+            if (active2) {
+                wlr_scene_blur_set_alpha(sl->swipe_blur_clone, w->opacity);
+                wlr_scene_node_set_position(&sl->swipe_blur_clone->node, bx2, by);
+                wlr_scene_node_set_enabled(&sl->swipe_blur_clone->node, true);
+            } else {
+                wlr_scene_node_set_enabled(&sl->swipe_blur_clone->node, false);
+            }
         }
     }
 }
@@ -893,6 +987,7 @@ aurade_widgets_t *widgets_create(aurade_server_t *server) {
     w->last_sec = -1;
     w->last_min = -1;
     w->last_day = -1;
+    w->opacity = 1.0f;
     pthread_mutex_init(&w->bat_lock, NULL);
 
     notes_load(w, NULL);
@@ -906,6 +1001,8 @@ void widgets_destroy(aurade_widgets_t *w) {
     for (int i = 0; i < MAX_DESKTOP_WIDGETS; i++) {
         if (w->slots[i].scene_buffer) wlr_scene_node_destroy(&w->slots[i].scene_buffer->node);
         if (w->slots[i].blur_node) wlr_scene_node_destroy(&w->slots[i].blur_node->node);
+        if (w->slots[i].swipe_clone) wlr_scene_node_destroy(&w->slots[i].swipe_clone->node);
+        if (w->slots[i].swipe_blur_clone) wlr_scene_node_destroy(&w->slots[i].swipe_blur_clone->node);
         if (w->slots[i].buffer) nvg_buffer_destroy(w->slots[i].buffer);
     }
     if (w->snap_scene) wlr_scene_node_destroy(&w->snap_scene->node);
@@ -924,6 +1021,8 @@ void widgets_apply_config(aurade_widgets_t *w) {
         if (!active) {
             if (sl->scene_buffer) wlr_scene_node_set_enabled(&sl->scene_buffer->node, false);
             if (sl->blur_node) wlr_scene_node_set_enabled(&sl->blur_node->node, false);
+            if (sl->swipe_clone) wlr_scene_node_set_enabled(&sl->swipe_clone->node, false);
+            if (sl->swipe_blur_clone) wlr_scene_node_set_enabled(&sl->swipe_blur_clone->node, false);
             continue;
         }
         int ww = widget_width_for_cfg(cfg, i);
@@ -936,11 +1035,25 @@ void widgets_apply_config(aurade_widgets_t *w) {
                 wlr_scene_node_place_below(&sl->blur_node->node, &sl->scene_buffer->node);
                 wlr_scene_blur_set_corner_radius(sl->blur_node, WIDGET_RADIUS);
             }
+            sl->swipe_clone = wlr_scene_buffer_create(w->server->wallpaper_tree, NULL);
+            if (sl->swipe_clone) {
+                wlr_scene_node_set_enabled(&sl->swipe_clone->node, false);
+            }
+            sl->swipe_blur_clone = wlr_scene_blur_create(w->server->wallpaper_tree, ww, wh);
+            if (sl->swipe_blur_clone && sl->swipe_clone) {
+                wlr_scene_node_place_below(&sl->swipe_blur_clone->node, &sl->swipe_clone->node);
+                wlr_scene_blur_set_corner_radius(sl->swipe_blur_clone, WIDGET_RADIUS);
+                wlr_scene_blur_set_should_only_blur_bottom_layer(sl->swipe_blur_clone, true);
+                wlr_scene_blur_set_liquid_glass(sl->swipe_blur_clone, false);
+                wlr_scene_blur_set_strength(sl->swipe_blur_clone, 1.0f);
+                wlr_scene_node_set_enabled(&sl->swipe_blur_clone->node, false);
+            }
             sl->width = ww;
             sl->height = wh;
         } else if (sl->width != ww || sl->height != wh) {
             nvg_buffer_resize(sl->buffer, ww, wh);
             if (sl->blur_node) wlr_scene_blur_set_size(sl->blur_node, ww, wh);
+            if (sl->swipe_blur_clone) wlr_scene_blur_set_size(sl->swipe_blur_clone, ww, wh);
             sl->width = ww;
             sl->height = wh;
         }
@@ -950,7 +1063,27 @@ void widgets_apply_config(aurade_widgets_t *w) {
         }
     }
     widgets_render_all(w);
+    if (w->server && w->server->desktop_icons) {
+        desktop_icons_reflow_around_widgets(w->server->desktop_icons);
+    }
     schedule_all_outputs(w->server);
+}
+
+bool widgets_config_overlaps_rect(const aurade_config_t *cfg,
+                                  double x, double y, double rw, double rh) {
+    if (!cfg || !cfg->widgets_enabled) return false;
+    const double pad = 6.0;
+    for (int i = 0; i < cfg->widgets_count && i < MAX_DESKTOP_WIDGETS; i++) {
+        if (!cfg->widgets[i].enabled) continue;
+        double wx = (double)cfg->widgets[i].x - pad;
+        double wy = (double)cfg->widgets[i].y - pad;
+        double ww = (double)widget_width_for_cfg(cfg, i) + 2.0 * pad;
+        double wh = (double)WIDGET_H + 2.0 * pad;
+        if (x < wx + ww && x + rw > wx && y < wy + wh && y + rh > wy) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void widgets_render_all(aurade_widgets_t *w) {
@@ -1190,6 +1323,9 @@ bool widgets_handle_button(aurade_widgets_t *w, double lx, double ly,
             w->server->config.widgets[didx].x = sx;
             w->server->config.widgets[didx].y = sy;
             render_slot(w, didx);
+            if (w->server->desktop_icons) {
+                desktop_icons_reflow_around_widgets(w->server->desktop_icons);
+            }
             schedule_all_outputs(w->server);
             config_save(&w->server->config, config_get_default_path());
             return true;

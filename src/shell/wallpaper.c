@@ -109,6 +109,9 @@ static void wallpaper_render(aurade_wallpaper_t *wp) {
     }
 
     nvg_buffer_end(wp->nvg_buf, wp->scene_buffer);
+    if (wp->swipe_clone) {
+        nvg_buffer_bind_scene(wp->nvg_buf, wp->swipe_clone);
+    }
 }
 
 aurade_wallpaper_t *wallpaper_create(aurade_server_t *server) {
@@ -120,6 +123,19 @@ aurade_wallpaper_t *wallpaper_create(aurade_server_t *server) {
 
     wp->scene_buffer = wlr_scene_buffer_create(server->wallpaper_tree, NULL);
     wlr_scene_node_set_position(&wp->scene_buffer->node, 0, 0);
+
+    wp->swipe_clone = wlr_scene_buffer_create(server->wallpaper_tree, NULL);
+    if (wp->swipe_clone) {
+        wlr_scene_node_set_position(&wp->swipe_clone->node, 0, 0);
+        wlr_scene_node_set_enabled(&wp->swipe_clone->node, false);
+    }
+
+    const float div_col[4] = { 0.0f, 0.0f, 0.0f, 0.85f };
+    wp->swipe_divider = wlr_scene_rect_create(server->wallpaper_tree, 2, wp->height, div_col);
+    if (wp->swipe_divider) {
+        wlr_scene_node_set_position(&wp->swipe_divider->node, 0, 0);
+        wlr_scene_node_set_enabled(&wp->swipe_divider->node, false);
+    }
 
     wp->overview_blur_node = wlr_scene_blur_create(server->wallpaper_tree, wp->width, wp->height);
     if (wp->overview_blur_node) {
@@ -138,6 +154,9 @@ void wallpaper_resize(aurade_wallpaper_t *wp, int width, int height) {
     if (wp->width == width && wp->height == height) return;
     wp->width = width;
     wp->height = height;
+    if (wp->swipe_divider) {
+        wlr_scene_rect_set_size(wp->swipe_divider, 2, height);
+    }
     if (wp->overview_blur_node) {
         wlr_scene_blur_set_size(wp->overview_blur_node, width, height);
     }
@@ -164,6 +183,28 @@ void wallpaper_set_overview_blur(aurade_wallpaper_t *wp, double progress) {
     wlr_scene_node_set_enabled(&wp->overview_blur_node->node, true);
 }
 
+void wallpaper_set_swipe_offset(aurade_wallpaper_t *wp, int x1, bool has_second, int x2) {
+    if (!wp || !wp->scene_buffer) return;
+    wlr_scene_node_set_position(&wp->scene_buffer->node, x1, 0);
+    if (wp->swipe_clone) {
+        if (has_second && wp->nvg_buf && wp->nvg_buf->tex != 0) {
+            wlr_scene_node_set_position(&wp->swipe_clone->node, x2, 0);
+            wlr_scene_node_set_enabled(&wp->swipe_clone->node, true);
+        } else {
+            wlr_scene_node_set_enabled(&wp->swipe_clone->node, false);
+        }
+    }
+    if (wp->swipe_divider) {
+        if (has_second) {
+            int seam = x2 > x1 ? x2 : x1;
+            wlr_scene_node_set_position(&wp->swipe_divider->node, seam - 1, 0);
+            wlr_scene_node_set_enabled(&wp->swipe_divider->node, true);
+        } else {
+            wlr_scene_node_set_enabled(&wp->swipe_divider->node, false);
+        }
+    }
+}
+
 void wallpaper_destroy(aurade_wallpaper_t *wp) {
     if (!wp) return;
     if (wp->image) {
@@ -173,6 +214,14 @@ void wallpaper_destroy(aurade_wallpaper_t *wp) {
     if (wp->nvg_buf) {
         nvg_buffer_destroy(wp->nvg_buf);
         wp->nvg_buf = NULL;
+    }
+    if (wp->swipe_clone) {
+        wlr_scene_node_destroy(&wp->swipe_clone->node);
+        wp->swipe_clone = NULL;
+    }
+    if (wp->swipe_divider) {
+        wlr_scene_node_destroy(&wp->swipe_divider->node);
+        wp->swipe_divider = NULL;
     }
     if (wp->overview_blur_node) {
         wlr_scene_node_destroy(&wp->overview_blur_node->node);

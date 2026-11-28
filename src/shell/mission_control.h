@@ -30,6 +30,10 @@ typedef struct {
     double close_progress;
     double close_start_x, close_start_y;
     double close_start_scale;
+
+    // New window appear animation while Mission Control is open
+    bool is_appearing;
+    double appear_progress;
 } mc_window_slot_t;
 
 typedef struct {
@@ -127,6 +131,7 @@ void mission_control_handle_axis(aurade_mission_control_t *mc, enum wl_pointer_a
 void mission_control_tick(aurade_mission_control_t *mc, double dt);
 void mission_control_render(aurade_mission_control_t *mc);
 void mission_control_forget_view(aurade_mission_control_t *mc, aurade_view_t *view);
+void mission_control_notify_view_mapped(aurade_mission_control_t *mc, aurade_view_t *view);
 void mission_control_destroy(aurade_mission_control_t *mc);
 
 #endif // AURADE_MISSION_CONTROL_H

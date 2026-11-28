@@ -31,5 +31,8 @@ void desktop_icons_cancel_drag(aurade_desktop_icons_t *di);
 bool desktop_icons_context_menu_open(const aurade_desktop_icons_t *di);
 void desktop_icons_close_context_menu(aurade_desktop_icons_t *di);
 void desktop_icons_apply_config(aurade_desktop_icons_t *di);
+void desktop_icons_set_opacity(aurade_desktop_icons_t *di, float opacity);
+void desktop_icons_reflow_around_widgets(aurade_desktop_icons_t *di);
+void desktop_icons_set_swipe_offset(aurade_desktop_icons_t *di, int x1, bool has_second, int x2);
 
 #endif // AURADE_DESKTOP_ICONS_H
