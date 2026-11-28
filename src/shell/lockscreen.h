@@ -2,7 +2,7 @@
 #define AURADE_LOCKSCREEN_H
 
 #include "../server.h"
-#include "../render/cairo_buffer.h"
+#include "../render/nvg_buffer.h"
 #include <wlr/types/wlr_keyboard.h>
 #include <xkbcommon/xkbcommon.h>
 #include <pthread.h>
@@ -24,9 +24,10 @@ typedef struct {
 
 typedef struct aurade_lockscreen {
     aurade_server_t *server;
-    cairo_buffer_t *buffer;
+    nvg_buffer_t *nvg_buf;
     struct wlr_scene_tree *scene_tree;
     struct wlr_scene_buffer *bg_scene_buffer;
+    struct wlr_scene_blur *bg_blur_node;
     struct wlr_scene_buffer *scene_buffer;
 
     int width, height;

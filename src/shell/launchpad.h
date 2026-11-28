@@ -2,7 +2,7 @@
 #define AURADE_LAUNCHPAD_H
 
 #include "../server.h"
-#include "../render/cairo_buffer.h"
+#include "../render/nvg_buffer.h"
 #include <wlr/types/wlr_pointer.h>
 #include <pthread.h>
 
@@ -20,7 +20,6 @@ typedef struct lp_folder {
     char name[64];
     desktop_app_t *apps[LAUNCHPAD_MAX_FOLDER_ITEMS];
     int app_count;
-    cairo_surface_t *preview_surface;
 } lp_folder_t;
 
 typedef struct lp_item {
@@ -45,7 +44,7 @@ typedef enum {
 
 typedef struct aurade_launchpad {
     aurade_server_t *server;
-    cairo_buffer_t *buffer;
+    nvg_buffer_t *nvg_buf;
 
     // Scene graph nodes
     struct wlr_scene_tree *tree;
@@ -118,11 +117,8 @@ typedef struct aurade_launchpad {
 
     // Folder modal overlay
     struct wlr_scene_rect *folder_dim_rect;
-    cairo_buffer_t *folder_buffer;
+    nvg_buffer_t *folder_nvg_buf;
     struct wlr_scene_buffer *folder_scene_buffer;
-    cairo_surface_t *folder_bg_cache;
-    int folder_bg_cache_w;
-    int folder_bg_cache_h;
     bool folder_needs_render;
 
     // Hover state on main grid
@@ -144,23 +140,8 @@ typedef struct aurade_launchpad {
     int drop_target_idx;
     uint64_t drag_edge_hover_time_ms;
     bool drag_preview_over_dock;
-    cairo_buffer_t *drag_buffer;
+    nvg_buffer_t *drag_nvg_buf;
     struct wlr_scene_buffer *drag_scene_buffer;
-
-    // Pre-rendered transparent page surfaces (icons + labels) for fast animations
-    cairo_surface_t *page_cache[32];
-    bool page_cache_valid[32];
-    int page_cache_w, page_cache_h;
-    bool page_cache_window_mode;
-    bool page_cache_dark;
-
-    // Pre-rendered static background + search bar + theme pill for zero-overhead page swipes
-    cairo_surface_t *chrome_cache;
-    bool chrome_cache_valid;
-    int chrome_cache_w, chrome_cache_h;
-    bool chrome_cache_window_mode;
-    bool chrome_cache_dark;
-    bool chrome_cache_hover_theme;
 } aurade_launchpad_t;
 
 aurade_launchpad_t *launchpad_create(aurade_server_t *server);

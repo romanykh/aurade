@@ -2,7 +2,7 @@
 #define AURADE_MISSION_CONTROL_H
 
 #include "../server.h"
-#include "../render/cairo_buffer.h"
+#include "../render/nvg_buffer.h"
 
 #define MC_MAX_SLOTS 128
 
@@ -59,7 +59,7 @@ typedef struct {
 
 typedef struct aurade_mission_control {
     aurade_server_t *server;
-    cairo_buffer_t *buffer;
+    nvg_buffer_t *nvg_buf;
     struct wlr_scene_buffer *scene_buffer;
 
     int screen_width;
@@ -68,8 +68,6 @@ typedef struct aurade_mission_control {
     double progress;
     bool needs_render;
 
-    cairo_surface_t *wallpaper_thumb;
-    cairo_surface_t *spaces_bar_surf;
     bool spaces_bar_dirty;
 
     mc_window_slot_t slots[MC_MAX_SLOTS];

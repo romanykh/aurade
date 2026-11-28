@@ -24,8 +24,10 @@ aurade_osd_t *osd_create(aurade_server_t *server) {
     osd->timer = 0.0;
     osd->visible = false;
 
-    osd->buffer = cairo_buffer_create(OSD_BUFFER_W, OSD_BUFFER_H);
-    osd->scene_buffer = wlr_scene_buffer_create(server->overlay_tree, &osd->buffer->base);
+    if (nvg_renderer_available()) {
+        osd->nvg_buf = nvg_buffer_create(OSD_BUFFER_W, OSD_BUFFER_H);
+    }
+    osd->scene_buffer = wlr_scene_buffer_create(server->overlay_tree, NULL);
     osd->blur_node = wlr_scene_blur_create(server->overlay_tree, (int)OSD_PILL_W, (int)OSD_PILL_H);
 
     int pos_x = (osd->screen_width - OSD_BUFFER_W) / 2;
@@ -60,8 +62,9 @@ void osd_destroy(aurade_osd_t *osd) {
         wl_event_source_remove(osd->fade_timer);
         osd->fade_timer = NULL;
     }
-    if (osd->buffer) {
-        wlr_buffer_drop(&osd->buffer->base);
+    if (osd->nvg_buf) {
+        nvg_buffer_destroy(osd->nvg_buf);
+        osd->nvg_buf = NULL;
     }
     free(osd);
 }
@@ -168,44 +171,8 @@ void osd_tick(aurade_osd_t *osd, double dt) {
     osd_render(osd);
 }
 
-static void osd_draw_liquid_glass_capsule(cairo_t *cr, double x, double y, double w, double h,
-                                          double r, double opacity) {
-    cairo_save(cr);
-
-    // 1. Refractive depth gradient body tint overlay
-    draw_rounded_rect(cr, x, y, w, h, r);
-    cairo_pattern_t *bg = cairo_pattern_create_linear(x, y, x, y + h);
-    cairo_pattern_add_color_stop_rgba(bg, 0.0, 0.14, 0.16, 0.22, 0.28 * opacity);
-    cairo_pattern_add_color_stop_rgba(bg, 1.0, 0.06, 0.07, 0.10, 0.40 * opacity);
-    cairo_set_source(cr, bg);
-    cairo_fill(cr);
-    cairo_pattern_destroy(bg);
-
-    // 2. Caustic surface sheen wash across top 40%
-    cairo_save(cr);
-    draw_rounded_rect(cr, x, y, w, h, r);
-    cairo_clip(cr);
-    double sheen_h = h * 0.40;
-    cairo_pattern_t *sheen = cairo_pattern_create_linear(x, y, x, y + sheen_h);
-    cairo_pattern_add_color_stop_rgba(sheen, 0.0, 1.0, 1.0, 1.0, 0.04 * opacity);
-    cairo_pattern_add_color_stop_rgba(sheen, 0.6, 1.0, 1.0, 1.0, 0.01 * opacity);
-    cairo_pattern_add_color_stop_rgba(sheen, 1.0, 1.0, 1.0, 1.0, 0.0);
-    cairo_rectangle(cr, x, y, w, sheen_h);
-    cairo_set_source(cr, sheen);
-    cairo_fill(cr);
-    cairo_pattern_destroy(sheen);
-    cairo_restore(cr);
-
-    // 3. Refractive edge cushion
-    draw_refractive_glass_rim(cr, x, y, w, h, r, 0.90 * opacity);
-
-    cairo_restore(cr);
-}
-
 void osd_render(aurade_osd_t *osd) {
-    if (!osd || !osd->buffer || !osd->buffer->cr) return;
-    cairo_t *cr = osd->buffer->cr;
-    cairo_buffer_clear(osd->buffer);
+    if (!osd || !osd->nvg_buf || !nvg_renderer_available()) return;
 
     double a = osd->alpha;
     if (a <= 0.001) {
@@ -236,68 +203,119 @@ void osd_render(aurade_osd_t *osd) {
     double ph = OSD_PILL_H;
     double pr = OSD_CORNER;
 
-    // Capsule body (Liquid Glass when enabled, frosted glass fallback otherwise)
-    if (liquid) {
-        osd_draw_liquid_glass_capsule(cr, px, py, pw, ph, pr, a * go.opacity);
-    } else {
-        draw_glass_panel(cr, px, py, pw, ph, pr, 0.11, 0.12, 0.15, go.opacity * a);
-    }
+    if (osd->nvg_buf && nvg_renderer_available()) {
+        NVGcontext *vg = nvg_buffer_begin(osd->nvg_buf);
+        if (vg) {
+            float fx = (float)px, fy = (float)py, fw = (float)pw, fh = (float)ph, fr = (float)pr;
+            float fa = (float)a, fop = (float)(a * go.opacity);
 
-    // Left Icon (Speaker or Sun)
-    double icon_cx = px + 25.0;
-    double icon_cy = py + ph / 2.0;
+            if (liquid) {
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, fx, fy, fw, fh, fr);
+                nvgFillPaint(vg, nvgLinearGradient(vg, fx, fy, fx, fy + fh,
+                                                   nvgRGBAf(0.14f, 0.16f, 0.22f, 0.28f * fop),
+                                                   nvgRGBAf(0.06f, 0.07f, 0.10f, 0.40f * fop)));
+                nvgFill(vg);
+                nvgSave(vg);
+                nvgScissor(vg, fx, fy, fw, fh * 0.40f);
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, fx, fy, fw, fh, fr);
+                nvgFillPaint(vg, nvgLinearGradient(vg, fx, fy, fx, fy + fh * 0.40f,
+                                                   nvgRGBAf(1.0f, 1.0f, 1.0f, 0.04f * fop),
+                                                   nvgRGBAf(1.0f, 1.0f, 1.0f, 0.0f)));
+                nvgFill(vg);
+                nvgRestore(vg);
+                nvg_draw_refractive_glass_rim(vg, fx, fy, fw, fh, fr, 0.90f * fop);
+            } else {
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, fx, fy, fw, fh, fr);
+                nvgFillColor(vg, nvgRGBAf(0.11f, 0.12f, 0.15f, fop));
+                nvgFill(vg);
+                nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.18f * fop));
+                nvgStrokeWidth(vg, 1.0f);
+                nvgStroke(vg);
+            }
 
-    if (osd->type == OSD_TYPE_VOLUME) {
-        draw_speaker_icon(cr, icon_cx, icon_cy, 18.0, 0.95 * a);
-        if (osd->muted) {
-            // Crisp red slash across speaker
-            cairo_set_source_rgba(cr, 1.0, 0.28, 0.28, 0.95 * a);
-            cairo_set_line_width(cr, 2.0);
-            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-            cairo_move_to(cr, icon_cx - 9.0, icon_cy + 8.0);
-            cairo_line_to(cr, icon_cx + 9.0, icon_cy - 8.0);
-            cairo_stroke(cr);
+            float icx = fx + 25.0f, icy = fy + fh * 0.5f;
+            if (osd->type == OSD_TYPE_VOLUME) {
+                // Speaker cone
+                nvgBeginPath(vg);
+                nvgMoveTo(vg, icx - 7.5f, icy - 2.6f);
+                nvgLineTo(vg, icx - 4.0f, icy - 2.6f);
+                nvgLineTo(vg, icx + 0.5f, icy - 6.5f);
+                nvgLineTo(vg, icx + 0.5f, icy + 6.5f);
+                nvgLineTo(vg, icx - 4.0f, icy + 2.6f);
+                nvgLineTo(vg, icx - 7.5f, icy + 2.6f);
+                nvgClosePath(vg);
+                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.95f * fa));
+                nvgFill(vg);
+                // Sound waves
+                nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.90f * fa));
+                nvgStrokeWidth(vg, 1.6f);
+                nvgLineCap(vg, NVG_ROUND);
+                nvgBeginPath(vg);
+                nvgArc(vg, icx + 1.5f, icy, 3.8f, -0.7f, 0.7f, NVG_CW);
+                nvgStroke(vg);
+                nvgBeginPath(vg);
+                nvgArc(vg, icx + 1.5f, icy, 6.8f, -0.75f, 0.75f, NVG_CW);
+                nvgStroke(vg);
+                if (osd->muted) {
+                    nvgBeginPath(vg);
+                    nvgMoveTo(vg, icx - 9.0f, icy + 8.0f);
+                    nvgLineTo(vg, icx + 9.0f, icy - 8.0f);
+                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 0.28f, 0.28f, 0.95f * fa));
+                    nvgStrokeWidth(vg, 2.0f);
+                    nvgStroke(vg);
+                }
+            } else if (osd->type == OSD_TYPE_BRIGHTNESS) {
+                nvgBeginPath(vg);
+                nvgCircle(vg, icx, icy, 4.2f);
+                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.95f * fa));
+                nvgFill(vg);
+                nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.95f * fa));
+                nvgStrokeWidth(vg, 1.6f);
+                nvgLineCap(vg, NVG_ROUND);
+                for (int i = 0; i < 8; i++) {
+                    float ang = (float)i * (float)(M_PI / 4.0);
+                    nvgBeginPath(vg);
+                    nvgMoveTo(vg, icx + cosf(ang) * 6.4f, icy + sinf(ang) * 6.4f);
+                    nvgLineTo(vg, icx + cosf(ang) * 9.0f, icy + sinf(ang) * 9.0f);
+                    nvgStroke(vg);
+                }
+            }
+
+            float track_x = fx + 48.0f, track_h = 7.0f;
+            float track_y = fy + (fh - track_h) * 0.5f;
+            float track_w = 126.0f, track_r = track_h * 0.5f;
+
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, track_x, track_y, track_w, track_h, track_r);
+            nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.22f * fa));
+            nvgFill(vg);
+
+            double fill_p = (osd->type == OSD_TYPE_VOLUME && osd->muted) ? 0.0 : osd->level;
+            if (fill_p > 1.0) fill_p = 1.0;
+            if (fill_p < 0.0) fill_p = 0.0;
+            float fill_w = track_w * (float)fill_p;
+            if (fill_w > 0.5f) {
+                if (fill_w < track_h) fill_w = track_h;
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, track_x, track_y, fill_w, track_h, track_r);
+                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.95f * fa));
+                nvgFill(vg);
+            }
+
+            char str[32];
+            if (osd->type == OSD_TYPE_VOLUME && osd->muted) {
+                snprintf(str, sizeof(str), "Mute");
+            } else {
+                snprintf(str, sizeof(str), "%d%%", (int)lround(osd->level * 100.0));
+            }
+            nvg_draw_text(vg, str, 11.5f, true, 1.0f, 1.0f, 1.0f, 0.92f * fa,
+                          track_x + track_w + 14.0f, fy + fh * 0.5f, false, true);
+
+            nvg_buffer_end(osd->nvg_buf, osd->scene_buffer);
+            return;
         }
-    } else if (osd->type == OSD_TYPE_BRIGHTNESS) {
-        draw_sun_icon(cr, icon_cx, icon_cy, 19.0, 0.95 * a);
     }
-
-    // Slider track
-    double track_x = px + 48.0;
-    double track_h = 7.0;
-    double track_y = py + (ph - track_h) / 2.0;
-    double track_w = 126.0;
-    double track_r = track_h / 2.0;
-
-    // Background track
-    draw_rounded_rect(cr, track_x, track_y, track_w, track_h, track_r);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22 * a);
-    cairo_fill(cr);
-
-    // Filled bar
-    double fill_p = (osd->type == OSD_TYPE_VOLUME && osd->muted) ? 0.0 : osd->level;
-    if (fill_p > 1.0) fill_p = 1.0;
-    if (fill_p < 0.0) fill_p = 0.0;
-    double fill_w = track_w * fill_p;
-
-    if (fill_w > 0.5) {
-        if (fill_w < track_h) fill_w = track_h;
-        draw_rounded_rect(cr, track_x, track_y, fill_w, track_h, track_r);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.95 * a);
-        cairo_fill(cr);
-    }
-
-    // Right-hand percentage text
-    char str[32];
-    if (osd->type == OSD_TYPE_VOLUME && osd->muted) {
-        snprintf(str, sizeof(str), "Mute");
-    } else {
-        snprintf(str, sizeof(str), "%d%%", (int)lround(osd->level * 100.0));
-    }
-
-    draw_text(cr, str, NULL, 11.5, true,
-              1.0, 1.0, 1.0, 0.92 * a,
-              track_x + track_w + 14.0, py + ph / 2.0, false, true);
-
-    cairo_buffer_apply_to_scene(osd->buffer, osd->scene_buffer);
 }

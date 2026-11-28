@@ -45,18 +45,28 @@ if ! pkg-config --exists wlroots-0.20; then
 fi
 
 if pkg-config --exists scenefx-0.5; then
-    echo "==> scenefx-0.5 is already available ($(pkg-config --modversion scenefx-0.5))."
-    exit 0
+    SFX_INC="$(pkg-config --variable=includedir scenefx-0.5 2>/dev/null || true)"
+    if [ -f "$SFX_INC/scenefx-0.5/scenefx/types/wlr_scene.h" ] && \
+       grep -q 'wlr_scene_buffer_set_gl_texture' "$SFX_INC/scenefx-0.5/scenefx/types/wlr_scene.h"; then
+        echo "==> scenefx-0.5 (with AuraDE patches) is already available ($(pkg-config --modversion scenefx-0.5))."
+        exit 0
+    fi
 fi
 
 echo "==> Building scenefx-0.5 into $LOCAL_PREFIX ..."
 mkdir -p "$DEPS_DIR"
 
-if [ ! -d "$SCENEFX_SRC/.git" ]; then
+if [ ! -f "$SCENEFX_SRC/meson.build" ]; then
     rm -rf "$SCENEFX_SRC"
     if ! git clone --branch 0.5.0 --depth 1 https://github.com/wlrfx/scenefx.git "$SCENEFX_SRC" 2>/dev/null; then
         git clone --depth 1 https://github.com/wlrfx/scenefx.git "$SCENEFX_SRC"
     fi
+fi
+
+PATCH_FILE="$ROOT_DIR/patches/scenefx-aurade.patch"
+if [ -f "$PATCH_FILE" ] && ! grep -q 'wlr_scene_buffer_set_gl_texture' "$SCENEFX_SRC/include/scenefx/types/wlr_scene.h"; then
+    echo "==> Applying AuraDE scenefx patch (Liquid Glass + NanoVG zero-copy GL texture)..."
+    git -C "$SCENEFX_SRC" apply "$PATCH_FILE"
 fi
 
 rm -rf "$SCENEFX_BUILD"
@@ -68,6 +78,10 @@ meson setup "$SCENEFX_BUILD" "$SCENEFX_SRC" \
 
 ninja -C "$SCENEFX_BUILD"
 ninja -C "$SCENEFX_BUILD" install
+
+if [ -f "$LOCAL_PREFIX/lib/pkgconfig/scenefx-0.5.pc" ]; then
+    sed -i 's|^prefix=.*|prefix=${pcfiledir}/../..|' "$LOCAL_PREFIX/lib/pkgconfig/scenefx-0.5.pc"
+fi
 
 if pkg-config --exists scenefx-0.5; then
     echo "==> scenefx-0.5 installed successfully to $LOCAL_PREFIX!"

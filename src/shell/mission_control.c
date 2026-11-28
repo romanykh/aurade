@@ -226,77 +226,6 @@ static const char *mc_view_title(const aurade_view_t *v) {
     return (app_id && *app_id) ? app_id : "Window";
 }
 
-static void mc_draw_app_icon(cairo_t *cr, double cx, double cy, double size,
-                             const char *name, cairo_surface_t *surface, double alpha) {
-    if (surface && cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
-        int iw = cairo_image_surface_get_width(surface);
-        int ih = cairo_image_surface_get_height(surface);
-        if (iw > 0 && ih > 0) {
-            cairo_save(cr);
-            cairo_translate(cr, cx - size / 2.0, cy - size / 2.0);
-            cairo_scale(cr, size / (double)iw, size / (double)ih);
-            cairo_set_source_surface(cr, surface, 0, 0);
-            cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
-            cairo_paint_with_alpha(cr, alpha);
-            cairo_restore(cr);
-            return;
-        }
-    }
-
-    unsigned hash = 2166136261u;
-    for (const char *p = name ? name : "App"; *p; p++) {
-        hash ^= (unsigned char)*p;
-        hash *= 16777619u;
-    }
-    double h = (hash % 360) / 360.0;
-    cairo_save(cr);
-    draw_rounded_rect(cr, cx - size / 2.0, cy - size / 2.0, size, size, size * 0.24);
-
-    cairo_pattern_t *pat = cairo_pattern_create_linear(cx, cy - size / 2.0, cx, cy + size / 2.0);
-    double r = 0.30 + 0.35 * fabs(sin(h * M_PI));
-    double g = 0.30 + 0.35 * fabs(sin((h + 0.33) * M_PI));
-    double b = 0.40 + 0.35 * fabs(sin((h + 0.66) * M_PI));
-    cairo_pattern_add_color_stop_rgba(pat, 0.0, fmin(1.0, r + 0.18), fmin(1.0, g + 0.18), fmin(1.0, b + 0.18), alpha);
-    cairo_pattern_add_color_stop_rgba(pat, 1.0, r * 0.72, g * 0.72, b * 0.72, alpha);
-    cairo_set_source(cr, pat);
-    cairo_fill(cr);
-    cairo_pattern_destroy(pat);
-
-    draw_rounded_rect(cr, cx - size / 2.0 + 1.0, cy - size / 2.0 + 1.0,
-                      size - 2.0, size * 0.42, size * 0.20);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18 * alpha);
-    cairo_fill(cr);
-    cairo_restore(cr);
-}
-
-static void mc_paint_wallpaper_thumb(cairo_t *cr, aurade_mission_control_t *mc,
-                                     double x, double y, double w, double h, double alpha) {
-    if (mc && mc->wallpaper_thumb &&
-        cairo_surface_status(mc->wallpaper_thumb) == CAIRO_STATUS_SUCCESS) {
-        int bw = cairo_image_surface_get_width(mc->wallpaper_thumb);
-        int bh = cairo_image_surface_get_height(mc->wallpaper_thumb);
-        if (bw > 0 && bh > 0) {
-            cairo_save(cr);
-            draw_rounded_rect(cr, x, y, w, h, 11.0);
-            cairo_clip(cr);
-            cairo_translate(cr, x, y);
-            cairo_scale(cr, w / (double)bw, h / (double)bh);
-            cairo_set_source_surface(cr, mc->wallpaper_thumb, 0, 0);
-            cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
-            cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
-            cairo_paint_with_alpha(cr, alpha);
-            cairo_restore(cr);
-            return;
-        }
-    }
-    cairo_set_source_rgba(cr, 0.10, 0.12, 0.17, 0.85 * alpha);
-    draw_rounded_rect(cr, x, y, w, h, 11.0);
-    cairo_fill(cr);
-}
-
-/*
- * Compute proportional grid / shelf layout independently for each workspace.
- */
 static void mc_compute_layout(aurade_mission_control_t *mc) {
     if (!mc || mc->slot_count <= 0) return;
 
@@ -542,8 +471,7 @@ aurade_mission_control_t *mission_control_create(aurade_server_t *server) {
     mc->drag_target_workspace = -1;
     mc->hovered_workspace = -1;
 
-    mc->buffer = cairo_buffer_create(1, 1);
-    mc->scene_buffer = wlr_scene_buffer_create(server->overlay_tree, &mc->buffer->base);
+    mc->scene_buffer = wlr_scene_buffer_create(server->overlay_tree, NULL);
     wlr_scene_node_set_enabled(&mc->scene_buffer->node, false);
     mc->hovered_ws_close = -1;
     mc->hovered_plus = false;
@@ -562,11 +490,7 @@ void mission_control_resize(aurade_mission_control_t *mc, int width, int height)
     mc->screen_width = width;
     mc->screen_height = height;
     if (mc->active || mc->progress > 0.001) {
-        cairo_buffer_resize(mc->buffer, width, height);
-    }
-    if (mc->spaces_bar_surf) {
-        cairo_surface_destroy(mc->spaces_bar_surf);
-        mc->spaces_bar_surf = NULL;
+        if (mc->nvg_buf) nvg_buffer_resize(mc->nvg_buf, width, height);
     }
     mc->spaces_bar_dirty = true;
 }
@@ -668,31 +592,6 @@ void mission_control_begin(aurade_mission_control_t *mc) {
     wlr_scene_node_set_enabled(&mc->scene_buffer->node, true);
 
     // Pre-cache downscaled wallpaper thumbnail for Spaces bar
-    if (mc->wallpaper_thumb) {
-        cairo_surface_destroy(mc->wallpaper_thumb);
-        mc->wallpaper_thumb = NULL;
-    }
-    mc_bar_geom_t bar;
-    mc_compute_bar_geom(mc, &bar, 1.0);
-    int tw = (int)ceil(bar.thumb_w);
-    int th = (int)ceil(bar.thumb_h);
-    if (tw > 0 && th > 0 && mc->server->wallpaper) {
-        aurade_wallpaper_t *wp = mc->server->wallpaper;
-        cairo_surface_t *src = (wp->buffer && wp->buffer->surface) ? wp->buffer->surface : wp->blurred;
-        if (src && cairo_surface_status(src) == CAIRO_STATUS_SUCCESS) {
-            int sw = cairo_image_surface_get_width(src);
-            int sh = cairo_image_surface_get_height(src);
-            if (sw > 0 && sh > 0) {
-                mc->wallpaper_thumb = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw, th);
-                cairo_t *tcr = cairo_create(mc->wallpaper_thumb);
-                cairo_scale(tcr, (double)tw / sw, (double)th / sh);
-                cairo_set_source_surface(tcr, src, 0, 0);
-                cairo_pattern_set_filter(cairo_get_source(tcr), CAIRO_FILTER_GOOD);
-                cairo_paint(tcr);
-                cairo_destroy(tcr);
-            }
-        }
-    }
 
     mc_collect_workspace_slots(mc);
     mc_apply_slots_scene_state(mc, 0.0);
@@ -712,7 +611,6 @@ void mission_control_update_progress(aurade_mission_control_t *mc, double progre
         }
         mc_restore_slots_to_desktop(mc);
         wlr_scene_node_set_enabled(&mc->scene_buffer->node, false);
-        if (mc->buffer) cairo_buffer_resize(mc->buffer, 1, 1);
         mc->needs_render = false;
         server_update_workspace_positions(mc->server);
         if (mc->server && !mc->server->gesture_in_progress && !mc->server->gesture_animating) {
@@ -723,10 +621,6 @@ void mission_control_update_progress(aurade_mission_control_t *mc, double progre
             topbar_update_visibility(mc->server->topbar);
         }
         return;
-    }
-
-    if (mc->buffer && (mc->buffer->width != mc->screen_width || mc->buffer->height != mc->screen_height)) {
-        cairo_buffer_resize(mc->buffer, mc->screen_width, mc->screen_height);
     }
 
     if (mc->server && mc->server->topbar) {
@@ -1623,9 +1517,31 @@ void mission_control_handle_axis(aurade_mission_control_t *mc, enum wl_pointer_a
 
 
 
-static cairo_surface_t *mc_downscale_buffer_to_cairo(const uint8_t *src, uint32_t fmt,
-                                                    int src_w, int src_h, size_t src_stride,
-                                                    int crop_x, int crop_y, int crop_w, int crop_h) {
+
+static void nvg_mc_paint_wallpaper(NVGcontext *vg, aurade_mission_control_t *mc,
+                                   float x, float y, float w, float h, float alpha) {
+    aura_image_t *wp_img = (mc && mc->server && mc->server->wallpaper) ? mc->server->wallpaper->image : NULL;
+    int img = wp_img ? nvg_image_from_aura(vg, wp_img) : 0;
+    if (img > 0) {
+        NVGpaint ip = nvgImagePattern(vg, x, y, w, h, 0.0f, img, alpha);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, x, y, w, h, 5.0f);
+        nvgFillPaint(vg, ip);
+        nvgFill(vg);
+    } else {
+        NVGpaint bg = nvgLinearGradient(vg, x, y, x + w, y + h,
+                                        nvgRGBAf(0.10f, 0.14f, 0.28f, alpha),
+                                        nvgRGBAf(0.24f, 0.14f, 0.34f, alpha));
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, x, y, w, h, 5.0f);
+        nvgFillPaint(vg, bg);
+        nvgFill(vg);
+    }
+}
+
+static aura_image_t *mc_downscale_buffer(const uint8_t *src, uint32_t fmt,
+                                         int src_w, int src_h, size_t src_stride,
+                                         int crop_x, int crop_y, int crop_w, int crop_h) {
     if (!src || src_w <= 0 || src_h <= 0) return NULL;
     bool is_argb = (fmt == DRM_FORMAT_ARGB8888);
     bool is_xrgb = (fmt == DRM_FORMAT_XRGB8888);
@@ -1659,14 +1575,8 @@ static cairo_surface_t *mc_downscale_buffer_to_cairo(const uint8_t *src, uint32_
     if (dst_w < 1) dst_w = 1;
     if (dst_h < 1) dst_h = 1;
 
-    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, dst_w, dst_h);
-    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
-        cairo_surface_destroy(surf);
-        return NULL;
-    }
-    cairo_surface_flush(surf);
-    uint8_t *dst = cairo_image_surface_get_data(surf);
-    int dst_stride = cairo_image_surface_get_stride(surf);
+    aura_image_t *img = aura_image_create(dst_w, dst_h);
+    if (!img) return NULL;
 
     double step_x = (double)crop_w / (double)dst_w;
     double step_y = (double)crop_h / (double)dst_h;
@@ -1678,7 +1588,7 @@ static cairo_surface_t *mc_downscale_buffer_to_cairo(const uint8_t *src, uint32_
         int sy1 = crop_y + (int)((y + 0.5) * step_y);
         if (sy0 >= src_h) sy0 = src_h - 1;
         if (sy1 >= src_h) sy1 = src_h - 1;
-        uint32_t *drow = (uint32_t *)(dst + (size_t)y * (size_t)dst_stride);
+        uint8_t *drow = img->rgba + (size_t)y * (size_t)dst_w * 4;
         const uint8_t *srow0 = src + (size_t)sy0 * src_stride;
         const uint8_t *srow1 = src + (size_t)sy1 * src_stride;
 
@@ -1696,20 +1606,26 @@ static cairo_surface_t *mc_downscale_buffer_to_cairo(const uint8_t *src, uint32_
             uint32_t c0 = ((uint32_t)p00[0] + p01[0] + p10[0] + p11[0]) >> 2;
             uint32_t c1 = ((uint32_t)p00[1] + p01[1] + p10[1] + p11[1]) >> 2;
             uint32_t c2 = ((uint32_t)p00[2] + p01[2] + p10[2] + p11[2]) >> 2;
-            uint32_t c3 = opaque ? 255 : (((uint32_t)p00[3] + p01[3] + p10[3] + p11[3]) >> 2);
+            uint32_t a = opaque ? 255 : (((uint32_t)p00[3] + p01[3] + p10[3] + p11[3]) >> 2);
 
-            if (swap_rb) {
-                uint32_t tmp = c0; c0 = c2; c2 = tmp;
+            /* memory order of ARGB8888 is B,G,R,A; ABGR8888 is R,G,B,A */
+            uint32_t r = swap_rb ? c0 : c2;
+            uint32_t b = swap_rb ? c2 : c0;
+            if (a > 0 && a < 255) {
+                r = r * 255 / a; if (r > 255) r = 255;
+                c1 = c1 * 255 / a; if (c1 > 255) c1 = 255;
+                b = b * 255 / a; if (b > 255) b = 255;
             }
-            drow[x] = (c3 << 24) | (c2 << 16) | (c1 << 8) | c0;
+            drow[x * 4 + 0] = (uint8_t)r;
+            drow[x * 4 + 1] = (uint8_t)c1;
+            drow[x * 4 + 2] = (uint8_t)b;
+            drow[x * 4 + 3] = (uint8_t)a;
         }
     }
-
-    cairo_surface_mark_dirty(surf);
-    return surf;
+    return img;
 }
 
-static cairo_surface_t *mc_get_view_thumb(aurade_view_t *v) {
+static aura_image_t *mc_get_view_thumb(aurade_view_t *v) {
     if (!v) return NULL;
     struct wlr_surface *surf = NULL;
     int crop_x = 0, crop_y = 0, crop_w = 0, crop_h = 0;
@@ -1728,16 +1644,15 @@ static cairo_surface_t *mc_get_view_thumb(aurade_view_t *v) {
         return v->thumb_surface;
     }
 
-    cairo_surface_t *next_thumb = NULL;
+    aura_image_t *next_thumb = NULL;
 
-    // Fast path: direct SHM buffer read without touching the GPU
     if (surf->buffer) {
         void *src_data = NULL;
         uint32_t fmt = 0;
         size_t src_stride = 0;
         if (wlr_buffer_begin_data_ptr_access(&surf->buffer->base,
                 WLR_BUFFER_DATA_PTR_ACCESS_READ, &src_data, &fmt, &src_stride)) {
-            next_thumb = mc_downscale_buffer_to_cairo(
+            next_thumb = mc_downscale_buffer(
                 (const uint8_t *)src_data, fmt,
                 surf->buffer->base.width, surf->buffer->base.height, src_stride,
                 crop_x, crop_y, crop_w, crop_h);
@@ -1745,7 +1660,6 @@ static cairo_surface_t *mc_get_view_thumb(aurade_view_t *v) {
         }
     }
 
-    // Fallback for GPU/DMA-BUF buffers: read pixels from the wlr_texture
     if (!next_thumb) {
         struct wlr_texture *tex = wlr_surface_get_texture(surf);
         if (tex && tex->width > 0 && tex->height > 0) {
@@ -1758,7 +1672,7 @@ static cairo_surface_t *mc_get_view_thumb(aurade_view_t *v) {
                     .stride = raw_stride,
                 };
                 if (wlr_texture_read_pixels(tex, &opts)) {
-                    next_thumb = mc_downscale_buffer_to_cairo(
+                    next_thumb = mc_downscale_buffer(
                         raw, DRM_FORMAT_ARGB8888,
                         (int)tex->width, (int)tex->height, raw_stride,
                         crop_x, crop_y, crop_w, crop_h);
@@ -1769,7 +1683,7 @@ static cairo_surface_t *mc_get_view_thumb(aurade_view_t *v) {
     }
 
     if (next_thumb) {
-        if (v->thumb_surface) cairo_surface_destroy(v->thumb_surface);
+        if (v->thumb_surface) aura_image_unref(v->thumb_surface);
         v->thumb_surface = next_thumb;
         v->thumb_seq = surf->current.seq;
         v->thumb_dirty = false;
@@ -1777,11 +1691,10 @@ static cairo_surface_t *mc_get_view_thumb(aurade_view_t *v) {
     return v->thumb_surface;
 }
 
-static void mc_draw_workspace_mini_windows(cairo_t *cr, aurade_mission_control_t *mc,
-                                           int ws, double sx, double sy,
-                                           double thumb_w, double thumb_h,
-                                           bool is_dark, double alpha) {
+static void nvg_mc_draw_mini_windows(NVGcontext *vg, aurade_mission_control_t *mc, int ws,
+                                     float sx, float sy, float tw, float th, float alpha) {
     if (!mc || !mc->server || mc->screen_width <= 0 || mc->screen_height <= 0) return;
+    bool dark = mc->server->config.dark_mode;
 
     aurade_view_t *ws_views[MC_MAX_SLOTS];
     int ws_count = 0;
@@ -1791,21 +1704,18 @@ static void mc_draw_workspace_mini_windows(cairo_t *cr, aurade_mission_control_t
         int vw = 0, vh = 0;
         mc_query_view_geometry(view, &vw, &vh);
         if (vw < 40 || vh < 40) continue;
-        if (ws_count < MC_MAX_SLOTS) {
-            ws_views[ws_count++] = view;
-        }
+        if (ws_count < MC_MAX_SLOTS) ws_views[ws_count++] = view;
     }
     if (ws_count == 0) return;
 
-    double scale_x = thumb_w / (double)mc->screen_width;
-    double scale_y = thumb_h / (double)mc->screen_height;
+    float scale_x = tw / (float)mc->screen_width;
+    float scale_y = th / (float)mc->screen_height;
 
     for (int i = ws_count - 1; i >= 0; i--) {
         aurade_view_t *v = ws_views[i];
         int vw = 0, vh = 0;
         mc_query_view_geometry(v, &vw, &vh);
-        double vx = (double)v->x;
-        double vy = (double)v->y;
+        double vx = (double)v->x, vy = (double)v->y;
 
         if (ws == mc->server->current_workspace) {
             for (int k = 0; k < mc->slot_count; k++) {
@@ -1819,188 +1729,146 @@ static void mc_draw_workspace_mini_windows(cairo_t *cr, aurade_mission_control_t
             }
         }
 
-        double wx = sx + vx * scale_x;
-        double wy = sy + vy * scale_y;
-        double ww = vw * scale_x;
-        double wh = vh * scale_y;
-        if (ww < 14.0) ww = 14.0;
-        if (wh < 10.0) wh = 10.0;
+        float wx = sx + (float)vx * scale_x;
+        float wy = sy + (float)vy * scale_y;
+        float ww = (float)vw * scale_x;
+        float wh = (float)vh * scale_y;
+        if (ww < 14.0f) ww = 14.0f;
+        if (wh < 10.0f) wh = 10.0f;
+        float r = fminf(3.5f, fminf(ww, wh) * 0.14f);
+        if (r < 2.0f) r = 2.0f;
 
-        double r = fmin(3.5, fmin(ww, wh) * 0.14);
-        if (r < 2.0) r = 2.0;
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, wx, wy + 1.2f, ww, wh, r);
+        nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.45f * alpha));
+        nvgFill(vg);
 
-        draw_rounded_rect(cr, wx, wy + 1.2, ww, wh, r);
-        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.45 * alpha);
-        cairo_fill(cr);
+        aura_image_t *thumb = v->thumb_surface;
+        int timg = thumb ? nvg_image_from_aura(vg, thumb) : 0;
+        if (timg > 0) {
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, wx, wy, ww, wh, r);
+            nvgFillColor(vg, dark ? nvgRGBAf(0.10f, 0.11f, 0.14f, 0.95f * alpha)
+                                  : nvgRGBAf(0.92f, 0.93f, 0.95f, 0.95f * alpha));
+            nvgFill(vg);
 
-        cairo_surface_t *vthumb = mc_get_view_thumb(v);
-        if (vthumb) {
-            int tw = cairo_image_surface_get_width(vthumb);
-            int th = cairo_image_surface_get_height(vthumb);
-            if (tw > 0 && th > 0) {
-                cairo_save(cr);
-                draw_rounded_rect(cr, wx, wy, ww, wh, r);
-                cairo_clip(cr);
+            NVGpaint ip = nvgImagePattern(vg, wx, wy, ww, wh, 0.0f, timg, alpha);
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, wx, wy, ww, wh, r);
+            nvgFillPaint(vg, ip);
+            nvgFill(vg);
 
-                if (is_dark) {
-                    cairo_set_source_rgba(cr, 0.10, 0.11, 0.14, 0.95 * alpha);
-                } else {
-                    cairo_set_source_rgba(cr, 0.92, 0.93, 0.95, 0.95 * alpha);
-                }
-                cairo_paint(cr);
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, wx + 0.5f, wy + 0.5f, ww - 1.0f, wh - 1.0f, r);
+            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (dark ? 0.22f : 0.30f) * alpha));
+            nvgStrokeWidth(vg, 0.8f);
+            nvgStroke(vg);
+            continue;
+        }
 
-                cairo_translate(cr, wx, wy);
-                cairo_scale(cr, ww / (double)tw, wh / (double)th);
-                cairo_set_source_surface(cr, vthumb, 0, 0);
-                cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
-                cairo_paint_with_alpha(cr, alpha);
-                cairo_restore(cr);
+        NVGpaint pat = dark
+            ? nvgLinearGradient(vg, wx, wy, wx, wy + wh,
+                                nvgRGBAf(0.18f, 0.20f, 0.24f, 0.95f * alpha),
+                                nvgRGBAf(0.11f, 0.12f, 0.15f, 0.98f * alpha))
+            : nvgLinearGradient(vg, wx, wy, wx, wy + wh,
+                                nvgRGBAf(0.96f, 0.96f, 0.98f, 0.95f * alpha),
+                                nvgRGBAf(0.88f, 0.89f, 0.92f, 0.98f * alpha));
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, wx, wy, ww, wh, r);
+        nvgFillPaint(vg, pat);
+        nvgFill(vg);
 
-                draw_rounded_rect(cr, wx + 0.5, wy + 0.5, ww - 1.0, wh - 1.0, r);
-                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (is_dark ? 0.22 : 0.30) * alpha);
-                cairo_set_line_width(cr, 0.8);
-                cairo_stroke(cr);
-                continue;
+        float tb_h = fmaxf(3.5f, fminf(7.5f, wh * 0.22f));
+        nvgSave(vg);
+        nvgIntersectScissor(vg, wx, wy, ww, tb_h);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, wx, wy, ww, wh, r);
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (dark ? 0.07f : 0.05f) * alpha));
+        nvgFill(vg);
+        nvgRestore(vg);
+
+        if (ww >= 22.0f && wh >= 14.0f) {
+            float dot_r = fmaxf(0.7f, fminf(1.2f, tb_h * 0.20f));
+            float dot_y = wy + tb_h * 0.5f;
+            float dot_x = wx + 3.0f;
+            float sp = dot_r * 2.0f + 1.8f;
+            const float cols[3][3] = {{1.0f, 0.36f, 0.33f}, {1.0f, 0.74f, 0.18f}, {0.16f, 0.80f, 0.25f}};
+            for (int c = 0; c < 3; c++) {
+                nvgBeginPath(vg);
+                nvgCircle(vg, dot_x + sp * c, dot_y, dot_r);
+                nvgFillColor(vg, nvgRGBAf(cols[c][0], cols[c][1], cols[c][2], 0.90f * alpha));
+                nvgFill(vg);
             }
-        }
-
-        cairo_pattern_t *pat = cairo_pattern_create_linear(wx, wy, wx, wy + wh);
-        if (is_dark) {
-            cairo_pattern_add_color_stop_rgba(pat, 0.0, 0.18, 0.20, 0.24, 0.95 * alpha);
-            cairo_pattern_add_color_stop_rgba(pat, 1.0, 0.11, 0.12, 0.15, 0.98 * alpha);
-        } else {
-            cairo_pattern_add_color_stop_rgba(pat, 0.0, 0.96, 0.96, 0.98, 0.95 * alpha);
-            cairo_pattern_add_color_stop_rgba(pat, 1.0, 0.88, 0.89, 0.92, 0.98 * alpha);
-        }
-        cairo_set_source(cr, pat);
-        draw_rounded_rect(cr, wx, wy, ww, wh, r);
-        cairo_fill(cr);
-        cairo_pattern_destroy(pat);
-
-        double tb_h = fmax(3.5, fmin(7.5, wh * 0.22));
-        cairo_save(cr);
-        draw_rounded_rect(cr, wx, wy, ww, wh, r);
-        cairo_clip(cr);
-        cairo_rectangle(cr, wx, wy, ww, tb_h);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (is_dark ? 0.07 : 0.05) * alpha);
-        cairo_fill(cr);
-        cairo_restore(cr);
-
-        if (ww >= 22.0 && wh >= 14.0) {
-            double dot_r = fmax(0.7, fmin(1.2, tb_h * 0.20));
-            double dot_y = wy + tb_h / 2.0;
-            double dot_x = wx + 3.0;
-            double dot_spacing = dot_r * 2.0 + 1.8;
-
-            cairo_arc(cr, dot_x, dot_y, dot_r, 0, 2 * M_PI);
-            cairo_set_source_rgba(cr, 1.0, 0.36, 0.33, 0.90 * alpha);
-            cairo_fill(cr);
-
-            cairo_arc(cr, dot_x + dot_spacing, dot_y, dot_r, 0, 2 * M_PI);
-            cairo_set_source_rgba(cr, 1.0, 0.74, 0.18, 0.90 * alpha);
-            cairo_fill(cr);
-
-            cairo_arc(cr, dot_x + dot_spacing * 2.0, dot_y, dot_r, 0, 2 * M_PI);
-            cairo_set_source_rgba(cr, 0.16, 0.80, 0.25, 0.90 * alpha);
-            cairo_fill(cr);
         }
 
         const char *app_id = mc_view_app_id(v);
-        desktop_app_t *app = apps_find(mc->server->apps, app_id);
-        double icon_sz = fmax(8.0, fmin(18.0, fmin(ww * 0.50, (wh - tb_h) * 0.70)));
-        if (icon_sz >= 8.0) {
-            mc_draw_app_icon(cr, wx + ww / 2.0, wy + tb_h + (wh - tb_h) / 2.0, icon_sz,
-                             app ? app->name : (app_id ? app_id : "App"),
-                             app ? app->icon_surface : NULL, alpha);
+        desktop_app_t *app = mc->server->apps ? apps_find(mc->server->apps, app_id) : NULL;
+        float icon_sz = fmaxf(8.0f, fminf(18.0f, fminf(ww * 0.50f, (wh - tb_h) * 0.70f)));
+        int aimg = (app && app->icon_surface) ? nvg_image_from_aura(vg, app->icon_surface) : 0;
+        if (aimg > 0) {
+            float ix = wx + ww * 0.5f - icon_sz * 0.5f;
+            float iy = wy + tb_h + (wh - tb_h) * 0.5f - icon_sz * 0.5f;
+            NVGpaint ap = nvgImagePattern(vg, ix, iy, icon_sz, icon_sz, 0.0f, aimg, alpha);
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, ix, iy, icon_sz, icon_sz, icon_sz * 0.22f);
+            nvgFillPaint(vg, ap);
+            nvgFill(vg);
         }
 
-        draw_rounded_rect(cr, wx + 0.5, wy + 0.5, ww - 1.0, wh - 1.0, r);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (is_dark ? 0.20 : 0.28) * alpha);
-        cairo_set_line_width(cr, 0.8);
-        cairo_stroke(cr);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, wx + 0.5f, wy + 0.5f, ww - 1.0f, wh - 1.0f, r);
+        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (dark ? 0.20f : 0.28f) * alpha));
+        nvgStrokeWidth(vg, 0.8f);
+        nvgStroke(vg);
     }
 }
 
-static void mc_render_spaces_bar_surface(aurade_mission_control_t *mc) {
-    if (!mc) return;
-    mc_bar_geom_t bar;
-    mc_compute_bar_geom(mc, &bar, 1.0);
+static void nvg_mc_draw_spaces_bar(NVGcontext *vg, aurade_mission_control_t *mc,
+                                   const mc_bar_geom_t *bar, float alpha) {
+    if (!vg || !mc || !bar) return;
+    nvgSave(vg);
+    nvgTranslate(vg, 0.0f, (float)bar->bar_y);
+    float bw = (float)bar->bar_w;
+    float bh = (float)bar->bar_h;
 
-    int surf_w = (int)ceil(bar.bar_w);
-    int surf_h = (int)ceil(bar.bar_h);
+    NVGpaint bg = nvgLinearGradient(vg, 0.0f, 0.0f, 0.0f, bh,
+                                    nvgRGBAf(0.10f, 0.11f, 0.15f, 0.88f * alpha),
+                                    nvgRGBAf(0.07f, 0.08f, 0.11f, 0.94f * alpha));
+    nvgBeginPath(vg);
+    nvgRect(vg, 0.0f, 0.0f, bw, bh);
+    nvgFillPaint(vg, bg);
+    nvgFill(vg);
 
-    if (!mc->spaces_bar_surf ||
-        cairo_image_surface_get_width(mc->spaces_bar_surf) != surf_w ||
-        cairo_image_surface_get_height(mc->spaces_bar_surf) != surf_h) {
-        if (mc->spaces_bar_surf) cairo_surface_destroy(mc->spaces_bar_surf);
-        mc->spaces_bar_surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surf_w, surf_h);
-    }
-
-    cairo_t *cr = cairo_create(mc->spaces_bar_surf);
-    cairo_save(cr);
-    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
-    cairo_paint(cr);
-    cairo_restore(cr);
-
-    // Full-width dark translucent band across top of screen
-    cairo_pattern_t *bg = cairo_pattern_create_linear(0, 0, 0, surf_h);
-    cairo_pattern_add_color_stop_rgba(bg, 0.0, 0.10, 0.11, 0.15, 0.88);
-    cairo_pattern_add_color_stop_rgba(bg, 1.0, 0.07, 0.08, 0.11, 0.94);
-    cairo_rectangle(cr, 0, 0, surf_w, surf_h);
-    cairo_set_source(cr, bg);
-    cairo_fill(cr);
-    cairo_pattern_destroy(bg);
-
-    // Subtle bottom border separating spaces bar from window area
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.10);
-    cairo_set_line_width(cr, 1.0);
-    cairo_move_to(cr, 0, surf_h - 0.5);
-    cairo_line_to(cr, surf_w, surf_h - 0.5);
-    cairo_stroke(cr);
+    nvgBeginPath(vg);
+    nvgMoveTo(vg, 0.0f, bh - 0.5f);
+    nvgLineTo(vg, bw, bh - 0.5f);
+    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.10f * alpha));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
 
     int num_ws = mc->server->num_workspaces > 0 ? mc->server->num_workspaces : DEFAULT_WORKSPACES;
     for (int i = 0; i < num_ws; i++) {
-        double sx = bar.pad_x + i * (bar.thumb_w + bar.gap);
-        double sy = bar.pad_top;
+        double sx = bar->pad_x + i * (bar->thumb_w + bar->gap);
+        double sy = bar->pad_top;
         double card_scale = 1.0;
         double card_alpha = 1.0;
 
-        if (mc->ws_bar_anim.active) {
+        if (mc->ws_bar_anim.active && num_ws > 1) {
             double t = mc_ease_out_cubic(fmin(1.0, mc->ws_bar_anim.progress));
+            double adj_total = bar->thumb_w * (num_ws - 1) + bar->gap * (num_ws - 2);
+            double adj_pad_x = ((double)mc->screen_width - adj_total) / 2.0;
             if (mc->ws_bar_anim.type == WS_BAR_ANIM_ADD) {
-                if (num_ws > 1) {
-                    double prev_total = bar.thumb_w * (num_ws - 1) + bar.gap * (num_ws - 2);
-                    double prev_pad_x = ((double)mc->screen_width - prev_total) / 2.0;
-                    if (i == mc->ws_bar_anim.index) {
-                        card_scale = mc_lerp(0.3, 1.0, t);
-                        card_alpha = t;
-                    } else {
-                        double prev_x = prev_pad_x + i * (bar.thumb_w + bar.gap);
-                        double target_x = sx;
-                        sx = mc_lerp(prev_x, target_x, t);
-                    }
-                }
+                if (i == mc->ws_bar_anim.index) { card_scale = mc_lerp(0.3, 1.0, t); card_alpha = t; }
+                else sx = mc_lerp(adj_pad_x + i * (bar->thumb_w + bar->gap), sx, t);
             } else if (mc->ws_bar_anim.type == WS_BAR_ANIM_DELETE) {
-                if (num_ws > 1) {
-                    double next_total = bar.thumb_w * (num_ws - 1) + bar.gap * (num_ws - 2);
-                    double next_pad_x = ((double)mc->screen_width - next_total) / 2.0;
-                    if (i == mc->ws_bar_anim.index) {
-                        card_scale = mc_lerp(1.0, 0.3, t);
-                        card_alpha = fmax(0.0, 1.0 - t);
-                    } else if (i < mc->ws_bar_anim.index) {
-                        double orig_x = sx;
-                        double target_x = next_pad_x + i * (bar.thumb_w + bar.gap);
-                        sx = mc_lerp(orig_x, target_x, t);
-                    } else {
-                        double orig_x = sx;
-                        double target_x = next_pad_x + (i - 1) * (bar.thumb_w + bar.gap);
-                        sx = mc_lerp(orig_x, target_x, t);
-                    }
-                }
+                if (i == mc->ws_bar_anim.index) { card_scale = mc_lerp(1.0, 0.3, t); card_alpha = fmax(0.0, 1.0 - t); }
+                else if (i < mc->ws_bar_anim.index) sx = mc_lerp(sx, adj_pad_x + i * (bar->thumb_w + bar->gap), t);
+                else sx = mc_lerp(sx, adj_pad_x + (i - 1) * (bar->thumb_w + bar->gap), t);
             }
         }
-
         if (card_alpha <= 0.001) continue;
+        float ca = (float)card_alpha * alpha;
+        float fx = (float)sx, fy = (float)sy, fw = (float)bar->thumb_w, fh = (float)bar->thumb_h;
 
         bool is_active = (i == mc->server->current_workspace);
         bool is_drag_target = (mc->is_dragging && mc->drag_target_workspace == i);
@@ -2009,422 +1877,327 @@ static void mc_render_spaces_bar_surface(aurade_mission_control_t *mc) {
         bool is_reorder_target = (mc->is_dragging_ws && mc->ws_drag_target == i);
 
         if (is_reorder_source) {
-            // Draw placeholder ghost slot where the desktop was dragged from
-            draw_rounded_rect(cr, sx, sy, bar.thumb_w, bar.thumb_h, 5.0);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.06);
-            cairo_fill_preserve(cr);
-            static const double dashes[] = {4.0, 4.0};
-            cairo_set_dash(cr, dashes, 2, 0);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.28);
-            cairo_set_line_width(cr, 1.2);
-            cairo_stroke(cr);
-            cairo_set_dash(cr, NULL, 0, 0);
-
-            char label[32];
-            snprintf(label, sizeof(label), "Desktop %d", i + 1);
-            double label_cx = sx + bar.thumb_w / 2.0;
-            double label_cy = sy + bar.thumb_h + bar.label_gap + bar.label_h / 2.0;
-            draw_text(cr, label, MC_FONT, 11.5, false, 0.6, 0.62, 0.68, 0.40,
-                      label_cx, label_cy, true, true);
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, fx, fy, fw, fh, 5.0f);
+            nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.06f * ca));
+            nvgFill(vg);
+            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.28f * ca));
+            nvgStrokeWidth(vg, 1.2f);
+            nvgStroke(vg);
             continue;
         }
 
-        cairo_save(cr);
+        nvgSave(vg);
         if (fabs(card_scale - 1.0) > 0.001) {
-            double cx = sx + bar.thumb_w / 2.0;
-            double cy = sy + bar.thumb_h / 2.0;
-            cairo_translate(cr, cx, cy);
-            cairo_scale(cr, card_scale, card_scale);
-            cairo_translate(cr, -cx, -cy);
-        }
-        if (card_alpha < 0.999) {
-            cairo_push_group(cr);
+            nvgTranslate(vg, fx + fw * 0.5f, fy + fh * 0.5f);
+            nvgScale(vg, (float)card_scale, (float)card_scale);
+            nvgTranslate(vg, -(fx + fw * 0.5f), -(fy + fh * 0.5f));
         }
 
-        // Thumbnail shadow
-        draw_rounded_rect(cr, sx, sy + 1.0, bar.thumb_w, bar.thumb_h, 5.0);
-        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.35);
-        cairo_fill(cr);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, fx, fy + 1.0f, fw, fh, 5.0f);
+        nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.35f * ca));
+        nvgFill(vg);
 
-        // Thumbnail preview: wallpaper + mini windows
-        cairo_save(cr);
-        draw_rounded_rect(cr, sx, sy, bar.thumb_w, bar.thumb_h, 5.0);
-        cairo_clip(cr);
-
-        mc_paint_wallpaper_thumb(cr, mc, sx, sy, bar.thumb_w, bar.thumb_h, 0.95);
-
+        nvgSave(vg);
+        nvgIntersectScissor(vg, fx, fy, fw, fh);
+        nvg_mc_paint_wallpaper(vg, mc, fx, fy, fw, fh, 0.95f * ca);
         if (!is_active && !is_drag_target && !is_reorder_target) {
-            cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, is_ws_hover ? 0.08 : 0.22);
-            cairo_paint(cr);
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, fx, fy, fw, fh, 5.0f);
+            nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, (is_ws_hover ? 0.08f : 0.22f) * ca));
+            nvgFill(vg);
         }
+        nvg_mc_draw_mini_windows(vg, mc, i, fx, fy, fw, fh, ca);
+        nvgRestore(vg);
 
-        mc_draw_workspace_mini_windows(cr, mc, i, sx, sy, bar.thumb_w, bar.thumb_h, true, 1.0);
-        cairo_restore(cr);
-
-        // Thumbnail border
-        if (is_reorder_target) {
-            // Bright drop target border
-            cairo_set_source_rgba(cr, 0.18, 0.78, 1.0, 1.0);
-            cairo_set_line_width(cr, 3.0);
-            draw_rounded_rect(cr, sx - 1.0, sy - 1.0, bar.thumb_w + 2.0, bar.thumb_h + 2.0, 6.0);
-            cairo_stroke(cr);
-        } else if (is_drag_target) {
-            cairo_set_source_rgba(cr, 0.18, 0.78, 1.0, 1.0);
-            cairo_set_line_width(cr, 3.0);
-            draw_rounded_rect(cr, sx - 1.0, sy - 1.0, bar.thumb_w + 2.0, bar.thumb_h + 2.0, 6.0);
-            cairo_stroke(cr);
+        nvgBeginPath(vg);
+        if (is_reorder_target || is_drag_target) {
+            nvgRoundedRect(vg, fx - 1.0f, fy - 1.0f, fw + 2.0f, fh + 2.0f, 6.0f);
+            nvgStrokeColor(vg, nvgRGBAf(0.18f, 0.78f, 1.0f, ca));
+            nvgStrokeWidth(vg, 3.0f);
         } else if (is_active) {
-            // Bright blue highlight on active desktop
-            cairo_set_source_rgba(cr, 0.0, 0.48, 1.0, 1.0);
-            cairo_set_line_width(cr, 2.5);
-            draw_rounded_rect(cr, sx - 1.0, sy - 1.0, bar.thumb_w + 2.0, bar.thumb_h + 2.0, 6.0);
-            cairo_stroke(cr);
+            nvgRoundedRect(vg, fx - 1.0f, fy - 1.0f, fw + 2.0f, fh + 2.0f, 6.0f);
+            nvgStrokeColor(vg, nvgRGBAf(0.0f, 0.48f, 1.0f, ca));
+            nvgStrokeWidth(vg, 2.5f);
         } else if (is_ws_hover) {
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.50);
-            cairo_set_line_width(cr, 1.5);
-            draw_rounded_rect(cr, sx - 0.5, sy - 0.5, bar.thumb_w + 1.0, bar.thumb_h + 1.0, 5.5);
-            cairo_stroke(cr);
+            nvgRoundedRect(vg, fx - 0.5f, fy - 0.5f, fw + 1.0f, fh + 1.0f, 5.5f);
+            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.50f * ca));
+            nvgStrokeWidth(vg, 1.5f);
         } else {
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.15);
-            cairo_set_line_width(cr, 1.0);
-            draw_rounded_rect(cr, sx + 0.5, sy + 0.5, bar.thumb_w - 1.0, bar.thumb_h - 1.0, 5.0);
-            cairo_stroke(cr);
+            nvgRoundedRect(vg, fx + 0.5f, fy + 0.5f, fw - 1.0f, fh - 1.0f, 5.0f);
+            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.15f * ca));
+            nvgStrokeWidth(vg, 1.0f);
         }
+        nvgStroke(vg);
 
-        // Desktop close button '✕' (only if num_ws > 1, not dragging, and hovering this workspace)
         if (num_ws > 1 && !mc->is_dragging_ws && (is_ws_hover || mc->hovered_ws_close == i)) {
-            double btn_x = sx + 12.0;
-            double btn_y = sy + 12.0;
-            double btn_r = 9.0;
-            bool is_close_hover = (mc->hovered_ws_close == i);
-
-            cairo_save(cr);
-            // Shadow
-            cairo_new_path(cr);
-            cairo_arc(cr, btn_x, btn_y + 1.0, btn_r, 0, 2 * M_PI);
-            cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.40);
-            cairo_fill(cr);
-
-            // Circle background
-            cairo_new_path(cr);
-            cairo_arc(cr, btn_x, btn_y, btn_r, 0, 2 * M_PI);
-            if (is_close_hover) {
-                cairo_set_source_rgba(cr, 0.95, 0.24, 0.20, 0.98);
-            } else {
-                cairo_set_source_rgba(cr, 0.12, 0.14, 0.18, 0.88);
-            }
-            cairo_fill_preserve(cr);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, is_close_hover ? 0.60 : 0.35);
-            cairo_set_line_width(cr, 1.0);
-            cairo_stroke(cr);
-
-            // Cross
-            double carm = 3.2;
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
-            cairo_set_line_width(cr, 1.5);
-            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-            cairo_new_path(cr);
-            cairo_move_to(cr, btn_x - carm, btn_y - carm);
-            cairo_line_to(cr, btn_x + carm, btn_y + carm);
-            cairo_move_to(cr, btn_x + carm, btn_y - carm);
-            cairo_line_to(cr, btn_x - carm, btn_y + carm);
-            cairo_stroke(cr);
-            cairo_restore(cr);
+            float bx = fx + 12.0f, by = fy + 12.0f, br = 9.0f;
+            bool ch = (mc->hovered_ws_close == i);
+            nvgBeginPath(vg);
+            nvgCircle(vg, bx, by, br);
+            nvgFillColor(vg, ch ? nvgRGBAf(0.95f, 0.24f, 0.20f, 0.98f * ca) : nvgRGBAf(0.12f, 0.14f, 0.18f, 0.88f * ca));
+            nvgFill(vg);
+            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (ch ? 0.60f : 0.35f) * ca));
+            nvgStrokeWidth(vg, 1.0f);
+            nvgStroke(vg);
+            float carm = 3.2f;
+            nvgBeginPath(vg);
+            nvgMoveTo(vg, bx - carm, by - carm); nvgLineTo(vg, bx + carm, by + carm);
+            nvgMoveTo(vg, bx + carm, by - carm); nvgLineTo(vg, bx - carm, by + carm);
+            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, ca));
+            nvgStrokeWidth(vg, 1.5f);
+            nvgStroke(vg);
         }
 
-        // Clean text label underneath: "Desktop %d"
         char label[32];
-        if (is_drag_target) {
-            snprintf(label, sizeof(label), "Drop to Move");
-        } else {
-            snprintf(label, sizeof(label), "Desktop %d", i + 1);
-        }
-
-        double label_cx = sx + bar.thumb_w / 2.0;
-        double label_cy = sy + bar.thumb_h + bar.label_gap + bar.label_h / 2.0;
-
-        // Shadow behind label for contrast
-        draw_text(cr, label, MC_FONT, 11.5, is_active, 0.0, 0.0, 0.0, 0.70,
-                  label_cx, label_cy + 1.0, true, true);
-        if (is_active) {
-            draw_text(cr, label, MC_FONT, 11.5, true, 1.0, 1.0, 1.0, 0.98,
-                      label_cx, label_cy, true, true);
-        } else if (is_ws_hover) {
-            draw_text(cr, label, MC_FONT, 11.5, false, 0.95, 0.96, 1.0, 0.95,
-                      label_cx, label_cy, true, true);
-        } else {
-            draw_text(cr, label, MC_FONT, 11.5, false, 0.82, 0.84, 0.88, 0.75,
-                      label_cx, label_cy, true, true);
-        }
-
-        if (card_alpha < 0.999) {
-            cairo_pop_group_to_source(cr);
-            cairo_paint_with_alpha(cr, card_alpha);
-        }
-        cairo_restore(cr);
+        if (is_drag_target) snprintf(label, sizeof(label), "Drop to Move");
+        else snprintf(label, sizeof(label), "Desktop %d", i + 1);
+        float lcx = fx + fw * 0.5f;
+        float lcy = fy + fh + (float)(bar->label_gap + bar->label_h * 0.5);
+        nvg_draw_text_shadowed(vg, label, 11.5f, is_active,
+                               is_active ? 1.0f : (is_ws_hover ? 0.95f : 0.82f),
+                               is_active ? 1.0f : (is_ws_hover ? 0.96f : 0.84f),
+                               is_active ? 1.0f : (is_ws_hover ? 1.00f : 0.88f),
+                               (is_active ? 0.98f : (is_ws_hover ? 0.95f : 0.75f)) * ca,
+                               0.70f * ca, lcx, lcy, true, true);
+        nvgRestore(vg);
     }
 
-    // Floating dragged desktop thumbnail card
-    if (mc->is_dragging_ws && mc->drag_ws >= 0 && mc->drag_ws < num_ws) {
-        double drag_dx = mc->ws_drag_current_x - mc->ws_drag_start_x;
-        double orig_sx = bar.pad_x + mc->drag_ws * (bar.thumb_w + bar.gap);
-        double drag_sx = orig_sx + drag_dx;
-        double min_sx = bar.pad_x - bar.thumb_w * 0.4;
-        double max_sx = bar.pad_x + (num_ws - 1) * (bar.thumb_w + bar.gap) + bar.thumb_w * 0.4;
-        if (drag_sx < min_sx) drag_sx = min_sx;
-        if (drag_sx > max_sx) drag_sx = max_sx;
-        double drag_sy = bar.pad_top - 4.0;
+    // Plus (+) button on right
+    float arm = 7.0f;
+    nvgBeginPath(vg);
+    nvgMoveTo(vg, (float)bar->plus_cx - arm, (float)bar->plus_cy);
+    nvgLineTo(vg, (float)bar->plus_cx + arm, (float)bar->plus_cy);
+    nvgMoveTo(vg, (float)bar->plus_cx, (float)bar->plus_cy - arm);
+    nvgLineTo(vg, (float)bar->plus_cx, (float)bar->plus_cy + arm);
+    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (mc->hovered_plus ? 0.95f : 0.55f) * alpha));
+    nvgStrokeWidth(vg, 2.0f);
+    nvgLineCap(vg, NVG_ROUND);
+    nvgStroke(vg);
 
-        // Elevated drop shadow
-        draw_rounded_rect(cr, drag_sx, drag_sy + 4.0, bar.thumb_w, bar.thumb_h, 6.0);
-        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.55);
-        cairo_fill(cr);
-
-        // Thumbnail preview
-        cairo_save(cr);
-        draw_rounded_rect(cr, drag_sx, drag_sy, bar.thumb_w, bar.thumb_h, 5.0);
-        cairo_clip(cr);
-        mc_paint_wallpaper_thumb(cr, mc, drag_sx, drag_sy, bar.thumb_w, bar.thumb_h, 1.0);
-        mc_draw_workspace_mini_windows(cr, mc, mc->drag_ws, drag_sx, drag_sy, bar.thumb_w, bar.thumb_h, true, 1.0);
-        cairo_restore(cr);
-
-        // Bright border on dragged card
-        cairo_set_source_rgba(cr, 0.0, 0.48, 1.0, 1.0);
-        cairo_set_line_width(cr, 2.5);
-        draw_rounded_rect(cr, drag_sx - 1.0, drag_sy - 1.0, bar.thumb_w + 2.0, bar.thumb_h + 2.0, 6.0);
-        cairo_stroke(cr);
-
-        // Dragged label
-        char drag_label[32];
-        snprintf(drag_label, sizeof(drag_label), "Desktop %d", mc->drag_ws + 1);
-        double drag_label_cx = drag_sx + bar.thumb_w / 2.0;
-        double drag_label_cy = drag_sy + bar.thumb_h + bar.label_gap + bar.label_h / 2.0;
-        draw_text(cr, drag_label, MC_FONT, 11.5, true, 0.0, 0.0, 0.0, 0.70,
-                  drag_label_cx, drag_label_cy + 1.0, true, true);
-        draw_text(cr, drag_label, MC_FONT, 11.5, true, 1.0, 1.0, 1.0, 0.98,
-                  drag_label_cx, drag_label_cy, true, true);
-    }
-
-    // Plus (+) button on the right edge
-    double arm = 7.0;
-    double plus_alpha = mc->hovered_plus ? 0.95 : 0.55;
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, plus_alpha);
-    cairo_set_line_width(cr, 2.0);
-    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-    cairo_new_path(cr);
-    cairo_move_to(cr, bar.plus_cx - arm, bar.plus_cy);
-    cairo_line_to(cr, bar.plus_cx + arm, bar.plus_cy);
-    cairo_move_to(cr, bar.plus_cx, bar.plus_cy - arm);
-    cairo_line_to(cr, bar.plus_cx, bar.plus_cy + arm);
-    cairo_stroke(cr);
-
-    cairo_destroy(cr);
-    mc->spaces_bar_dirty = false;
+    nvgRestore(vg);
 }
 
 void mission_control_render(aurade_mission_control_t *mc) {
-    if (!mc || !mc->buffer || !mc->buffer->cr) return;
+    if (!mc) return;
     mc->needs_render = false;
-    cairo_t *cr = mc->buffer->cr;
-    cairo_buffer_clear(mc->buffer);
 
     double p = mc->progress;
     if (p <= 0.0) {
-        cairo_buffer_apply_to_scene(mc->buffer, mc->scene_buffer);
+        if (mc->scene_buffer) {
+            wlr_scene_node_set_enabled(&mc->scene_buffer->node, false);
+        }
         return;
     }
     if (p > 1.0) p = 1.0;
 
-    mc_theme_t theme = mc_get_theme(mc);
+    if (nvg_renderer_available() && mc->scene_buffer) {
+        int sw = mc->screen_width > 0 ? mc->screen_width : 1920;
+        int sh = mc->screen_height > 0 ? mc->screen_height : 1080;
+        if (!mc->nvg_buf) {
+            mc->nvg_buf = nvg_buffer_create(sw, sh);
+        } else if (mc->nvg_buf->width != sw || mc->nvg_buf->height != sh) {
+            nvg_buffer_resize(mc->nvg_buf, sw, sh);
+        }
+        /* Refresh window thumbnails BEFORE the NanoVG frame: reading pixels from
+         * wlr textures (and freeing replaced images) touches the EGL/GL state and
+         * must never happen in the middle of a frame (caused flicker/black thumbs). */
+        {
+            aurade_view_t *tv;
+            wl_list_for_each(tv, &mc->server->views, link) {
+                if (!tv->minimized) mc_get_view_thumb(tv);
+            }
+        }
+        NVGcontext *vg = mc->nvg_buf ? nvg_buffer_begin(mc->nvg_buf) : NULL;
+        if (vg) {
+            float pf = (float)p;
+            mc_theme_t theme = mc_get_theme(mc);
 
-    glass_element_t gwo = mc->server ? mc->server->config.glass_workspace_overview : (glass_element_t){ 0.85, 1.0, false };
-    if (gwo.blur <= 0.01) {
-        cairo_set_source_rgba(cr, 0.03, 0.04, 0.07, gwo.opacity * p);
-        cairo_paint(cr);
-    }
+            glass_element_t gwo = mc->server ? mc->server->config.glass_workspace_overview : (glass_element_t){ 0.85, 1.0, false };
+            if (gwo.blur <= 0.01) {
+                nvgBeginPath(vg);
+                nvgRect(vg, 0.0f, 0.0f, (float)sw, (float)sh);
+                nvgFillColor(vg, nvgRGBAf(0.03f, 0.04f, 0.07f, (float)gwo.opacity * pf));
+                nvgFill(vg);
+            }
 
-    double ep = mc_ease_out_cubic(p);
+            double ep = mc_ease_out_cubic(p);
 
-    // Drag placeholder slot
-    if (mc->is_dragging && mc->dragged_view) {
-        for (int i = 0; i < mc->slot_count; i++) {
-            if (mc->slots[i].view == mc->dragged_view) {
+            // Drag placeholder slot
+            if (mc->is_dragging && mc->dragged_view) {
+                for (int i = 0; i < mc->slot_count; i++) {
+                    if (mc->slots[i].view == mc->dragged_view) {
+                        int rx = 0, ry = 0, rw = 0, rh = 0;
+                        double sc = 1.0;
+                        mc_slot_current_rect(mc, i, ep, NULL, &rx, &ry, &rw, &rh, &sc);
+                        float rad = (float)fmax(4.0, round(8.0 * sc));
+                        nvgBeginPath(vg);
+                        nvgRoundedRect(vg, (float)rx, (float)ry, (float)rw, (float)rh, rad);
+                        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.05f * pf));
+                        nvgFill(vg);
+                        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.24f * pf));
+                        nvgStrokeWidth(vg, 1.5f);
+                        nvgStroke(vg);
+                        break;
+                    }
+                }
+            }
+
+            // Spaces bar at top (direct GPU NanoVG)
+            mc_bar_geom_t bar;
+            mc_compute_bar_geom(mc, &bar, p);
+            nvg_mc_draw_spaces_bar(vg, mc, &bar, pf);
+            mc->spaces_bar_dirty = false;
+
+            // Window frames, close buttons, app icons, and title labels
+            for (int i = 0; i < mc->slot_count; i++) {
+                aurade_view_t *view = mc->slots[i].view;
+                if (!view) continue;
+                if (mc->is_dragging && mc->dragged_view == view) continue;
+                if (mc->drop_anim.active && mc->drop_anim.view == view) continue;
+
                 int rx = 0, ry = 0, rw = 0, rh = 0;
-                double sc = 1.0;
-                mc_slot_current_rect(mc, i, ep, NULL, &rx, &ry, &rw, &rh, &sc);
-                double rad = fmax(4.0, round(8.0 * sc));
-                cairo_save(cr);
-                draw_rounded_rect(cr, rx, ry, rw, rh, rad);
-                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.05 * p);
-                cairo_fill_preserve(cr);
-                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.24 * p);
-                double dashes[] = { 6.0, 4.0 };
-                cairo_set_dash(cr, dashes, 2, 0.0);
-                cairo_set_line_width(cr, 1.5);
-                cairo_stroke(cr);
-                cairo_restore(cr);
-                break;
+                mc_slot_current_rect(mc, i, ep, NULL, &rx, &ry, &rw, &rh, NULL);
+                if (rx + rw < -40 || rx > mc->screen_width + 40) continue;
+
+                float cx = (float)rx, cy = (float)ry, cw = (float)rw, ch = (float)rh;
+                double slot_alpha_d = p;
+                if (mc->slots[i].is_closing) {
+                    double ct = mc_ease_out_cubic(fmin(1.0, mc->slots[i].close_progress));
+                    slot_alpha_d = p * fmax(0.0, 1.0 - ct);
+                }
+                if (slot_alpha_d <= 0.001) continue;
+                float slot_alpha = (float)slot_alpha_d;
+
+                bool is_hover = (mc->hovered_view == view && !mc->slots[i].is_closing);
+                bool is_focused = (mc->hovered_view == NULL && mc->server && mc->server->focused_view == view && !mc->slots[i].is_closing);
+
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, cx, cy, cw, ch, 8.0f);
+                if (is_hover || is_focused) {
+                    nvgStrokeColor(vg, nvgRGBAf(0.0f, 0.48f, 1.0f, (is_hover ? 0.95f : 0.70f) * slot_alpha));
+                    nvgStrokeWidth(vg, is_hover ? 2.5f : 2.0f);
+                } else {
+                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.16f * slot_alpha));
+                    nvgStrokeWidth(vg, 1.0f);
+                }
+                nvgStroke(vg);
+
+                if (is_hover) {
+                    float btn_x = cx + 16.0f;
+                    float btn_y = cy + 16.0f;
+                    float btn_r = 12.0f;
+                    bool is_btn_hover = (mc->hovered_close_view == view);
+
+                    if (is_btn_hover) {
+                        nvgBeginPath(vg);
+                        nvgCircle(vg, btn_x, btn_y, btn_r + 3.0f);
+                        nvgFillColor(vg, nvgRGBAf(0.95f, 0.26f, 0.21f, 0.35f * slot_alpha));
+                        nvgFill(vg);
+                    }
+                    nvgBeginPath(vg);
+                    nvgCircle(vg, btn_x, btn_y, btn_r);
+                    nvgFillColor(vg, is_btn_hover
+                                     ? nvgRGBAf(0.95f, 0.26f, 0.21f, 0.98f * slot_alpha)
+                                     : nvgRGBAf(0.16f, 0.18f, 0.22f, 0.88f * slot_alpha));
+                    nvgFill(vg);
+                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (is_btn_hover ? 0.50f : 0.22f) * slot_alpha));
+                    nvgStrokeWidth(vg, 1.0f);
+                    nvgStroke(vg);
+
+                    float arm = 3.8f;
+                    nvgBeginPath(vg);
+                    nvgMoveTo(vg, btn_x - arm, btn_y - arm);
+                    nvgLineTo(vg, btn_x + arm, btn_y + arm);
+                    nvgMoveTo(vg, btn_x + arm, btn_y - arm);
+                    nvgLineTo(vg, btn_x - arm, btn_y + arm);
+                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (is_btn_hover ? 1.0f : 0.85f) * slot_alpha));
+                    nvgStrokeWidth(vg, 1.5f);
+                    nvgLineCap(vg, NVG_ROUND);
+                    nvgStroke(vg);
+                }
+
+                desktop_app_t *app = mc->slots[i].app;
+                const char *display_title = (app && *app->name)
+                                            ? app->name : mc->slots[i].display_title;
+                float icon_sz = 38.0f;
+                float icon_cx = cx + cw * 0.5f;
+                float icon_cy = cy + ch;
+
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, icon_cx - icon_sz * 0.5f, icon_cy - icon_sz * 0.5f + 2.0f,
+                               icon_sz, icon_sz, icon_sz * 0.24f);
+                nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.40f * slot_alpha));
+                nvgFill(vg);
+
+                int icon_img = (app && app->icon_surface)
+                               ? nvg_image_from_aura(vg, app->icon_surface) : 0;
+                if (icon_img > 0) {
+                    NVGpaint ip = nvgImagePattern(vg, icon_cx - icon_sz * 0.5f, icon_cy - icon_sz * 0.5f,
+                                                  icon_sz, icon_sz, 0.0f, icon_img, slot_alpha);
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, icon_cx - icon_sz * 0.5f, icon_cy - icon_sz * 0.5f,
+                                   icon_sz, icon_sz, icon_sz * 0.22f);
+                    nvgFillPaint(vg, ip);
+                    nvgFill(vg);
+                } else {
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, icon_cx - icon_sz * 0.5f, icon_cy - icon_sz * 0.5f,
+                                   icon_sz, icon_sz, icon_sz * 0.24f);
+                    nvgFillColor(vg, nvgRGBAf(0.24f, 0.36f, 0.62f, 0.94f * slot_alpha));
+                    nvgFill(vg);
+                    char init[2] = { (display_title && display_title[0]) ? display_title[0] : 'A', '\0' };
+                    nvg_draw_text(vg, init, 16.0f, true, 1.0f, 1.0f, 1.0f, 0.96f * slot_alpha,
+                                  icon_cx, icon_cy, true, true);
+                }
+
+                float text_y = icon_cy + icon_sz * 0.5f + 12.0f;
+                nvg_draw_text_shadowed(vg, display_title, 12.0f, true,
+                                       1.0f, 1.0f, 1.0f, 0.98f * slot_alpha, 0.70f * slot_alpha,
+                                       icon_cx, text_y, true, true);
             }
-        }
-    }
 
-    // Spaces bar at top
-    mc_bar_geom_t bar;
-    mc_compute_bar_geom(mc, &bar, p);
-    if (mc->spaces_bar_dirty || !mc->spaces_bar_surf) {
-        mc_render_spaces_bar_surface(mc);
-    }
-    if (mc->spaces_bar_surf) {
-        cairo_save(cr);
-        cairo_set_source_surface(cr, mc->spaces_bar_surf, 0.0, bar.bar_y);
-        cairo_paint_with_alpha(cr, p);
-        cairo_restore(cr);
-    }
+            int num_ws = mc->server->num_workspaces > 0 ? mc->server->num_workspaces : DEFAULT_WORKSPACES;
+            for (int ws = 0; ws < num_ws; ws++) {
+                bool has_slots = false;
+                for (int i = 0; i < mc->slot_count; i++) {
+                    if (mc->slots[i].workspace == ws) {
+                        has_slots = true;
+                        break;
+                    }
+                }
+                if (has_slots) continue;
 
-    // Window frames, close buttons, app icons, and title labels
-    for (int i = 0; i < mc->slot_count; i++) {
-        aurade_view_t *view = mc->slots[i].view;
-        if (!view) continue;
-        if (mc->is_dragging && mc->dragged_view == view) continue;
-        if (mc->drop_anim.active && mc->drop_anim.view == view) continue;
+                float ws_cx = (float)(mc->screen_width * 0.5 +
+                                      (double)(ws - mc->server->current_workspace) * mc->screen_width +
+                                      mc->ws_slide_offset);
+                float pill_w = 220.0f;
+                float pill_h = 44.0f;
+                float pill_x = ws_cx - pill_w * 0.5f;
+                float pill_y = (sh - pill_h) * 0.5f;
+                if (pill_x + pill_w < -20.0f || pill_x > sw + 20.0f) continue;
 
-        int rx = 0, ry = 0, rw = 0, rh = 0;
-        mc_slot_current_rect(mc, i, ep, NULL, &rx, &ry, &rw, &rh, NULL);
-        if (rx + rw < -40 || rx > mc->screen_width + 40) continue;
-
-        double cx = (double)rx;
-        double cy = (double)ry;
-        double cw = (double)rw;
-        double ch = (double)rh;
-
-        double slot_alpha = p;
-        if (mc->slots[i].is_closing) {
-            double ct = mc_ease_out_cubic(fmin(1.0, mc->slots[i].close_progress));
-            slot_alpha = p * fmax(0.0, 1.0 - ct);
-        }
-        if (slot_alpha <= 0.001) continue;
-
-        bool is_hover = (mc->hovered_view == view && !mc->slots[i].is_closing);
-        bool is_focused = (mc->hovered_view == NULL && mc->server && mc->server->focused_view == view && !mc->slots[i].is_closing);
-
-        // Window border outline (blue outline if hovered/focused as in screenshot)
-        if (is_hover || is_focused) {
-            draw_rounded_rect(cr, cx, cy, cw, ch, 8.0);
-            cairo_set_source_rgba(cr, 0.0, 0.48, 1.0, (is_hover ? 0.95 : 0.70) * slot_alpha);
-            cairo_set_line_width(cr, is_hover ? 2.5 : 2.0);
-            cairo_stroke(cr);
-        } else {
-            draw_rounded_rect(cr, cx, cy, cw, ch, 8.0);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16 * slot_alpha);
-            cairo_set_line_width(cr, 1.0);
-            cairo_stroke(cr);
-        }
-
-        // Top-left circular close button (only visible when hovering this window)
-        if (is_hover) {
-            double btn_x = cx + 16.0;
-            double btn_y = cy + 16.0;
-            double btn_r = 12.0;
-            bool is_btn_hover = (mc->hovered_close_view == view);
-
-            cairo_save(cr);
-            cairo_new_path(cr);
-            cairo_arc(cr, btn_x, btn_y, btn_r, 0, 2 * M_PI);
-            if (is_btn_hover) {
-                cairo_set_source_rgba(cr, 0.95, 0.26, 0.21, 0.35 * slot_alpha);
-                cairo_arc(cr, btn_x, btn_y, btn_r + 3.0, 0, 2 * M_PI);
-                cairo_fill(cr);
-                cairo_set_source_rgba(cr, 0.95, 0.26, 0.21, 0.98 * slot_alpha);
-            } else {
-                cairo_set_source_rgba(cr, 0.16, 0.18, 0.22, 0.88 * slot_alpha);
+                nvg_draw_drop_shadow(vg, pill_x, pill_y, pill_w, pill_h, 22.0f, 14.0f, 0.35f * pf);
+                nvg_draw_glass_panel(vg, pill_x, pill_y, pill_w, pill_h, 22.0f,
+                                     (float)theme.panel_top.r, (float)theme.panel_top.g, (float)theme.panel_top.b, 0.88f * pf);
+                nvg_draw_text(vg, "No Windows Open", 14.0f, true,
+                              (float)theme.text.r, (float)theme.text.g, (float)theme.text.b, 0.85f * pf,
+                              ws_cx, sh * 0.5f, true, true);
             }
-            cairo_fill_preserve(cr);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (is_btn_hover ? 0.50 : 0.22) * slot_alpha);
-            cairo_set_line_width(cr, 1.0);
-            cairo_stroke(cr);
 
-            double arm = 3.8;
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (is_btn_hover ? 1.0 : 0.85) * slot_alpha);
-            cairo_set_line_width(cr, 1.5);
-            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-            cairo_new_path(cr);
-            cairo_move_to(cr, btn_x - arm, btn_y - arm);
-            cairo_line_to(cr, btn_x + arm, btn_y + arm);
-            cairo_move_to(cr, btn_x + arm, btn_y - arm);
-            cairo_line_to(cr, btn_x - arm, btn_y + arm);
-            cairo_stroke(cr);
-            cairo_restore(cr);
+            nvg_buffer_end(mc->nvg_buf, mc->scene_buffer);
+            return;
         }
-
-        // App icon docked at the bottom border and clean title below
-        desktop_app_t *app = mc->slots[i].app;
-        const char *display_title = (app && *app->name)
-                                    ? app->name : mc->slots[i].display_title;
-        double icon_sz = 38.0;
-        double icon_cx = cx + cw / 2.0;
-        double icon_cy = cy + ch; // Centered on the bottom border of the window
-
-        // Drop shadow for icon
-        draw_rounded_rect(cr, icon_cx - icon_sz / 2.0, icon_cy - icon_sz / 2.0 + 2.0,
-                          icon_sz, icon_sz, icon_sz * 0.24);
-        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.40 * slot_alpha);
-        cairo_fill(cr);
-
-        mc_draw_app_icon(cr, icon_cx, icon_cy, icon_sz,
-                         app ? app->name : display_title,
-                         app ? app->icon_surface : NULL, slot_alpha);
-
-        // Clean label directly below icon (no background pill)
-        double text_y = icon_cy + icon_sz / 2.0 + 12.0;
-        draw_text(cr, display_title, MC_FONT, 12.0, true,
-                  0.0, 0.0, 0.0, 0.70 * slot_alpha,
-                  icon_cx, text_y + 1.0, true, true);
-        draw_text(cr, display_title, MC_FONT, 12.0, true,
-                  1.0, 1.0, 1.0, 0.98 * slot_alpha,
-                  icon_cx, text_y, true, true);
     }
 
-    int num_ws = mc->server->num_workspaces > 0 ? mc->server->num_workspaces : DEFAULT_WORKSPACES;
-    for (int ws = 0; ws < num_ws; ws++) {
-        bool has_slots = false;
-        for (int i = 0; i < mc->slot_count; i++) {
-            if (mc->slots[i].workspace == ws) {
-                has_slots = true;
-                break;
-            }
-        }
-        if (has_slots) continue;
-
-        double ws_cx = mc->screen_width / 2.0 +
-                       (double)(ws - mc->server->current_workspace) * mc->screen_width +
-                       mc->ws_slide_offset;
-        double pill_w = 220.0;
-        double pill_h = 44.0;
-        double pill_x = ws_cx - pill_w / 2.0;
-        double pill_y = (mc->screen_height - pill_h) / 2.0;
-        if (pill_x + pill_w < -20.0 || pill_x > mc->screen_width + 20.0) continue;
-
-        draw_drop_shadow(cr, pill_x, pill_y, pill_w, pill_h, 22.0, 14.0, 0.35 * p);
-        draw_glass_panel(cr, pill_x, pill_y, pill_w, pill_h, 22.0,
-                         theme.panel_top.r, theme.panel_top.g, theme.panel_top.b, 0.88 * p);
-        draw_text(cr, "No Windows Open", MC_FONT, 14.0, true,
-                  theme.text.r, theme.text.g, theme.text.b, 0.85 * p,
-                  ws_cx, mc->screen_height / 2.0, true, true);
-    }
-
-    cairo_buffer_apply_to_scene(mc->buffer, mc->scene_buffer);
 }
 
 void mission_control_destroy(aurade_mission_control_t *mc) {
     if (!mc) return;
-    if (mc->wallpaper_thumb) {
-        cairo_surface_destroy(mc->wallpaper_thumb);
-        mc->wallpaper_thumb = NULL;
+    if (mc->nvg_buf) {
+        nvg_buffer_destroy(mc->nvg_buf);
+        mc->nvg_buf = NULL;
     }
-    if (mc->spaces_bar_surf) {
-        cairo_surface_destroy(mc->spaces_bar_surf);
-        mc->spaces_bar_surf = NULL;
-    }
-    if (mc->buffer) wlr_buffer_drop(&mc->buffer->base);
     free(mc);
 }

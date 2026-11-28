@@ -1,6 +1,5 @@
 #include "xdg_shell.h"
 #include "../ext/extension.h"
-#include "../render/cairo_buffer.h"
 #include "../shell/topbar.h"
 #include "../shell/dock.h"
 #include "../shell/mission_control.h"
@@ -2012,31 +2011,6 @@ void view_spawn_close_animation(aurade_view_t *view) {
         h = find_data.best_buffer->dst_height;
     }
 
-    if (!locked_buf && w > 0 && h > 0) {
-        cairo_buffer_t *cb = cairo_buffer_create(w, h);
-        if (cb) {
-            if (view->thumb_surface) {
-                int tw = cairo_image_surface_get_width(view->thumb_surface);
-                int th = cairo_image_surface_get_height(view->thumb_surface);
-                if (tw > 0 && th > 0) {
-                    cairo_save(cb->cr);
-                    cairo_scale(cb->cr, (double)w / tw, (double)h / th);
-                    cairo_set_source_surface(cb->cr, view->thumb_surface, 0, 0);
-                    cairo_pattern_set_filter(cairo_get_source(cb->cr), CAIRO_FILTER_BILINEAR);
-                    cairo_paint(cb->cr);
-                    cairo_restore(cb->cr);
-                }
-            } else {
-                bool dark = view->server->config.dark_mode;
-                cairo_set_source_rgba(cb->cr,
-                    dark ? 0.14 : 0.92, dark ? 0.16 : 0.93, dark ? 0.20 : 0.96, 0.92);
-                cairo_paint(cb->cr);
-            }
-            locked_buf = wlr_buffer_lock(&cb->base);
-            wlr_buffer_drop(&cb->base);
-        }
-    }
-
     if (!locked_buf) return;
 
     struct wlr_scene_buffer *ghost_scene = wlr_scene_buffer_create(view->server->workspace_trees[view->workspace], locked_buf);
@@ -2482,7 +2456,7 @@ static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
     dock_refresh(server);
     server_export_running_windows(server);
     if (view->thumb_surface) {
-        cairo_surface_destroy(view->thumb_surface);
+        aura_image_unref(view->thumb_surface);
         view->thumb_surface = NULL;
     }
     free(view);

@@ -2,7 +2,7 @@
 #define AURADE_CONTROL_CENTER_H
 
 #include "../server.h"
-#include "../render/cairo_buffer.h"
+#include "../render/nvg_buffer.h"
 #include <pthread.h>
 
 /* Interactive regions of the panel, used for hover feedback and hit testing. */
@@ -126,7 +126,7 @@ typedef struct {
 
 typedef struct aurade_control_center {
     aurade_server_t *server;
-    cairo_buffer_t *buffer;
+    nvg_buffer_t *nvg_buf;
     struct wlr_scene_buffer *scene_buffer;
     struct wlr_scene_blur *blur_node;
 
@@ -228,6 +228,7 @@ typedef struct aurade_control_center {
     double bt_toggle_pos;   // 0.0 -> 1.0 toggle switch thumb position
     double spinner_phase;   // radians for connecting/scanning spinner
     double row_hover_alpha[24];
+    uint64_t anim_last_ms;
 
     // Now Playing (MPRIS through playerctl). The module only appears while a
     // player is running, mirroring fluid where the media tile is dynamic.
@@ -259,12 +260,7 @@ typedef struct aurade_control_center {
     char br_dev_name[128];
     long br_sysfs_max;
 
-    cairo_surface_t *bg_cache;
-    int bg_cache_w;
-    int bg_cache_h;
-    double bg_cache_panel_h;
-    bool bg_cache_dark;
-    char bg_cache_accent[32];
+    double last_rendered_panel_h;
 
     // Hover / press feedback, so the panel feels alive like fluid.
     int hover;    // cc_module_t
@@ -301,6 +297,8 @@ int control_center_width(const aurade_control_center_t *cc);
 int control_center_height(const aurade_control_center_t *cc);
 const char *control_center_cursor(aurade_control_center_t *cc, double x, double y);
 bool control_center_is_open(const aurade_control_center_t *cc);
+bool control_center_is_animating(const aurade_control_center_t *cc);
+void control_center_tick(aurade_control_center_t *cc, double dt);
 void control_center_sync_audio(aurade_control_center_t *cc, double volume, bool muted);
 void control_center_sync_brightness(aurade_control_center_t *cc, double brightness);
 

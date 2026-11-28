@@ -2,7 +2,7 @@
 #define AURADE_TOPBAR_H
 
 #include "../server.h"
-#include "../render/cairo_buffer.h"
+#include "../render/nvg_buffer.h"
 
 // Menu-bar height; other shell components (Control Center) hang below it.
 #define TOPBAR_HEIGHT 28
@@ -25,7 +25,7 @@ typedef enum {
 
 typedef struct aurade_topbar {
     aurade_server_t *server;
-    cairo_buffer_t *buffer;
+    nvg_buffer_t *nvg_buf;
     struct wlr_scene_buffer *scene_buffer;
     int width, height;
     char active_app_title[128];
@@ -61,7 +61,7 @@ typedef struct aurade_topbar {
     bool pm_target;
     uint64_t pm_last_ms;
     struct wl_event_source *pm_timer;
-    cairo_buffer_t *power_menu_buffer;
+    nvg_buffer_t *power_menu_nvg_buf;
     struct wlr_scene_buffer *power_menu_scene;
     struct wlr_scene_blur *power_menu_blur_node;
 
@@ -74,7 +74,7 @@ typedef struct aurade_topbar {
     uint64_t bat_last_ms;
     struct wl_event_source *bat_timer;
     int bat_menu_x;
-    cairo_buffer_t *bat_menu_buffer;
+    nvg_buffer_t *bat_menu_nvg_buf;
     struct wlr_scene_buffer *bat_menu_scene;
     struct wlr_scene_blur *bat_menu_blur_node;
 

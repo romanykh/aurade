@@ -3,9 +3,9 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <cairo.h>
+#include "nanovg.h"
 
-#define AURADE_EXT_API_VERSION 1
+#define AURADE_EXT_API_VERSION 2
 
 typedef struct aurade_ext_panel aurade_ext_panel_t;
 
@@ -25,12 +25,12 @@ typedef struct {
     bool focused;
 } aurade_ext_win_t;
 
-typedef void (*aurade_ext_draw_fn)(cairo_t *cr, int w, int h, void *userdata);
+typedef void (*aurade_ext_draw_fn)(NVGcontext *vg, int w, int h, void *userdata);
 typedef bool (*aurade_ext_panel_click_fn)(double lx, double ly, bool pressed, void *userdata);
 typedef void (*aurade_ext_tick_fn)(double dt_sec, void *userdata);
 typedef bool (*aurade_ext_key_fn)(uint32_t xkb_sym, uint32_t mods, bool pressed, void *userdata);
 typedef bool (*aurade_ext_click_fn)(double lx, double ly, uint32_t button, bool pressed, void *userdata);
-typedef void (*aurade_ext_topbar_draw_fn)(cairo_t *cr, int bar_w, int bar_h, void *userdata);
+typedef void (*aurade_ext_topbar_draw_fn)(NVGcontext *vg, int bar_w, int bar_h, void *userdata);
 typedef void (*aurade_ext_win_fn)(const aurade_ext_win_t *win, void *userdata);
 
 typedef struct {

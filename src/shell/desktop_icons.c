@@ -10,7 +10,6 @@
 #include <json-c/json.h>
 #include <linux/input-event-codes.h>
 #include <math.h>
-#include <pango/pangocairo.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,7 +53,7 @@ typedef struct {
     di_kind_t kind;
     int col, row;
     bool has_pos;
-    cairo_surface_t *icon;
+    aura_image_t *icon;
 } di_item_t;
 
 struct aurade_desktop_icons {
@@ -63,7 +62,7 @@ struct aurade_desktop_icons {
     char desktop_dir[512];
     char pos_file[512];
 
-    cairo_buffer_t *buffer;
+    nvg_buffer_t *buffer;
     struct wlr_scene_buffer *scene_buffer;
 
     // Context menu overlay
@@ -71,7 +70,7 @@ struct aurade_desktop_icons {
     int ctx_target;          // -1 = empty desktop, >=0 = item index
     double ctx_x, ctx_y;
     int ctx_hover;
-    cairo_buffer_t *ctx_buffer;
+    nvg_buffer_t *ctx_buffer;
     struct wlr_scene_buffer *ctx_scene;
 
     di_item_t items[DI_MAX_ITEMS];
@@ -92,7 +91,7 @@ struct aurade_desktop_icons {
     double drag_start_x, drag_start_y;
     double drag_cur_x, drag_cur_y;
     double drag_off_x, drag_off_y;
-    cairo_buffer_t *drag_buffer;
+    nvg_buffer_t *drag_buffer;
     struct wlr_scene_buffer *drag_scene;
 
     // Live Wayland D&D target state (Desktop -> App)
@@ -314,7 +313,7 @@ static int di_cmp_items(const void *a, const void *b) {
 static void di_free_items(aurade_desktop_icons_t *di) {
     for (int i = 0; i < di->count; i++) {
         if (di->items[i].icon) {
-            cairo_surface_destroy(di->items[i].icon);
+            aura_image_unref(di->items[i].icon);
             di->items[i].icon = NULL;
         }
     }
@@ -365,12 +364,11 @@ void desktop_icons_reload(aurade_desktop_icons_t *di) {
         } else if (strcmp(it->ext, "png") == 0) {
             it->kind = DI_KIND_IMAGE;
             snprintf(it->label, sizeof(it->label), "%s", ent->d_name);
-            cairo_surface_t *img = cairo_image_surface_create_from_png(it->full_path);
-            if (img && cairo_surface_status(img) == CAIRO_STATUS_SUCCESS) {
+            aura_image_t *img = aura_image_from_file(it->full_path, 128, 128);
+            if (img) {
                 it->icon = img;
             } else {
-                if (img) cairo_surface_destroy(img);
-                it->kind = DI_KIND_FILE;
+                                it->kind = DI_KIND_FILE;
                 it->icon = apps_load_icon("image-x-generic");
             }
         } else {
@@ -393,163 +391,132 @@ void desktop_icons_reload(aurade_desktop_icons_t *di) {
 
 /* ---- Drawing ------------------------------------------------------- */
 
-static void draw_fallback_folder(cairo_t *cr, double cx, double cy, double sz) {
-    double x = cx - sz / 2.0, y = cy - sz * 0.40;
-    double w = sz, h = sz * 0.80;
-    // Back tab
-    draw_rounded_rect(cr, x + 2.0, y, w * 0.44, h * 0.30, 5.0);
-    cairo_set_source_rgba(cr, 0.24, 0.56, 0.94, 0.98);
-    cairo_fill(cr);
-    // Main folder body
-    draw_rounded_rect(cr, x, y + h * 0.14, w, h * 0.86, 8.0);
-    cairo_pattern_t *g = cairo_pattern_create_linear(x, y + h * 0.14, x, y + h);
-    cairo_pattern_add_color_stop_rgba(g, 0.0, 0.42, 0.74, 1.0, 0.98);
-    cairo_pattern_add_color_stop_rgba(g, 1.0, 0.22, 0.52, 0.92, 0.98);
-    cairo_set_source(cr, g);
-    cairo_fill_preserve(cr);
-    cairo_pattern_destroy(g);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.28);
-    cairo_set_line_width(cr, 1.0);
-    cairo_stroke(cr);
+static void di_rrect(NVGcontext *vg, double x, double y, double w, double h, double r) {
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, (float)x, (float)y, (float)w, (float)h, (float)r);
 }
 
-static void draw_fallback_file(cairo_t *cr, double cx, double cy, double sz, const char *ext) {
+static void draw_fallback_folder(NVGcontext *vg, double cx, double cy, double sz) {
+    double x = cx - sz / 2.0, y = cy - sz * 0.40;
+    double w = sz, h = sz * 0.80;
+    di_rrect(vg, x + 2.0, y, w * 0.44, h * 0.30, 5.0);
+    nvgFillColor(vg, nvgRGBAf(0.24f, 0.56f, 0.94f, 0.98f));
+    nvgFill(vg);
+    di_rrect(vg, x, y + h * 0.14, w, h * 0.86, 8.0);
+    nvgFillPaint(vg, nvgLinearGradient(vg, 0, (float)(y + h * 0.14), 0, (float)(y + h),
+                                       nvgRGBAf(0.42f, 0.74f, 1.0f, 0.98f),
+                                       nvgRGBAf(0.22f, 0.52f, 0.92f, 0.98f)));
+    nvgFill(vg);
+    nvgStrokeColor(vg, nvgRGBAf(1, 1, 1, 0.28f));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
+}
+
+static void draw_fallback_file(NVGcontext *vg, double cx, double cy, double sz, const char *ext) {
     double w = sz * 0.76, h = sz * 0.94;
     double x = cx - w / 2.0, y = cy - h / 2.0;
-    draw_rounded_rect(cr, x, y, w, h, 7.0);
-    cairo_pattern_t *g = cairo_pattern_create_linear(x, y, x, y + h);
-    cairo_pattern_add_color_stop_rgba(g, 0.0, 0.96, 0.97, 0.99, 0.96);
-    cairo_pattern_add_color_stop_rgba(g, 1.0, 0.84, 0.87, 0.92, 0.96);
-    cairo_set_source(cr, g);
-    cairo_fill_preserve(cr);
-    cairo_pattern_destroy(g);
-    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.18);
-    cairo_set_line_width(cr, 1.0);
-    cairo_stroke(cr);
+    di_rrect(vg, x, y, w, h, 7.0);
+    nvgFillPaint(vg, nvgLinearGradient(vg, 0, (float)y, 0, (float)(y + h),
+                                       nvgRGBAf(0.96f, 0.97f, 0.99f, 0.96f),
+                                       nvgRGBAf(0.84f, 0.87f, 0.92f, 0.96f)));
+    nvgFill(vg);
+    nvgStrokeColor(vg, nvgRGBAf(0, 0, 0, 0.18f));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
 
     if (ext && ext[0]) {
         char up[8] = {0};
         for (int i = 0; i < 4 && ext[i]; i++) up[i] = (char)toupper((unsigned char)ext[i]);
-        draw_rounded_rect(cr, x + 5.0, y + h - 18.0, w - 10.0, 13.0, 4.0);
-        cairo_set_source_rgba(cr, 0.24, 0.50, 0.94, 0.92);
-        cairo_fill(cr);
-        draw_text(cr, up, DI_FONT, 8.5, true, 1, 1, 1, 0.98, cx, y + h - 11.5, true, true);
+        di_rrect(vg, x + 5.0, y + h - 18.0, w - 10.0, 13.0, 4.0);
+        nvgFillColor(vg, nvgRGBAf(0.24f, 0.50f, 0.94f, 0.92f));
+        nvgFill(vg);
+        nvg_draw_text(vg, up, 8.5f, true, 1, 1, 1, 0.98f, (float)cx, (float)(y + h - 11.5), true, true);
     }
 }
 
-static void draw_item_at(cairo_t *cr, const aurade_desktop_icons_t *di, const di_item_t *it,
+static void draw_item_at(NVGcontext *vg, const aurade_desktop_icons_t *di, const di_item_t *it,
                          double bx, double by, bool hovered, bool selected, double alpha) {
     double icon_sz = di_icon_sz(di);
     double cell_w = di_cell_w(di);
     double cell_h = di_cell_h(di);
 
-    cairo_save(cr);
+    nvgSave(vg);
 
     if (selected || hovered) {
-        draw_rounded_rect(cr, bx + 4.0, by + 2.0, cell_w - 8.0, cell_h - 4.0, 12.0);
-        if (selected) {
-            cairo_set_source_rgba(cr, 0.28, 0.56, 1.0, 0.30 * alpha);
-        } else {
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12 * alpha);
-        }
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (selected ? 0.36 : 0.18) * alpha);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
+        di_rrect(vg, bx + 4.0, by + 2.0, cell_w - 8.0, cell_h - 4.0, 12.0);
+        if (selected) nvgFillColor(vg, nvgRGBAf(0.28f, 0.56f, 1.0f, (float)(0.30 * alpha)));
+        else nvgFillColor(vg, nvgRGBAf(1, 1, 1, (float)(0.12 * alpha)));
+        nvgFill(vg);
+        nvgStrokeColor(vg, nvgRGBAf(1, 1, 1, (float)((selected ? 0.36 : 0.18) * alpha)));
+        nvgStrokeWidth(vg, 1.0f);
+        nvgStroke(vg);
     }
 
     double icx = bx + cell_w / 2.0;
     double icy = by + 8.0 + icon_sz / 2.0;
 
-    // Soft drop shadow behind icon
-    cairo_arc(cr, icx, icy + 3.0, icon_sz * 0.42, 0, 2 * M_PI);
-    cairo_set_source_rgba(cr, 0, 0, 0, 0.22 * alpha);
-    cairo_fill(cr);
+    nvgBeginPath(vg);
+    nvgCircle(vg, (float)icx, (float)(icy + 3.0), (float)(icon_sz * 0.42));
+    nvgFillColor(vg, nvgRGBAf(0, 0, 0, (float)(0.22 * alpha)));
+    nvgFill(vg);
 
-    if (it->icon) {
-        int iw = cairo_image_surface_get_width(it->icon);
-        int ih = cairo_image_surface_get_height(it->icon);
-        if (iw > 0 && ih > 0) {
-            double sc = fmin(icon_sz / iw, icon_sz / ih);
-            double dw = iw * sc, dh = ih * sc;
-            double ix = icx - dw / 2.0, iy = icy - dh / 2.0;
-            cairo_save(cr);
-            if (it->kind == DI_KIND_IMAGE) {
-                draw_rounded_rect(cr, ix, iy, dw, dh, 6.0);
-                cairo_clip(cr);
-            }
-            cairo_translate(cr, ix, iy);
-            cairo_scale(cr, sc, sc);
-            cairo_set_source_surface(cr, it->icon, 0, 0);
-            cairo_paint_with_alpha(cr, alpha);
-            cairo_restore(cr);
-
-            if (it->kind == DI_KIND_IMAGE) {
-                draw_rounded_rect(cr, ix, iy, dw, dh, 6.0);
-                cairo_set_source_rgba(cr, 1, 1, 1, 0.72 * alpha);
-                cairo_set_line_width(cr, 1.5);
-                cairo_stroke(cr);
-            }
+    int h_img = it->icon ? nvg_image_from_aura(vg, it->icon) : 0;
+    if (it->icon && h_img > 0 && it->icon->width > 0 && it->icon->height > 0) {
+        int iw = it->icon->width, ih = it->icon->height;
+        double sc = fmin(icon_sz / iw, icon_sz / ih);
+        double dw = iw * sc, dh = ih * sc;
+        double ix = icx - dw / 2.0, iy = icy - dh / 2.0;
+        di_rrect(vg, ix, iy, dw, dh, it->kind == DI_KIND_IMAGE ? 6.0 : 0.0);
+        nvgFillPaint(vg, nvgImagePattern(vg, (float)ix, (float)iy, (float)dw, (float)dh, 0,
+                                         h_img, (float)alpha));
+        nvgFill(vg);
+        if (it->kind == DI_KIND_IMAGE) {
+            di_rrect(vg, ix, iy, dw, dh, 6.0);
+            nvgStrokeColor(vg, nvgRGBAf(1, 1, 1, (float)(0.72 * alpha)));
+            nvgStrokeWidth(vg, 1.5f);
+            nvgStroke(vg);
         }
     } else if (it->kind == DI_KIND_DIR) {
-        draw_fallback_folder(cr, icx, icy, icon_sz);
+        draw_fallback_folder(vg, icx, icy, icon_sz);
     } else {
-        draw_fallback_file(cr, icx, icy, icon_sz, it->ext);
+        draw_fallback_file(vg, icx, icy, icon_sz, it->ext);
     }
 
-    // Label (2-line wrapped with subtle text shadow for wallpaper legibility)
-    PangoLayout *layout = pango_cairo_create_layout(cr);
-    PangoFontDescription *fd = pango_font_description_new();
-    pango_font_description_set_family(fd, DI_FONT);
-    pango_font_description_set_weight(fd, selected ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_MEDIUM);
-    pango_font_description_set_absolute_size(fd, 11.2 * PANGO_SCALE);
-    pango_layout_set_font_description(layout, fd);
-    pango_layout_set_text(layout, it->label, -1);
-    pango_layout_set_width(layout, (int)((cell_w - 10.0) * PANGO_SCALE));
-    pango_layout_set_height(layout, -2); // up to 2 lines
-    pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
-    pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
-    pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-
-    double lx = bx + 5.0;
-    double ly = by + 13.0 + icon_sz;
-
-    // Text shadow
-    cairo_set_source_rgba(cr, 0, 0, 0, 0.72 * alpha);
-    cairo_move_to(cr, lx, ly + 1.2);
-    pango_cairo_show_layout(cr, layout);
-
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.96 * alpha);
-    cairo_move_to(cr, lx, ly);
-    pango_cairo_show_layout(cr, layout);
-
-    pango_font_description_free(fd);
-    g_object_unref(layout);
-    cairo_restore(cr);
+    /* Label (single line, centered, ellipsized, with shadow) */
+    double maxw = cell_w - 10.0;
+    double tw = nvg_text_width(vg, it->label, 11.2f, selected);
+    double lx = bx + 5.0 + (tw < maxw ? (maxw - tw) / 2.0 : 0.0);
+    double ly = by + 13.0 + icon_sz + 7.0;
+    nvg_draw_text_clamped(vg, it->label, 11.2f, selected, 0, 0, 0, (float)(0.72 * alpha),
+                          (float)lx, (float)(ly + 1.2), (float)maxw);
+    nvg_draw_text_clamped(vg, it->label, 11.2f, selected, 1, 1, 1, (float)(0.96 * alpha),
+                          (float)lx, (float)ly, (float)maxw);
+    nvgRestore(vg);
 }
 
 void desktop_icons_render(aurade_desktop_icons_t *di) {
-    if (!di || !di->buffer || !di->buffer->cr) return;
+    if (!di || !di->buffer) return;
     if (di->server && !di->server->config.desktop_icons_enabled) {
         if (di->scene_buffer) wlr_scene_node_set_enabled(&di->scene_buffer->node, false);
         return;
     }
     if (di->scene_buffer) wlr_scene_node_set_enabled(&di->scene_buffer->node, true);
-    cairo_t *cr = di->buffer->cr;
-    cairo_buffer_clear(di->buffer);
+    NVGcontext *vg = nvg_buffer_begin(di->buffer);
+    if (!vg) return;
 
     for (int i = 0; i < di->count; i++) {
         if (di->dragging && i == di->drag_idx) continue;
         double bx, by;
         di_cell_rect(di, di->items[i].col, di->items[i].row, &bx, &by);
         bool is_drop = (di->dragging && i == di->drop_target_idx);
-        draw_item_at(cr, di, &di->items[i], bx, by,
+        draw_item_at(vg, di, &di->items[i], bx, by,
                      i == di->hovered || is_drop,
                      i == di->selected || is_drop, 1.0);
     }
 
-    cairo_buffer_apply_to_scene(di->buffer, di->scene_buffer);
+    nvg_buffer_end(di->buffer, di->scene_buffer);
 }
+
 
 /* ---- Context Menu -------------------------------------------------- */
 
@@ -575,46 +542,45 @@ static int ctx_row_count(const aurade_desktop_icons_t *di) {
 }
 
 static void di_ctx_render(aurade_desktop_icons_t *di) {
-    if (!di || !di->ctx_buffer || !di->ctx_buffer->cr) return;
-    cairo_t *cr = di->ctx_buffer->cr;
-    cairo_buffer_clear(di->ctx_buffer);
+    if (!di || !di->ctx_buffer) return;
 
     if (!di->ctx_open) {
         wlr_scene_node_set_enabled(&di->ctx_scene->node, false);
         return;
     }
 
+    NVGcontext *vg = nvg_buffer_begin(di->ctx_buffer);
+    if (!vg) return;
+
     int rows = ctx_row_count(di);
     double w = DI_MENU_W;
     double h = 12.0 + rows * DI_MENU_ROW;
 
-    draw_rounded_rect(cr, 4.0, 4.0, w - 8.0, h - 8.0, 12.0);
-    cairo_pattern_t *bg = cairo_pattern_create_linear(0, 4.0, 0, h - 4.0);
-    cairo_pattern_add_color_stop_rgba(bg, 0.0, 0.18, 0.17, 0.26, 0.92);
-    cairo_pattern_add_color_stop_rgba(bg, 1.0, 0.10, 0.10, 0.16, 0.95);
-    cairo_set_source(cr, bg);
-    cairo_fill_preserve(cr);
-    cairo_pattern_destroy(bg);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.18);
-    cairo_set_line_width(cr, 1.0);
-    cairo_stroke(cr);
+    di_rrect(vg, 4.0, 4.0, w - 8.0, h - 8.0, 12.0);
+    nvgFillPaint(vg, nvgLinearGradient(vg, 0, 4.0f, 0, (float)(h - 4.0),
+                                       nvgRGBAf(0.18f, 0.17f, 0.26f, 0.92f),
+                                       nvgRGBAf(0.10f, 0.10f, 0.16f, 0.95f)));
+    nvgFill(vg);
+    nvgStrokeColor(vg, nvgRGBAf(1, 1, 1, 0.18f));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
 
     const char **labels = (di->ctx_target >= 0) ? CTX_ITEM_LABELS : CTX_BG_LABELS;
     for (int i = 0; i < rows; i++) {
         double ry = 6.0 + i * DI_MENU_ROW;
         if (i == di->ctx_hover) {
-            draw_rounded_rect(cr, 10.0, ry + 2.0, w - 20.0, DI_MENU_ROW - 4.0, 7.0);
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.16);
-            cairo_fill(cr);
+            di_rrect(vg, 10.0, ry + 2.0, w - 20.0, DI_MENU_ROW - 4.0, 7.0);
+            nvgFillColor(vg, nvgRGBAf(1, 1, 1, 0.16f));
+            nvgFill(vg);
         }
         bool danger = (di->ctx_target >= 0 && i == 2);
-        draw_text(cr, labels[i], DI_FONT, 12.5, false,
-                  danger ? 1.0 : 1.0, danger ? 0.45 : 1.0, danger ? 0.42 : 1.0,
-                  i == di->ctx_hover ? 1.0 : 0.90,
-                  20.0, ry + DI_MENU_ROW / 2.0, false, true);
+        nvg_draw_text(vg, labels[i], 12.5f, false,
+                      1.0f, danger ? 0.45f : 1.0f, danger ? 0.42f : 1.0f,
+                      i == di->ctx_hover ? 1.0f : 0.90f,
+                      20.0f, (float)(ry + DI_MENU_ROW / 2.0), false, true);
     }
 
-    cairo_buffer_apply_to_scene(di->ctx_buffer, di->ctx_scene);
+    nvg_buffer_end(di->ctx_buffer, di->ctx_scene);
     wlr_scene_node_set_position(&di->ctx_scene->node, (int)di->ctx_x, (int)di->ctx_y);
     wlr_scene_node_set_enabled(&di->ctx_scene->node, true);
     wlr_scene_node_raise_to_top(&di->ctx_scene->node);
@@ -775,12 +741,13 @@ static void di_offer_res_destroy(struct wl_resource *r) {
 }
 
 static void di_render_drag_sprite(aurade_desktop_icons_t *di) {
-    if (!di || !di->drag_buffer || !di->drag_buffer->cr) return;
-    cairo_buffer_clear(di->drag_buffer);
+    if (!di || !di->drag_buffer) return;
+    NVGcontext *vg = nvg_buffer_begin(di->drag_buffer);
+    if (!vg) return;
     if (di->drag_idx >= 0 && di->drag_idx < di->count) {
-        draw_item_at(di->drag_buffer->cr, di, &di->items[di->drag_idx], 0, 0, true, true, 0.88);
+        draw_item_at(vg, di, &di->items[di->drag_idx], 0, 0, true, true, 0.88);
     }
-    cairo_buffer_apply_to_scene(di->drag_buffer, di->drag_scene);
+    nvg_buffer_end(di->drag_buffer, di->drag_scene);
     wlr_scene_node_set_enabled(&di->drag_scene->node, true);
     wlr_scene_node_raise_to_top(&di->drag_scene->node);
 }
@@ -1215,16 +1182,16 @@ aurade_desktop_icons_t *desktop_icons_create(aurade_server_t *server) {
 
     di_resolve_paths(di);
 
-    di->buffer = cairo_buffer_create(di->screen_w, di->screen_h);
-    di->scene_buffer = wlr_scene_buffer_create(server->wallpaper_tree, &di->buffer->base);
+    di->buffer = nvg_buffer_create(di->screen_w, di->screen_h);
+    di->scene_buffer = wlr_scene_buffer_create(server->wallpaper_tree, NULL);
     wlr_scene_node_set_position(&di->scene_buffer->node, 0, 0);
 
-    di->ctx_buffer = cairo_buffer_create((int)DI_MENU_W, (int)(12.0 + CTX_BG_COUNT * DI_MENU_ROW));
-    di->ctx_scene = wlr_scene_buffer_create(server->overlay_tree, &di->ctx_buffer->base);
+    di->ctx_buffer = nvg_buffer_create((int)DI_MENU_W, (int)(12.0 + CTX_BG_COUNT * DI_MENU_ROW));
+    di->ctx_scene = wlr_scene_buffer_create(server->overlay_tree, NULL);
     wlr_scene_node_set_enabled(&di->ctx_scene->node, false);
 
-    di->drag_buffer = cairo_buffer_create((int)di_cell_w(di), (int)di_cell_h(di));
-    di->drag_scene = wlr_scene_buffer_create(server->drag_tree, &di->drag_buffer->base);
+    di->drag_buffer = nvg_buffer_create((int)di_cell_w(di), (int)di_cell_h(di));
+    di->drag_scene = wlr_scene_buffer_create(server->drag_tree, NULL);
     wlr_scene_node_set_enabled(&di->drag_scene->node, false);
 
     di->inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
@@ -1246,17 +1213,17 @@ void desktop_icons_apply_config(aurade_desktop_icons_t *di) {
         desktop_icons_close_context_menu(di);
         desktop_icons_cancel_drag(di);
         if (di->scene_buffer) wlr_scene_node_set_enabled(&di->scene_buffer->node, false);
-        if (di->buffer) cairo_buffer_resize(di->buffer, 1, 1);
+        if (di->buffer) nvg_buffer_resize(di->buffer, 1, 1);
         if (di->server) schedule_all_outputs(di->server);
         return;
     }
     if (di->buffer && (di->buffer->width != di->screen_w || di->buffer->height != di->screen_h)) {
-        cairo_buffer_resize(di->buffer, di->screen_w, di->screen_h);
+        nvg_buffer_resize(di->buffer, di->screen_w, di->screen_h);
     }
     int cw = (int)di_cell_w(di);
     int ch = (int)di_cell_h(di);
     if (di->drag_buffer && (di->drag_buffer->width != cw || di->drag_buffer->height != ch)) {
-        cairo_buffer_resize(di->drag_buffer, cw, ch);
+        nvg_buffer_resize(di->drag_buffer, cw, ch);
     }
     if (di->scene_buffer) wlr_scene_node_set_enabled(&di->scene_buffer->node, true);
     desktop_icons_render(di);
@@ -1268,7 +1235,7 @@ void desktop_icons_resize(aurade_desktop_icons_t *di, int width, int height) {
     if (di->screen_w == width && di->screen_h == height) return;
     di->screen_w = width;
     di->screen_h = height;
-    cairo_buffer_resize(di->buffer, width, height);
+    nvg_buffer_resize(di->buffer, width, height);
     desktop_icons_render(di);
 }
 
@@ -1277,8 +1244,8 @@ void desktop_icons_destroy(aurade_desktop_icons_t *di) {
     if (di->inotify_src) wl_event_source_remove(di->inotify_src);
     if (di->inotify_fd >= 0) close(di->inotify_fd);
     di_free_items(di);
-    if (di->drag_buffer) wlr_buffer_drop(&di->drag_buffer->base);
-    if (di->ctx_buffer) wlr_buffer_drop(&di->ctx_buffer->base);
-    if (di->buffer) wlr_buffer_drop(&di->buffer->base);
+    if (di->drag_buffer) nvg_buffer_destroy(di->drag_buffer);
+    if (di->ctx_buffer) nvg_buffer_destroy(di->ctx_buffer);
+    if (di->buffer) nvg_buffer_destroy(di->buffer);
     free(di);
 }

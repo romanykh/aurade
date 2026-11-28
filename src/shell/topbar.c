@@ -5,6 +5,7 @@
 #include "music_pill.h"
 #include "notifications.h"
 #include "screenshot.h"
+#include "mission_control.h"
 #include "wallpaper.h"
 #include <time.h>
 #include <stdlib.h>
@@ -12,8 +13,6 @@
 #include <stdio.h>
 #include <math.h>
 #include <glob.h>
-
-#define FONT_UI "Inter"
 
 // system menu geometry. The menu lives in its own scene buffer parented to the
 // overlay tree so it paints above windows, the dock, and other shell chrome.
@@ -376,8 +375,10 @@ aurade_topbar_t *topbar_create(aurade_server_t *server) {
     bar->height = TOPBAR_HEIGHT;
     strncpy(bar->active_app_title, "Finder", sizeof(bar->active_app_title) - 1);
 
-    bar->buffer = cairo_buffer_create(bar->width, bar->height);
-    bar->scene_buffer = wlr_scene_buffer_create(server->shell_tree, &bar->buffer->base);
+    if (nvg_renderer_available()) {
+        bar->nvg_buf = nvg_buffer_create(bar->width, bar->height);
+    }
+    bar->scene_buffer = wlr_scene_buffer_create(server->shell_tree, NULL);
     wlr_scene_node_set_position(&bar->scene_buffer->node, 0, 0);
 
     bar->blur_node = wlr_scene_blur_create(server->shell_tree, bar->width, bar->height);
@@ -394,9 +395,10 @@ aurade_topbar_t *topbar_create(aurade_server_t *server) {
     bar->power_menu_state = POWER_MENU_CLOSED;
     bar->power_menu_hover_row = -1;
     bar->power_menu_confirm_hover = 0;
-    bar->power_menu_buffer = cairo_buffer_create(POWER_MENU_BUFFER_W, POWER_MENU_BUFFER_H);
-    bar->power_menu_scene = wlr_scene_buffer_create(server->overlay_tree,
-                                                    &bar->power_menu_buffer->base);
+    if (nvg_renderer_available()) {
+        bar->power_menu_nvg_buf = nvg_buffer_create(POWER_MENU_BUFFER_W, POWER_MENU_BUFFER_H);
+    }
+    bar->power_menu_scene = wlr_scene_buffer_create(server->overlay_tree, NULL);
     wlr_scene_node_set_position(&bar->power_menu_scene->node,
                                 POWER_MENU_SCENE_X, POWER_MENU_SCENE_Y);
     wlr_scene_node_set_enabled(&bar->power_menu_scene->node, false);
@@ -419,9 +421,10 @@ aurade_topbar_t *topbar_create(aurade_server_t *server) {
     bar->bat_menu_open = false;
     bar->bat_menu_hover = -1;
     bar->bat_profile = 1;
-    bar->bat_menu_buffer = cairo_buffer_create(BAT_MENU_BUFFER_W, BAT_MENU_BUFFER_H);
-    bar->bat_menu_scene = wlr_scene_buffer_create(server->overlay_tree,
-                                                  &bar->bat_menu_buffer->base);
+    if (nvg_renderer_available()) {
+        bar->bat_menu_nvg_buf = nvg_buffer_create(BAT_MENU_BUFFER_W, BAT_MENU_BUFFER_H);
+    }
+    bar->bat_menu_scene = wlr_scene_buffer_create(server->overlay_tree, NULL);
     wlr_scene_node_set_enabled(&bar->bat_menu_scene->node, false);
 
     bar->bat_menu_blur_node = wlr_scene_blur_create(server->overlay_tree,
@@ -442,7 +445,9 @@ aurade_topbar_t *topbar_create(aurade_server_t *server) {
 void topbar_resize(aurade_topbar_t *bar, int width) {
     if (!bar || bar->width == width) return;
     bar->width = width;
-    cairo_buffer_resize(bar->buffer, width, bar->height);
+    if (bar->nvg_buf) {
+        nvg_buffer_resize(bar->nvg_buf, width, bar->height);
+    }
     if (bar->blur_node) {
         wlr_scene_blur_set_size(bar->blur_node, width, bar->height);
         bool tb_blur = bar->server && (bar->server->config.glass_topbar.blur > 0.01 || bar->server->config.glass_topbar.liquid_glass);
@@ -491,6 +496,12 @@ void topbar_update_visibility(aurade_topbar_t *bar) {
             }
         }
     }
+
+    // The menu bar is hidden for the whole time Mission Control is shown.
+    bool mc_open = server->gesture_mode == GESTURE_MODE_MISSION_CONTROL ||
+                   (server->mission_control &&
+                    (server->mission_control->active || server->mission_control->progress > 0.001));
+    if (mc_open) has_fullscreen = true;
 
     if (has_fullscreen) {
         topbar_close_power_menu(bar);
@@ -551,13 +562,11 @@ bool topbar_is_visible(const aurade_topbar_t *bar) {
 
 
 void topbar_render(aurade_topbar_t *bar) {
-    if (!bar || !bar->buffer || !bar->buffer->cr) return;
+    if (!bar || !bar->nvg_buf) return;
     bar->needs_render = false;
-    cairo_t *cr = bar->buffer->cr;
     int w = bar->width;
     int h = bar->height;
 
-    cairo_buffer_clear(bar->buffer);
 
     glass_element_t gt = bar->server ? bar->server->config.glass_topbar : (glass_element_t){ 0.72, 0.0, false };
     if (bar->blur_node) {
@@ -567,312 +576,244 @@ void topbar_render(aurade_topbar_t *bar) {
         wlr_scene_node_set_enabled(&bar->blur_node->node, tb_blur);
     }
 
-    // Topbar rendered as pure soft vignette shading ("просто затінення")
-    double op_scale = gt.opacity / 0.72;
-    if (op_scale < 0.0) op_scale = 0.0;
-    if (op_scale > 1.4) op_scale = 1.4;
-    cairo_pattern_t *bg = cairo_pattern_create_linear(0, 0, 0, h);
-    cairo_pattern_add_color_stop_rgba(bg, 0.0, 0.0, 0.0, 0.0, 0.42 * op_scale);
-    cairo_pattern_add_color_stop_rgba(bg, 0.55, 0.0, 0.0, 0.0, 0.18 * op_scale);
-    cairo_pattern_add_color_stop_rgba(bg, 1.0, 0.0, 0.0, 0.0, 0.0);
-    cairo_set_source(cr, bg);
-    cairo_rectangle(cr, 0, 0, w, h);
-    cairo_fill(cr);
-    cairo_pattern_destroy(bg);
+    // --- GPU NanoVG fast path ---
+    if (bar->nvg_buf && nvg_renderer_available()) {
+        NVGcontext *vg = nvg_buffer_begin(bar->nvg_buf);
+        if (vg) {
+            float fw = (float)w, fh = (float)h;
+            double op_scale = gt.opacity / 0.72;
+            if (op_scale < 0.0) op_scale = 0.0;
+            if (op_scale > 1.4) op_scale = 1.4;
 
+            // Soft vignette shading
+            nvgBeginPath(vg);
+            nvgRect(vg, 0.0f, 0.0f, fw, fh);
+            nvgFillPaint(vg, nvgLinearGradient(vg, 0, 0, 0, fh,
+                                               nvgRGBAf(0.0f, 0.0f, 0.0f, (float)(0.42 * op_scale)),
+                                               nvgRGBAf(0.0f, 0.0f, 0.0f, 0.0f)));
+            nvgFill(vg);
 
-    // system menu glyph. Hover/open uses the same soft capsule as fluid.
-    bar->sysmenu_x = 4.0;
-    bar->sysmenu_y = 3.0;
-    bar->sysmenu_w = 28.0;
-    bar->sysmenu_h = h - 6.0;
-    if (bar->hover_sysmenu || bar->power_menu_state != POWER_MENU_CLOSED) {
-        draw_rounded_rect(cr, bar->sysmenu_x, bar->sysmenu_y, bar->sysmenu_w, bar->sysmenu_h, 5.0);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16);
-        cairo_fill(cr);
-    }
-    draw_sun_logo(cr, 18.0, h / 2.0 + 1.0, 16.0, 0.94);
-
-    // Right-hand status area, laid out from the clock inwards.
-    time_t now = time(NULL);
-    static time_t last_clock_sec = 0;
-    static char cached_clock_str[64] = {0};
-    static double cached_clock_w = 0.0;
-    if (now != last_clock_sec || cached_clock_w <= 0.0) {
-        last_clock_sec = now;
-        struct tm tm;
-        localtime_r(&now, &tm);
-        strftime(cached_clock_str, sizeof(cached_clock_str), "%a %b %-d  %-I:%M %p", &tm);
-        cached_clock_w = text_width(cr, cached_clock_str, FONT_UI, 12.5, true);
-    }
-
-    double clock_x = w - 14.0 - cached_clock_w;
-    bar->clock_x = clock_x - 8.0;
-    bar->clock_w = cached_clock_w + 16.0;
-    bool cal_open = bar->server && notifications_nc_calendar_is_open(bar->server->notifications);
-    if (bar->hover_clock || cal_open) {
-        draw_rounded_rect(cr, bar->clock_x, 3.0, bar->clock_w, h - 6.0, (h - 6.0) / 2.0);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, cal_open ? 0.22 : 0.14);
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, cal_open ? 0.22 : 0.12);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-    }
-    draw_text(cr, cached_clock_str, FONT_UI, 12.5, true,
-              1.0, 1.0, 1.0, (bar->hover_clock || cal_open) ? 1.0 : 0.92,
-              clock_x, h / 2.0, false, true);
-
-    double cursor_x = clock_x - 16.0;
-
-    int capacity = 0;
-    bool charging = false;
-    bar->bat_w = 0.0;
-    if (read_battery(&capacity, &charging)) {
-        bool show_pct = bar->server && bar->server->config.topbar_battery_percent;
-        char pct_str[12] = {0};
-        double pct_w = 0.0;
-        if (show_pct) {
-            snprintf(pct_str, sizeof(pct_str), "%d%%", capacity);
-            pct_w = text_width(cr, pct_str, FONT_UI, 11.5, true) + 5.0;
-        }
-        double bw = 23.0, bh = 11.0;
-        double pill_w = bw + pct_w + 12.0;
-        double pill_h = 18.0;
-        cursor_x -= pill_w;
-        bar->bat_x = cursor_x;
-        bar->bat_y = (h - pill_h) / 2.0;
-        bar->bat_w = pill_w;
-        bar->bat_h = pill_h;
-
-        if (bar->hover_bat || bar->bat_menu_open) {
-            draw_rounded_rect(cr, bar->bat_x, bar->bat_y, pill_w, pill_h, pill_h / 2.0);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, bar->bat_menu_open ? 0.22 : 0.14);
-            cairo_fill_preserve(cr);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, bar->bat_menu_open ? 0.24 : 0.14);
-            cairo_set_line_width(cr, 1.0);
-            cairo_stroke(cr);
-        }
-
-        double ix = bar->bat_x + 6.0;
-        if (show_pct) {
-            draw_text(cr, pct_str, FONT_UI, 11.5, true,
-                      1.0, 1.0, 1.0, (bar->hover_bat || bar->bat_menu_open) ? 1.0 : 0.90,
-                      ix, h / 2.0, false, true);
-            ix += pct_w;
-        }
-        draw_battery_icon(cr, ix, (h - bh) / 2.0, bw, bh,
-                          capacity / 100.0,
-                          (bar->hover_bat || bar->bat_menu_open) ? 1.0 : 0.92,
-                          charging);
-        cursor_x -= 8.0;
-    }
-
-    // Control Center pill
-    double cc_w = 30.0, cc_h = 17.0;
-    cursor_x -= cc_w;
-    bar->cc_x = cursor_x;
-    bar->cc_y = (h - cc_h) / 2.0;
-    bar->cc_w = cc_w;
-    bar->cc_h = cc_h;
-
-    draw_rounded_rect(cr, cursor_x, bar->cc_y, cc_w, cc_h, cc_h / 2.0);
-    bool cc_open = bar->server && control_center_is_open(bar->server->control_center);
-    if (bar->hover_cc || cc_open) {
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22);
-    } else {
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12);
-    }
-    cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18);
-    cairo_set_line_width(cr, 1.0);
-    cairo_stroke(cr);
-
-    draw_icon_tint(1.0, 1.0, 1.0);
-    draw_control_center_icon(cr, cursor_x + cc_w / 2.0, h / 2.0, 15.0,
-                             (bar->hover_cc || cc_open) ? 1.0 : 0.88);
-
-    cursor_x -= 8.0;
-
-    // Processor Temperature Widget (Average and Max)
-    bool show_cpu = bar->server && bar->server->config.topbar_cpu_temp;
-    if (show_cpu) {
-        uint64_t now_ms = get_time_monotonic_ms();
-        if (bar->last_temp_check_ms == 0 || (now_ms - bar->last_temp_check_ms >= 1000)) {
-            bar->last_temp_check_ms = now_ms;
-            double avg = 0.0, max = 0.0;
-            if (read_cpu_temp(&avg, &max)) {
-                bar->cached_cpu_avg = avg;
-                bar->cached_cpu_max = max;
-                bar->cpu_temp_valid = true;
+            // System menu sun logo
+            bar->sysmenu_x = 4.0; bar->sysmenu_y = 3.0; bar->sysmenu_w = 28.0; bar->sysmenu_h = h - 6.0;
+            if (bar->hover_sysmenu || bar->power_menu_state != POWER_MENU_CLOSED) {
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, (float)bar->sysmenu_x, (float)bar->sysmenu_y, (float)bar->sysmenu_w, (float)bar->sysmenu_h, 5.0f);
+                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.16f));
+                nvgFill(vg);
             }
-        }
+            nvg_draw_sun_icon(vg, 18.0f, fh * 0.5f + 0.5f, 14.5f, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.94f));
 
-        if (bar->cpu_temp_valid) {
-            double avg = bar->cached_cpu_avg;
-            double max = bar->cached_cpu_max;
-
-            char str_avg_lbl[] = "avg ";
-            char str_avg_val[16]; snprintf(str_avg_val, sizeof(str_avg_val), "%.0f°", avg);
-            char str_sep[] = "  ";
-            char str_max_lbl[] = "max ";
-            char str_max_val[16]; snprintf(str_max_val, sizeof(str_max_val), "%.0f°", max);
-
-            double icon_sz = 13.0;
-            double pad_h = 7.0;
-            double fsz = 11.0;
-
-            double w_avg_lbl = text_width(cr, str_avg_lbl, FONT_UI, fsz, false);
-            double w_avg_val = text_width(cr, str_avg_val, FONT_UI, fsz, true);
-            double w_sep     = text_width(cr, str_sep,     FONT_UI, fsz, false);
-            double w_max_lbl = text_width(cr, str_max_lbl, FONT_UI, fsz, false);
-            double w_max_val = text_width(cr, str_max_val, FONT_UI, fsz, true);
-
-            double content_w = icon_sz + 6.0 + w_avg_lbl + w_avg_val + w_sep + w_max_lbl + w_max_val;
-            double pill_w = pad_h * 2.0 + content_w;
-            double pill_h = 18.0;
-
-            cursor_x -= pill_w;
-            bar->cpu_temp_x = cursor_x;
-            bar->cpu_temp_y = (h - pill_h) / 2.0;
-            bar->cpu_temp_w = pill_w;
-            bar->cpu_temp_h = pill_h;
-
-            // Draw pill container
-            draw_rounded_rect(cr, bar->cpu_temp_x, bar->cpu_temp_y, pill_w, pill_h, pill_h / 2.0);
-            if (bar->hover_cpu_temp) {
-                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.20);
-            } else {
-                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.10);
+            // Clock
+            time_t now = time(NULL);
+            static time_t nvg_last_clock_sec = 0;
+            static char nvg_clock_str[64] = {0};
+            static double nvg_clock_w = 0.0;
+            if (now != nvg_last_clock_sec || nvg_clock_w <= 0.0) {
+                nvg_last_clock_sec = now;
+                struct tm tm;
+                localtime_r(&now, &tm);
+                strftime(nvg_clock_str, sizeof(nvg_clock_str), "%a %b %-d  %-I:%M %p", &tm);
+                nvg_clock_w = (double)nvg_text_width(vg, nvg_clock_str, 12.5f, true);
             }
-            cairo_fill_preserve(cr);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, bar->hover_cpu_temp ? 0.26 : 0.15);
-            cairo_set_line_width(cr, 1.0);
-            cairo_stroke(cr);
+            double clock_x = w - 14.0 - nvg_clock_w;
+            bar->clock_x = clock_x - 8.0;
+            bar->clock_w = nvg_clock_w + 16.0;
+            bool cal_open = bar->server && notifications_nc_calendar_is_open(bar->server->notifications);
+            if (bar->hover_clock || cal_open) {
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, (float)bar->clock_x, 3.0f, (float)bar->clock_w, fh - 6.0f, (fh - 6.0f) * 0.5f);
+                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, cal_open ? 0.22f : 0.14f));
+                nvgFill(vg);
+                nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, cal_open ? 0.22f : 0.12f));
+                nvgStrokeWidth(vg, 1.0f);
+                nvgStroke(vg);
+            }
+            nvg_draw_text(vg, nvg_clock_str, 12.5f, true, 1.0f, 1.0f, 1.0f,
+                          (bar->hover_clock || cal_open) ? 1.0f : 0.92f,
+                          (float)clock_x, fh * 0.5f, false, true);
 
-            // Dynamic color tint based on temperature
-            double tr = 1.0, tg = 1.0, tb = 1.0;
-            if (max >= 80.0) { tr = 1.0; tg = 0.35; tb = 0.32; }
-            else if (max >= 65.0) { tr = 1.0; tg = 0.80; tb = 0.35; }
-            else { tr = 0.85; tg = 0.92; tb = 1.0; }
+            double cursor_x = clock_x - 16.0;
 
-            // CPU Icon
-            double icon_cx = bar->cpu_temp_x + pad_h + icon_sz / 2.0;
-            double icon_cy = h / 2.0;
-            draw_icon_tint(tr, tg, tb);
-            draw_cpu_icon(cr, icon_cx, icon_cy, icon_sz, 0.95);
+            // Battery
+            int capacity = 0; bool charging = false;
+            bar->bat_w = 0.0;
+            if (read_battery(&capacity, &charging)) {
+                bool show_pct = bar->server && bar->server->config.topbar_battery_percent;
+                char pct_str[12] = {0};
+                double pct_w = 0.0;
+                if (show_pct) {
+                    snprintf(pct_str, sizeof(pct_str), "%d%%", capacity);
+                    pct_w = (double)nvg_text_width(vg, pct_str, 11.5f, true) + 5.0;
+                }
+                double bw = 23.0, bh = 11.0;
+                double pill_w = bw + pct_w + 12.0, pill_h = 18.0;
+                cursor_x -= pill_w;
+                bar->bat_x = cursor_x; bar->bat_y = (h - pill_h) * 0.5;
+                bar->bat_w = pill_w; bar->bat_h = pill_h;
+                if (bar->hover_bat || bar->bat_menu_open) {
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, (float)bar->bat_x, (float)bar->bat_y, (float)pill_w, (float)pill_h, (float)(pill_h * 0.5));
+                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, bar->bat_menu_open ? 0.22f : 0.14f));
+                    nvgFill(vg);
+                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, bar->bat_menu_open ? 0.24f : 0.14f));
+                    nvgStrokeWidth(vg, 1.0f);
+                    nvgStroke(vg);
+                }
+                double ix = bar->bat_x + 6.0;
+                if (show_pct) {
+                    nvg_draw_text(vg, pct_str, 11.5f, true, 1.0f, 1.0f, 1.0f,
+                                  (bar->hover_bat || bar->bat_menu_open) ? 1.0f : 0.90f,
+                                  (float)ix, fh * 0.5f, false, true);
+                    ix += pct_w;
+                }
+                nvg_draw_battery_icon(vg, (float)ix, (float)((h - bh) * 0.5), (float)bw, (float)bh,
+                                      capacity, charging, nvgRGBAf(1.0f, 1.0f, 1.0f, (bar->hover_bat || bar->bat_menu_open) ? 1.0f : 0.92f));
+                cursor_x -= 8.0;
+            }
 
-            // Text
-            double tx = icon_cx + icon_sz / 2.0 + 6.0;
-            draw_text(cr, str_avg_lbl, FONT_UI, fsz, false, 1.0, 1.0, 1.0, 0.60, tx, h / 2.0, false, true);
-            tx += w_avg_lbl;
-            draw_text(cr, str_avg_val, FONT_UI, fsz, true, 1.0, 1.0, 1.0, 0.95, tx, h / 2.0, false, true);
-            tx += w_avg_val;
-            draw_text(cr, str_sep, FONT_UI, fsz, false, 1.0, 1.0, 1.0, 0.40, tx, h / 2.0, false, true);
-            tx += w_sep;
-            draw_text(cr, str_max_lbl, FONT_UI, fsz, false, 1.0, 1.0, 1.0, 0.60, tx, h / 2.0, false, true);
-            tx += w_max_lbl;
-            draw_text(cr, str_max_val, FONT_UI, fsz, true, tr, tg, tb, 0.98, tx, h / 2.0, false, true);
-
+            // Control Center pill
+            double cc_w = 30.0, cc_h = 17.0;
+            cursor_x -= cc_w;
+            bar->cc_x = cursor_x; bar->cc_y = (h - cc_h) * 0.5; bar->cc_w = cc_w; bar->cc_h = cc_h;
+            bool cc_open = bar->server && control_center_is_open(bar->server->control_center);
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, (float)cursor_x, (float)bar->cc_y, (float)cc_w, (float)cc_h, (float)(cc_h * 0.5));
+            nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (bar->hover_cc || cc_open) ? 0.22f : 0.12f));
+            nvgFill(vg);
+            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.18f));
+            nvgStrokeWidth(vg, 1.0f);
+            nvgStroke(vg);
+            nvg_draw_sliders_icon(vg, (float)(cursor_x + cc_w * 0.5), fh * 0.5f, 14.0f,
+                                  nvgRGBAf(1.0f, 1.0f, 1.0f, (bar->hover_cc || cc_open) ? 1.0f : 0.88f));
             cursor_x -= 8.0;
-        } else {
-            bar->cpu_temp_w = 0;
-            bar->cpu_temp_h = 0;
+
+            // CPU Temperature pill
+            bool show_cpu = bar->server && bar->server->config.topbar_cpu_temp;
+            if (show_cpu) {
+                uint64_t now_ms = get_time_monotonic_ms();
+                if (bar->last_temp_check_ms == 0 || (now_ms - bar->last_temp_check_ms >= 1000)) {
+                    bar->last_temp_check_ms = now_ms;
+                    double avg = 0.0, max = 0.0;
+                    if (read_cpu_temp(&avg, &max)) {
+                        bar->cached_cpu_avg = avg; bar->cached_cpu_max = max; bar->cpu_temp_valid = true;
+                    }
+                }
+                if (bar->cpu_temp_valid) {
+                    char str_avg_val[16], str_max_val[16];
+                    snprintf(str_avg_val, sizeof(str_avg_val), "%.0f°", bar->cached_cpu_avg);
+                    snprintf(str_max_val, sizeof(str_max_val), "%.0f°", bar->cached_cpu_max);
+                    float fsz = 11.0f, pad_h = 7.0f, icon_sz = 11.0f;
+                    float w_avg_lbl = nvg_text_width(vg, "avg ", fsz, false);
+                    float w_avg_val = nvg_text_width(vg, str_avg_val, fsz, true);
+                    float w_sep     = nvg_text_width(vg, "  ", fsz, false);
+                    float w_max_lbl = nvg_text_width(vg, "max ", fsz, false);
+                    float w_max_val = nvg_text_width(vg, str_max_val, fsz, true);
+                    double pill_w = pad_h * 2.0 + icon_sz + 6.0 + w_avg_lbl + w_avg_val + w_sep + w_max_lbl + w_max_val;
+                    double pill_h = 18.0;
+                    cursor_x -= pill_w;
+                    bar->cpu_temp_x = cursor_x; bar->cpu_temp_y = (h - pill_h) * 0.5;
+                    bar->cpu_temp_w = pill_w; bar->cpu_temp_h = pill_h;
+
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, (float)bar->cpu_temp_x, (float)bar->cpu_temp_y, (float)pill_w, (float)pill_h, (float)(pill_h * 0.5));
+                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, bar->hover_cpu_temp ? 0.20f : 0.10f));
+                    nvgFill(vg);
+                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, bar->hover_cpu_temp ? 0.26f : 0.15f));
+                    nvgStrokeWidth(vg, 1.0f);
+                    nvgStroke(vg);
+
+                    float tr = 0.85f, tg = 0.92f, tb = 1.0f;
+                    if (bar->cached_cpu_max >= 80.0) { tr = 1.0f; tg = 0.35f; tb = 0.32f; }
+                    else if (bar->cached_cpu_max >= 65.0) { tr = 1.0f; tg = 0.80f; tb = 0.35f; }
+
+                    // Small CPU chip glyph
+                    float icx = (float)bar->cpu_temp_x + pad_h + icon_sz * 0.5f, icy = fh * 0.5f;
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, icx - 4.0f, icy - 4.0f, 8.0f, 8.0f, 1.5f);
+                    nvgStrokeColor(vg, nvgRGBAf(tr, tg, tb, 0.95f));
+                    nvgStrokeWidth(vg, 1.2f);
+                    nvgStroke(vg);
+
+                    float tx = icx + icon_sz * 0.5f + 5.0f;
+                    nvg_draw_text(vg, "avg ", fsz, false, 1.0f, 1.0f, 1.0f, 0.60f, tx, fh * 0.5f, false, true); tx += w_avg_lbl;
+                    nvg_draw_text(vg, str_avg_val, fsz, true, 1.0f, 1.0f, 1.0f, 0.95f, tx, fh * 0.5f, false, true); tx += w_avg_val + w_sep;
+                    nvg_draw_text(vg, "max ", fsz, false, 1.0f, 1.0f, 1.0f, 0.60f, tx, fh * 0.5f, false, true); tx += w_max_lbl;
+                    nvg_draw_text(vg, str_max_val, fsz, true, tr, tg, tb, 0.98f, tx, fh * 0.5f, false, true);
+                    cursor_x -= 8.0;
+                } else {
+                    bar->cpu_temp_w = 0; bar->cpu_temp_h = 0;
+                }
+            } else {
+                bar->cpu_temp_w = 0; bar->cpu_temp_h = 0;
+            }
+
+            // Screen recording pill
+            bool is_rec = bar->server && screenshot_is_recording(bar->server->screenshot);
+            if (is_rec) {
+                uint32_t dur = screenshot_get_recording_duration_sec(bar->server->screenshot);
+                char dur_str[32];
+                snprintf(dur_str, sizeof(dur_str), "%02u:%02u", dur / 60, dur % 60);
+                float dur_w = nvg_text_width(vg, dur_str, 11.5f, true);
+                double rec_w = 8.0 + 8.0 + 5.0 + dur_w + 6.0 + 8.0 + 8.0, rec_h = 20.0;
+                cursor_x -= rec_w;
+                bar->rec_x = cursor_x; bar->rec_y = (h - rec_h) * 0.5; bar->rec_w = rec_w; bar->rec_h = rec_h;
+
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, (float)bar->rec_x, (float)bar->rec_y, (float)rec_w, (float)rec_h, (float)(rec_h * 0.5));
+                nvgFillColor(vg, bar->hover_rec ? nvgRGBAf(0.90f, 0.15f, 0.15f, 0.38f) : nvgRGBAf(0.85f, 0.12f, 0.12f, 0.22f));
+                nvgFill(vg);
+                nvgStrokeColor(vg, nvgRGBAf(1.0f, 0.25f, 0.25f, 0.55f));
+                nvgStrokeWidth(vg, 1.0f);
+                nvgStroke(vg);
+
+                struct timespec tms; clock_gettime(CLOCK_MONOTONIC, &tms);
+                float pulse = (float)(0.65 + 0.35 * sin((tms.tv_sec + tms.tv_nsec / 1e9) * 4.0));
+                float dot_cx = (float)bar->rec_x + 12.0f;
+                nvgBeginPath(vg);
+                nvgCircle(vg, dot_cx, fh * 0.5f, 4.0f);
+                nvgFillColor(vg, nvgRGBAf(1.0f, 0.20f, 0.20f, pulse));
+                nvgFill(vg);
+
+                float tx = dot_cx + 9.0f;
+                nvg_draw_text(vg, dur_str, 11.5f, true, 1.0f, 1.0f, 1.0f, 0.95f, tx, fh * 0.5f, false, true);
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, tx + dur_w + 6.0f, (fh - 8.0f) * 0.5f, 8.0f, 8.0f, 2.0f);
+                nvgFillColor(vg, nvgRGBAf(1.0f, 0.35f, 0.35f, 0.95f));
+                nvgFill(vg);
+            } else {
+                bar->rec_x = bar->rec_y = bar->rec_w = bar->rec_h = 0;
+                bar->hover_rec = false;
+            }
+
+            // Music Pill in topbar center
+            if (bar->server->music_pill &&
+                music_pill_get_pos(bar->server->music_pill) == MUSIC_PILL_POS_TOPBAR_CENTER) {
+                music_pill_render_topbar_nvg(bar->server->music_pill, vg, w, h);
+            }
+
+            // Active application title
+            double app_x = 36.0;
+            double right_limit = (bar->rec_w > 0.0 && bar->rec_x < cursor_x) ? (bar->rec_x - 12.0) : (cursor_x - 14.0);
+            if (bar->server->music_pill &&
+                music_pill_get_pos(bar->server->music_pill) == MUSIC_PILL_POS_TOPBAR_CENTER &&
+                bar->server->music_pill->active && bar->server->music_pill->pill_w > 0.0) {
+                double pl = bar->server->music_pill->pill_x - 14.0;
+                if (pl < right_limit) right_limit = pl;
+            }
+            if (right_limit - app_x > 24.0) {
+                nvg_draw_text_clamped(vg, bar->active_app_title, 13.0f, true, 1.0f, 1.0f, 1.0f, 0.96f,
+                                      (float)app_x, fh * 0.5f, (float)(right_limit - app_x));
+            }
+
+            if (bar->server && bar->server->ext) {
+                nvgSave(vg);
+                ext_manager_render_topbar(bar->server->ext, vg, w, h);
+                nvgRestore(vg);
+            }
+            nvg_buffer_end(bar->nvg_buf, bar->scene_buffer);
         }
-    } else {
-        bar->cpu_temp_w = 0;
-        bar->cpu_temp_h = 0;
     }
 
-    // Screen recording status pill
-    bool is_rec = bar->server && screenshot_is_recording(bar->server->screenshot);
-    if (is_rec) {
-        uint32_t dur = screenshot_get_recording_duration_sec(bar->server->screenshot);
-        uint32_t mins = dur / 60;
-        uint32_t secs = dur % 60;
-        char dur_str[32];
-        snprintf(dur_str, sizeof(dur_str), "%02u:%02u", mins, secs);
-
-        double dur_w = text_width(cr, dur_str, FONT_UI, 11.5, true);
-        double rec_w = 8.0 + 8.0 + 5.0 + dur_w + 6.0 + 8.0 + 8.0;
-        double rec_h = 20.0;
-        cursor_x -= rec_w;
-        bar->rec_x = cursor_x;
-        bar->rec_y = (h - rec_h) / 2.0;
-        bar->rec_w = rec_w;
-        bar->rec_h = rec_h;
-
-        // Pill container
-        draw_rounded_rect(cr, bar->rec_x, bar->rec_y, bar->rec_w, bar->rec_h, rec_h / 2.0);
-        if (bar->hover_rec) {
-            cairo_set_source_rgba(cr, 0.90, 0.15, 0.15, 0.38);
-        } else {
-            cairo_set_source_rgba(cr, 0.85, 0.12, 0.12, 0.22);
-        }
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1.0, 0.25, 0.25, 0.55);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-
-        // Pulsing red recording dot
-        struct timespec tms;
-        clock_gettime(CLOCK_MONOTONIC, &tms);
-        double t_sec = tms.tv_sec + tms.tv_nsec / 1e9;
-        double pulse = 0.65 + 0.35 * sin(t_sec * 4.0);
-
-        double dot_cx = bar->rec_x + 8.0 + 4.0;
-        double dot_cy = h / 2.0;
-        cairo_arc(cr, dot_cx, dot_cy, 4.0, 0, 2 * M_PI);
-        cairo_set_source_rgba(cr, 1.0, 0.20, 0.20, pulse);
-        cairo_fill(cr);
-
-        // Duration string
-        double text_x = dot_cx + 4.0 + 5.0;
-        draw_text(cr, dur_str, FONT_UI, 11.5, true,
-                  1.0, 1.0, 1.0, 0.95, text_x, h / 2.0, false, true);
-
-        // Stop icon
-        double stop_x = text_x + dur_w + 6.0;
-        double stop_y = (h - 8.0) / 2.0;
-        draw_rounded_rect(cr, stop_x, stop_y, 8.0, 8.0, 2.0);
-        cairo_set_source_rgba(cr, 1.0, 0.35, 0.35, 0.95);
-        cairo_fill(cr);
-    } else {
-        bar->rec_x = 0;
-        bar->rec_y = 0;
-        bar->rec_w = 0;
-        bar->rec_h = 0;
-        bar->hover_rec = false;
-    }
-
-    // Dynamic Island / Music Pill in topbar center
-    if (bar->server->music_pill &&
-        music_pill_get_pos(bar->server->music_pill) == MUSIC_PILL_POS_TOPBAR_CENTER) {
-        music_pill_render_topbar(bar->server->music_pill, cr, w, h);
-    }
-
-    // Active application name clamped before the Dynamic Pill / right status area
-    {
-        double app_x = 36.0;
-        double right_limit = (bar->rec_w > 0.0 && bar->rec_x < cursor_x) ? (bar->rec_x - 12.0) : (cursor_x - 14.0);
-        if (bar->server->music_pill &&
-            music_pill_get_pos(bar->server->music_pill) == MUSIC_PILL_POS_TOPBAR_CENTER &&
-            bar->server->music_pill->active &&
-            bar->server->music_pill->pill_w > 0.0) {
-            double pill_left = bar->server->music_pill->pill_x - 14.0;
-            if (pill_left < right_limit) right_limit = pill_left;
-        }
-        double max_app_w = right_limit - app_x;
-        if (max_app_w > 24.0) {
-            draw_text_clamped(cr, bar->active_app_title, FONT_UI, 13.0, true,
-                              1.0, 1.0, 1.0, 0.96, app_x, h / 2.0, max_app_w);
-        }
-    }
-
-    if (bar->server && bar->server->ext) {
-        ext_manager_render_topbar(bar->server->ext, cr, w, h);
-    }
-
-    cairo_buffer_apply_to_scene(bar->buffer, bar->scene_buffer);
 
     if (bar->bat_menu_open) {
         static uint64_t last_bat_refresh_ms = 0;
@@ -939,128 +880,77 @@ static const char *power_confirm_label(power_action_t action) {
     }
 }
 
-static void draw_power_button(cairo_t *cr, double x, double y, double w, double h,
-                              const char *label, bool primary, bool hover) {
-    draw_rounded_rect(cr, x, y, w, h, 8.0);
-    if (primary) {
-        cairo_set_source_rgba(cr, hover ? 0.94 : 0.80, 0.20, 0.18, 0.96);
-    } else {
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, hover ? 0.24 : 0.12);
-    }
-    cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18);
-    cairo_set_line_width(cr, 1.0);
-    cairo_stroke(cr);
-
-    draw_text(cr, label, FONT_UI, 12.5, true, 1.0, 1.0, 1.0, 0.96,
-              x + w / 2.0, y + h / 2.0, true, true);
-}
-
 static void power_menu_render(aurade_topbar_t *bar) {
-    if (!bar || !bar->power_menu_buffer || !bar->power_menu_buffer->cr) return;
-    cairo_t *cr = bar->power_menu_buffer->cr;
+    if (!bar || !bar->power_menu_nvg_buf) return;
 
-    cairo_buffer_clear(bar->power_menu_buffer);
-    if (bar->power_menu_state == POWER_MENU_CLOSED) {
-        cairo_buffer_apply_to_scene(bar->power_menu_buffer, bar->power_menu_scene);
-        return;
-    }
+    if (bar->power_menu_nvg_buf && nvg_renderer_available()) {
+        NVGcontext *vg = nvg_buffer_begin(bar->power_menu_nvg_buf);
+        if (vg) {
+            if (bar->power_menu_state != POWER_MENU_CLOSED) {
+                float px = (float)POWER_MENU_PANEL_X, py = (float)POWER_MENU_PANEL_Y;
+                float pw = (float)POWER_MENU_PANEL_W, ph = (float)POWER_MENU_PANEL_H;
+                nvg_draw_drop_shadow(vg, px, py, pw, ph, 12.0f, 10.0f, 0.55f);
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, px, py, pw, ph, 12.0f);
+                nvgFillPaint(vg, nvgLinearGradient(vg, px, py, px, py + ph,
+                                                   nvgRGBAf(0.22f, 0.20f, 0.32f, 0.30f),
+                                                   nvgRGBAf(0.10f, 0.09f, 0.18f, 0.46f)));
+                nvgFill(vg);
+                nvg_draw_refractive_glass_rim(vg, px, py, pw, ph, 12.0f, 0.70f);
 
-    draw_drop_shadow(cr, POWER_MENU_PANEL_X, POWER_MENU_PANEL_Y,
-                     POWER_MENU_PANEL_W, POWER_MENU_PANEL_H, 12.0, 10.0, 0.55);
-
-    // 1. Refractive depth gradient body tint overlay (translucent)
-    draw_rounded_rect(cr, POWER_MENU_PANEL_X, POWER_MENU_PANEL_Y,
-                      POWER_MENU_PANEL_W, POWER_MENU_PANEL_H, 12.0);
-    cairo_pattern_t *bg = cairo_pattern_create_linear(POWER_MENU_PANEL_X, POWER_MENU_PANEL_Y,
-                                                      POWER_MENU_PANEL_X, POWER_MENU_PANEL_Y + POWER_MENU_PANEL_H);
-    cairo_pattern_add_color_stop_rgba(bg, 0.0, 0.22, 0.20, 0.32, 0.30);
-    cairo_pattern_add_color_stop_rgba(bg, 1.0, 0.10, 0.09, 0.18, 0.46);
-    cairo_set_source(cr, bg);
-    cairo_fill(cr);
-    cairo_pattern_destroy(bg);
-
-    // 2. Caustic surface sheen wash across top 35%
-    cairo_save(cr);
-    draw_rounded_rect(cr, POWER_MENU_PANEL_X, POWER_MENU_PANEL_Y,
-                      POWER_MENU_PANEL_W, POWER_MENU_PANEL_H, 12.0);
-    cairo_clip(cr);
-    double sheen_h = POWER_MENU_PANEL_H * 0.35;
-    double gl = cairo_buffer_get_glass_light();
-    cairo_pattern_t *sheen = cairo_pattern_create_linear(POWER_MENU_PANEL_X, POWER_MENU_PANEL_Y,
-                                                        POWER_MENU_PANEL_X, POWER_MENU_PANEL_Y + sheen_h);
-    cairo_pattern_add_color_stop_rgba(sheen, 0.0, 1.0, 1.0, 1.0, 0.10 * gl);
-    cairo_pattern_add_color_stop_rgba(sheen, 0.60, 1.0, 1.0, 1.0, 0.03 * gl);
-    cairo_pattern_add_color_stop_rgba(sheen, 1.0, 1.0, 1.0, 1.0, 0.0);
-    cairo_rectangle(cr, POWER_MENU_PANEL_X, POWER_MENU_PANEL_Y, POWER_MENU_PANEL_W, sheen_h);
-    cairo_set_source(cr, sheen);
-    cairo_fill(cr);
-    cairo_pattern_destroy(sheen);
-    cairo_restore(cr);
-
-    // 3. Liquid Glass Refractive Edge Cushion ("заломлення світла по сторонах")
-    draw_refractive_glass_rim(cr, POWER_MENU_PANEL_X, POWER_MENU_PANEL_Y,
-                              POWER_MENU_PANEL_W, POWER_MENU_PANEL_H, 12.0, 0.70);
-
-    if (bar->power_menu_state == POWER_MENU_OPEN) {
-        for (int i = 0; i < POWER_MENU_ITEM_COUNT; i++) {
-            double ry = power_row_y[i];
-
-            if (i == bar->power_menu_hover_row) {
-                draw_rounded_rect(cr, POWER_MENU_PANEL_X + 6.0, ry + 1.0,
-                                  POWER_MENU_PANEL_W - 12.0, POWER_MENU_ROW_H - 2.0, 8.0);
-                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16);
-                cairo_fill_preserve(cr);
-                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
-                cairo_set_line_width(cr, 1.0);
-                cairo_stroke(cr);
+                if (bar->power_menu_state == POWER_MENU_OPEN) {
+                    for (int i = 0; i < POWER_MENU_ITEM_COUNT; i++) {
+                        float ry = (float)power_row_y[i];
+                        if (i == bar->power_menu_hover_row) {
+                            nvgBeginPath(vg);
+                            nvgRoundedRect(vg, px + 6.0f, ry + 1.0f, pw - 12.0f, (float)POWER_MENU_ROW_H - 2.0f, 8.0f);
+                            nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.16f));
+                            nvgFill(vg);
+                            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f));
+                            nvgStrokeWidth(vg, 1.0f);
+                            nvgStroke(vg);
+                        }
+                        nvg_draw_text(vg, power_row_label[i], 13.0f, false, 1.0f, 1.0f, 1.0f,
+                                      i == bar->power_menu_hover_row ? 1.0f : 0.90f,
+                                      px + 16.0f, ry + (float)POWER_MENU_ROW_H * 0.5f, false, true);
+                    }
+                    float sep_ys[2] = { 52.0f, 186.0f };
+                    for (int s = 0; s < 2; s++) {
+                        nvgBeginPath(vg);
+                        nvgRect(vg, px + 10.0f, sep_ys[s], pw - 20.0f, 1.0f);
+                        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f));
+                        nvgFill(vg);
+                    }
+                } else {
+                    power_action_t action = bar->power_menu_confirm;
+                    nvg_draw_text(vg, power_confirm_title(action), 14.0f, true, 1.0f, 1.0f, 1.0f, 0.96f,
+                                  px + pw * 0.5f, 44.0f, true, true);
+                    nvg_draw_text(vg, power_confirm_subtitle(action), 11.5f, false, 1.0f, 1.0f, 1.0f, 0.62f,
+                                  px + pw * 0.5f, 72.0f, true, true);
+                    nvgBeginPath(vg);
+                    nvgRect(vg, px + 8.0f, 116.0f, pw - 16.0f, 1.0f);
+                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.10f));
+                    nvgFill(vg);
+                    // Cancel & Confirm buttons
+                    float bx[2] = { 30.0f, 162.0f };
+                    const char *blbl[2] = { "Cancel", power_confirm_label(action) };
+                    for (int b = 0; b < 2; b++) {
+                        bool hov = (bar->power_menu_confirm_hover == b + 1);
+                        nvgBeginPath(vg);
+                        nvgRoundedRect(vg, bx[b], (float)POWER_BUTTON_Y, (float)POWER_BUTTON_W, (float)POWER_BUTTON_H, 8.0f);
+                        nvgFillColor(vg, b == 1 ? nvgRGBAf(0.92f, 0.25f, 0.22f, hov ? 0.95f : 0.80f)
+                                                : nvgRGBAf(1.0f, 1.0f, 1.0f, hov ? 0.22f : 0.12f));
+                        nvgFill(vg);
+                        nvg_draw_text(vg, blbl[b], 12.5f, b == 1, 1.0f, 1.0f, 1.0f, 0.96f,
+                                      bx[b] + (float)POWER_BUTTON_W * 0.5f, (float)POWER_BUTTON_Y + (float)POWER_BUTTON_H * 0.5f, true, true);
+                    }
+                }
             }
-
-            draw_text(cr, power_row_label[i], FONT_UI, 13.0, false,
-                      1.0, 1.0, 1.0, i == bar->power_menu_hover_row ? 1.0 : 0.90,
-                      POWER_MENU_PANEL_X + 16.0, ry + POWER_MENU_ROW_H / 2.0,
-                      false, true);
+            nvg_buffer_end(bar->power_menu_nvg_buf, bar->power_menu_scene);
+            return;
         }
-
-        double sep_ys[2] = { 52.0, 186.0 };
-        for (int s = 0; s < 2; s++) {
-            cairo_pattern_t *sp = cairo_pattern_create_linear(POWER_MENU_PANEL_X + 10.0, 0,
-                                                              POWER_MENU_PANEL_X + POWER_MENU_PANEL_W - 10.0, 0);
-            cairo_pattern_add_color_stop_rgba(sp, 0.0, 1.0, 1.0, 1.0, 0.0);
-            cairo_pattern_add_color_stop_rgba(sp, 0.15, 1.0, 1.0, 1.0, 0.16);
-            cairo_pattern_add_color_stop_rgba(sp, 0.85, 1.0, 1.0, 1.0, 0.16);
-            cairo_pattern_add_color_stop_rgba(sp, 1.0, 1.0, 1.0, 1.0, 0.0);
-            cairo_set_source(cr, sp);
-            cairo_rectangle(cr, POWER_MENU_PANEL_X + 10.0, sep_ys[s],
-                            POWER_MENU_PANEL_W - 20.0, 1.0);
-            cairo_fill(cr);
-            cairo_pattern_destroy(sp);
-        }
-    } else {
-        power_action_t action = bar->power_menu_confirm;
-
-        draw_text(cr, power_confirm_title(action), FONT_UI, 14.0, true,
-                  1.0, 1.0, 1.0, 0.96,
-                  POWER_MENU_PANEL_X + POWER_MENU_PANEL_W / 2.0, 44.0,
-                  true, true);
-        draw_text(cr, power_confirm_subtitle(action), FONT_UI, 11.5, false,
-                  1.0, 1.0, 1.0, 0.62,
-                  POWER_MENU_PANEL_X + POWER_MENU_PANEL_W / 2.0, 72.0,
-                  true, true);
-
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.10);
-        cairo_rectangle(cr, POWER_MENU_PANEL_X + 8.0, 116.0,
-                        POWER_MENU_PANEL_W - 16.0, 1.0);
-        cairo_fill(cr);
-
-        draw_power_button(cr, 30.0, POWER_BUTTON_Y, POWER_BUTTON_W, POWER_BUTTON_H,
-                          "Cancel", false, bar->power_menu_confirm_hover == 1);
-        draw_power_button(cr, 162.0, POWER_BUTTON_Y, POWER_BUTTON_W, POWER_BUTTON_H,
-                          power_confirm_label(action), true,
-                          bar->power_menu_confirm_hover == 2);
     }
 
-    cairo_buffer_apply_to_scene(bar->power_menu_buffer, bar->power_menu_scene);
 }
 
 static void power_menu_perform(aurade_topbar_t *bar, power_action_t action) {
@@ -1189,189 +1079,130 @@ static int bat_menu_hit_test(aurade_topbar_t *bar, double x, double y) {
 }
 
 static void bat_menu_render(aurade_topbar_t *bar) {
-    if (!bar || !bar->bat_menu_buffer || !bar->bat_menu_buffer->cr) return;
-    cairo_t *cr = bar->bat_menu_buffer->cr;
-    cairo_buffer_clear(bar->bat_menu_buffer);
+    if (!bar || !bar->bat_menu_nvg_buf) return;
 
-    if (!bar->bat_menu_open && bar->bat_anim <= 0.005) {
-        cairo_buffer_apply_to_scene(bar->bat_menu_buffer, bar->bat_menu_scene);
-        return;
-    }
+    if (bar->bat_menu_nvg_buf && nvg_renderer_available()) {
+        NVGcontext *vg = nvg_buffer_begin(bar->bat_menu_nvg_buf);
+        if (vg) {
+            if (bar->bat_menu_open || bar->bat_anim > 0.005) {
+                float px = (float)BAT_MENU_PANEL_X, py = (float)BAT_MENU_PANEL_Y;
+                float pw = (float)BAT_MENU_PANEL_W, ph = (float)BAT_MENU_PANEL_H;
+                nvg_draw_drop_shadow(vg, px, py, pw, ph, 14.0f, 10.0f, 0.55f);
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, px, py, pw, ph, 14.0f);
+                nvgFillPaint(vg, nvgLinearGradient(vg, px, py, px, py + ph,
+                                                   nvgRGBAf(0.22f, 0.20f, 0.32f, 0.42f),
+                                                   nvgRGBAf(0.10f, 0.09f, 0.18f, 0.58f)));
+                nvgFill(vg);
+                nvg_draw_refractive_glass_rim(vg, px, py, pw, ph, 14.0f, 0.72f);
 
-    double px = BAT_MENU_PANEL_X, py = BAT_MENU_PANEL_Y;
-    double pw = BAT_MENU_PANEL_W, ph = BAT_MENU_PANEL_H;
+                bat_details_t bd;
+                read_battery_details(&bd);
+                nvg_draw_text(vg, "Battery", 14.0f, true, 1.0f, 1.0f, 1.0f, 0.96f, px + 16.0f, py + 24.0f, false, true);
 
-    draw_drop_shadow(cr, px, py, pw, ph, 14.0, 10.0, 0.55);
+                char pct[16];
+                snprintf(pct, sizeof(pct), "%d%%", bd.found ? bd.capacity : 0);
+                float pr = 1.0f, pg = 1.0f, pb = 1.0f;
+                if (bd.charging) { pr = 0.38f; pg = 0.90f; pb = 0.52f; }
+                else if (bd.found && bd.capacity <= 20) { pr = 1.0f; pg = 0.38f; pb = 0.34f; }
+                float pct_w = nvg_text_width(vg, pct, 15.5f, true);
+                nvg_draw_text(vg, pct, 15.5f, true, pr, pg, pb, 0.98f, px + pw - 16.0f - pct_w, py + 24.0f, false, true);
 
-    // Translucent liquid-glass body
-    draw_rounded_rect(cr, px, py, pw, ph, 14.0);
-    cairo_pattern_t *bg = cairo_pattern_create_linear(px, py, px, py + ph);
-    cairo_pattern_add_color_stop_rgba(bg, 0.0, 0.22, 0.20, 0.32, 0.42);
-    cairo_pattern_add_color_stop_rgba(bg, 1.0, 0.10, 0.09, 0.18, 0.58);
-    cairo_set_source(cr, bg);
-    cairo_fill(cr);
-    cairo_pattern_destroy(bg);
+                char info[96] = "Battery status unavailable";
+                if (bd.found) {
+                    char tbuf[32] = {0}, wbuf[24] = {0};
+                    if (bd.time_min > 0) {
+                        int hrs = bd.time_min / 60, mins = bd.time_min % 60;
+                        if (hrs > 0) snprintf(tbuf, sizeof(tbuf), " • %dh %dm %s", hrs, mins, bd.charging ? "to full" : "left");
+                        else snprintf(tbuf, sizeof(tbuf), " • %dm %s", mins, bd.charging ? "to full" : "left");
+                    }
+                    if (bd.power_w > 0.2) snprintf(wbuf, sizeof(wbuf), " • %.1f W", bd.power_w);
+                    if (bd.charging) snprintf(info, sizeof(info), "Charging%s%s", wbuf, tbuf);
+                    else if (strcmp(bd.status, "Full") == 0) snprintf(info, sizeof(info), "Fully Charged • AC Power");
+                    else if (strcmp(bd.status, "Not charging") == 0) {
+                        if (bd.charge_limit > 0) snprintf(info, sizeof(info), "AC Power • Limit %d%%", bd.charge_limit);
+                        else snprintf(info, sizeof(info), "Plugged In • Not Charging");
+                    } else snprintf(info, sizeof(info), "On Battery%s%s", wbuf, tbuf);
+                }
+                nvg_draw_text_clamped(vg, info, 11.2f, false, 1.0f, 1.0f, 1.0f, 0.68f, px + 16.0f, py + 44.0f, pw - 32.0f);
 
-    // Top caustic sheen scaled by glass_light
-    cairo_save(cr);
-    draw_rounded_rect(cr, px, py, pw, ph, 14.0);
-    cairo_clip(cr);
-    double sheen_h = ph * 0.32;
-    double gl = cairo_buffer_get_glass_light();
-    cairo_pattern_t *sheen = cairo_pattern_create_linear(px, py, px, py + sheen_h);
-    cairo_pattern_add_color_stop_rgba(sheen, 0.0, 1.0, 1.0, 1.0, 0.10 * gl);
-    cairo_pattern_add_color_stop_rgba(sheen, 0.6, 1.0, 1.0, 1.0, 0.03 * gl);
-    cairo_pattern_add_color_stop_rgba(sheen, 1.0, 1.0, 1.0, 1.0, 0.0);
-    cairo_rectangle(cr, px, py, pw, sheen_h);
-    cairo_set_source(cr, sheen);
-    cairo_fill(cr);
-    cairo_pattern_destroy(sheen);
-    cairo_restore(cr);
+                float bar_x = px + 16.0f, bar_y = py + 58.0f, bar_w = pw - 32.0f, bar_h = 6.0f;
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, bar_x, bar_y, bar_w, bar_h, 3.0f);
+                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f));
+                nvgFill(vg);
+                float frac = bd.found ? ((float)bd.capacity / 100.0f) : 0.0f;
+                if (frac < 0.0f) frac = 0.0f;
+                if (frac > 1.0f) frac = 1.0f;
+                if (frac > 0.01f) {
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, bar_x, bar_y, bar_w * frac, bar_h, 3.0f);
+                    nvgFillColor(vg, bd.charging ? nvgRGBAf(0.30f, 0.86f, 0.48f, 0.95f)
+                                                 : (bd.capacity <= 20 ? nvgRGBAf(1.0f, 0.36f, 0.32f, 0.95f)
+                                                                      : nvgRGBAf(0.34f, 0.62f, 1.0f, 0.95f)));
+                    nvgFill(vg);
+                }
 
-    draw_refractive_glass_rim(cr, px, py, pw, ph, 14.0, 0.72);
+                nvgBeginPath(vg);
+                nvgRect(vg, px + 12.0f, py + 76.0f, pw - 24.0f, 1.0f);
+                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.13f));
+                nvgFill(vg);
 
-    bat_details_t bd;
-    read_battery_details(&bd);
+                nvg_draw_text(vg, "POWER MODE", 10.0f, true, 1.0f, 1.0f, 1.0f, 0.48f, px + 16.0f, py + 92.0f, false, true);
+                static const char *mode_titles[3] = { "Power Saver", "Balanced", "Performance" };
+                static const char *mode_subs[3]   = { "Extends battery life", "Standard efficiency", "Maximum speed" };
+                for (int i = 0; i < 3; i++) {
+                    float ry = py + 104.0f + i * 38.0f;
+                    bool active = (bar->bat_profile == i), hov = (bar->bat_menu_hover == i);
+                    if (active || hov) {
+                        nvgBeginPath(vg);
+                        nvgRoundedRect(vg, px + 10.0f, ry, pw - 20.0f, 34.0f, 9.0f);
+                        nvgFillColor(vg, active ? nvgRGBAf(0.28f, 0.56f, 1.0f, hov ? 0.34f : 0.26f)
+                                                : nvgRGBAf(1.0f, 1.0f, 1.0f, 0.12f));
+                        nvgFill(vg);
+                        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, active ? 0.22f : 0.12f));
+                        nvgStrokeWidth(vg, 1.0f);
+                        nvgStroke(vg);
+                    }
+                    float rcx = px + 26.0f, rcy = ry + 17.0f;
+                    nvgBeginPath(vg);
+                    nvgCircle(vg, rcx, rcy, 6.0f);
+                    if (active) {
+                        nvgFillColor(vg, nvgRGBAf(0.34f, 0.64f, 1.0f, 0.98f));
+                        nvgFill(vg);
+                        nvgBeginPath(vg);
+                        nvgCircle(vg, rcx, rcy, 2.4f);
+                        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.98f));
+                        nvgFill(vg);
+                    } else {
+                        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.35f));
+                        nvgStrokeWidth(vg, 1.3f);
+                        nvgStroke(vg);
+                    }
+                    nvg_draw_text(vg, mode_titles[i], 12.2f, active, 1.0f, 1.0f, 1.0f, active ? 0.98f : 0.88f, px + 40.0f, ry + 11.5f, false, true);
+                    nvg_draw_text(vg, mode_subs[i], 10.2f, false, 1.0f, 1.0f, 1.0f, 0.55f, px + 40.0f, ry + 24.5f, false, true);
+                }
 
-    // Header: "Battery" + Percentage
-    draw_text(cr, "Battery", FONT_UI, 14.0, true,
-              1.0, 1.0, 1.0, 0.96, px + 16.0, py + 24.0, false, true);
-
-    char pct[16];
-    snprintf(pct, sizeof(pct), "%d%%", bd.found ? bd.capacity : 0);
-    double pr = 1.0, pg = 1.0, pb = 1.0;
-    if (bd.charging) { pr = 0.38; pg = 0.90; pb = 0.52; }
-    else if (bd.found && bd.capacity <= 20) { pr = 1.0; pg = 0.38; pb = 0.34; }
-    draw_text(cr, pct, FONT_UI, 15.5, true,
-              pr, pg, pb, 0.98, px + pw - 16.0 - text_width(cr, pct, FONT_UI, 15.5, true),
-              py + 24.0, false, true);
-
-    // Charging tracking & telemetry line
-    char info[96] = "Battery status unavailable";
-    if (bd.found) {
-        char tbuf[32] = {0};
-        if (bd.time_min > 0) {
-            int hrs = bd.time_min / 60;
-            int mins = bd.time_min % 60;
-            if (hrs > 0) snprintf(tbuf, sizeof(tbuf), " • %dh %dm %s", hrs, mins, bd.charging ? "to full" : "left");
-            else snprintf(tbuf, sizeof(tbuf), " • %dm %s", mins, bd.charging ? "to full" : "left");
-        }
-        char wbuf[24] = {0};
-        if (bd.power_w > 0.2) snprintf(wbuf, sizeof(wbuf), " • %.1f W", bd.power_w);
-
-        if (bd.charging) {
-            snprintf(info, sizeof(info), "Charging%s%s", wbuf, tbuf);
-        } else if (strcmp(bd.status, "Full") == 0) {
-            snprintf(info, sizeof(info), "Fully Charged • AC Power");
-        } else if (strcmp(bd.status, "Not charging") == 0) {
-            if (bd.charge_limit > 0) snprintf(info, sizeof(info), "AC Power • Limit %d%%", bd.charge_limit);
-            else snprintf(info, sizeof(info), "Plugged In • Not Charging");
-        } else {
-            snprintf(info, sizeof(info), "On Battery%s%s", wbuf, tbuf);
-        }
-    }
-    draw_text_clamped(cr, info, FONT_UI, 11.2, false,
-                      1.0, 1.0, 1.0, 0.68, px + 16.0, py + 44.0, pw - 32.0);
-
-    // Visual charge progress bar
-    double bar_x = px + 16.0, bar_y = py + 58.0, bar_w = pw - 32.0, bar_h = 6.0;
-    draw_rounded_rect(cr, bar_x, bar_y, bar_w, bar_h, 3.0);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
-    cairo_fill(cr);
-    double frac = bd.found ? (bd.capacity / 100.0) : 0.0;
-    if (frac < 0.0) frac = 0.0;
-    if (frac > 1.0) frac = 1.0;
-    if (frac > 0.01) {
-        draw_rounded_rect(cr, bar_x, bar_y, bar_w * frac, bar_h, 3.0);
-        if (bd.charging) cairo_set_source_rgba(cr, 0.30, 0.86, 0.48, 0.95);
-        else if (bd.capacity <= 20) cairo_set_source_rgba(cr, 1.0, 0.36, 0.32, 0.95);
-        else cairo_set_source_rgba(cr, 0.34, 0.62, 1.0, 0.95);
-        cairo_fill(cr);
-    }
-
-    // Divider 1
-    cairo_pattern_t *sp1 = cairo_pattern_create_linear(px + 12.0, 0, px + pw - 12.0, 0);
-    cairo_pattern_add_color_stop_rgba(sp1, 0.0, 1.0, 1.0, 1.0, 0.0);
-    cairo_pattern_add_color_stop_rgba(sp1, 0.15, 1.0, 1.0, 1.0, 0.15);
-    cairo_pattern_add_color_stop_rgba(sp1, 0.85, 1.0, 1.0, 1.0, 0.15);
-    cairo_pattern_add_color_stop_rgba(sp1, 1.0, 1.0, 1.0, 1.0, 0.0);
-    cairo_set_source(cr, sp1);
-    cairo_rectangle(cr, px + 12.0, py + 76.0, pw - 24.0, 1.0);
-    cairo_fill(cr);
-    cairo_pattern_destroy(sp1);
-
-    // Section header: Power Mode
-    draw_text(cr, "POWER MODE", FONT_UI, 10.0, true,
-              1.0, 1.0, 1.0, 0.48, px + 16.0, py + 92.0, false, true);
-
-    static const char *mode_titles[3] = { "Power Saver", "Balanced", "Performance" };
-    static const char *mode_subs[3]   = { "Extends battery life", "Standard efficiency", "Maximum speed" };
-
-    for (int i = 0; i < 3; i++) {
-        double ry = py + 104.0 + i * 38.0;
-        bool active = (bar->bat_profile == i);
-        bool hov = (bar->bat_menu_hover == i);
-
-        if (active || hov) {
-            draw_rounded_rect(cr, px + 10.0, ry, pw - 20.0, 34.0, 9.0);
-            if (active) {
-                cairo_set_source_rgba(cr, 0.28, 0.56, 1.0, hov ? 0.34 : 0.26);
-            } else {
-                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12);
+                // Bottom settings button
+                float sy = py + ph - 38.0f;
+                nvgBeginPath(vg);
+                nvgRect(vg, px + 12.0f, sy - 6.0f, pw - 24.0f, 1.0f);
+                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.12f));
+                nvgFill(vg);
+                if (bar->bat_menu_hover == 3) {
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, px + 10.0f, sy, pw - 20.0f, 28.0f, 8.0f);
+                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f));
+                    nvgFill(vg);
+                }
+                nvg_draw_text(vg, "Battery Settings…", 12.0f, false, 1.0f, 1.0f, 1.0f,
+                              bar->bat_menu_hover == 3 ? 0.98f : 0.84f, px + 18.0f, sy + 14.0f, false, true);
             }
-            cairo_fill_preserve(cr);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, active ? 0.22 : 0.12);
-            cairo_set_line_width(cr, 1.0);
-            cairo_stroke(cr);
+            nvg_buffer_end(bar->bat_menu_nvg_buf, bar->bat_menu_scene);
+            return;
         }
-
-        // Radio dot on left
-        double rcx = px + 26.0, rcy = ry + 17.0;
-        cairo_arc(cr, rcx, rcy, 6.0, 0, 2 * M_PI);
-        if (active) {
-            cairo_set_source_rgba(cr, 0.34, 0.64, 1.0, 0.98);
-            cairo_fill(cr);
-            cairo_arc(cr, rcx, rcy, 2.4, 0, 2 * M_PI);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.98);
-            cairo_fill(cr);
-        } else {
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.35);
-            cairo_set_line_width(cr, 1.3);
-            cairo_stroke(cr);
-        }
-
-        draw_text(cr, mode_titles[i], FONT_UI, 12.2, active,
-                  1.0, 1.0, 1.0, active ? 1.0 : 0.90, px + 40.0, ry + 12.0, false, true);
-        draw_text(cr, mode_subs[i], FONT_UI, 10.0, false,
-                  1.0, 1.0, 1.0, 0.52, px + 40.0, ry + 25.0, false, true);
     }
 
-    // Divider 2
-    cairo_pattern_t *sp2 = cairo_pattern_create_linear(px + 12.0, 0, px + pw - 12.0, 0);
-    cairo_pattern_add_color_stop_rgba(sp2, 0.0, 1.0, 1.0, 1.0, 0.0);
-    cairo_pattern_add_color_stop_rgba(sp2, 0.15, 1.0, 1.0, 1.0, 0.15);
-    cairo_pattern_add_color_stop_rgba(sp2, 0.85, 1.0, 1.0, 1.0, 0.15);
-    cairo_pattern_add_color_stop_rgba(sp2, 1.0, 1.0, 1.0, 1.0, 0.0);
-    cairo_set_source(cr, sp2);
-    cairo_rectangle(cr, px + 12.0, py + 224.0, pw - 24.0, 1.0);
-    cairo_fill(cr);
-    cairo_pattern_destroy(sp2);
-
-    // Footer: Battery & Power Settings...
-    double fy = py + 232.0;
-    if (bar->bat_menu_hover == 3) {
-        draw_rounded_rect(cr, px + 10.0, fy, pw - 20.0, 32.0, 8.0);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-    }
-    draw_text(cr, "Battery & Power Settings...", FONT_UI, 12.5, false,
-              1.0, 1.0, 1.0, bar->bat_menu_hover == 3 ? 1.0 : 0.88,
-              px + 18.0, fy + 16.0, false, true);
-
-    cairo_buffer_apply_to_scene(bar->bat_menu_buffer, bar->bat_menu_scene);
 }
 
 static void bat_anim_apply(aurade_topbar_t *bar) {
@@ -1746,8 +1577,17 @@ void topbar_destroy(aurade_topbar_t *bar) {
         wlr_scene_node_destroy(&bar->bat_menu_blur_node->node);
         bar->bat_menu_blur_node = NULL;
     }
-    if (bar->bat_menu_buffer) wlr_buffer_drop(&bar->bat_menu_buffer->base);
-    if (bar->power_menu_buffer) wlr_buffer_drop(&bar->power_menu_buffer->base);
-    if (bar->buffer) wlr_buffer_drop(&bar->buffer->base);
+    if (bar->bat_menu_nvg_buf) {
+        nvg_buffer_destroy(bar->bat_menu_nvg_buf);
+        bar->bat_menu_nvg_buf = NULL;
+    }
+    if (bar->power_menu_nvg_buf) {
+        nvg_buffer_destroy(bar->power_menu_nvg_buf);
+        bar->power_menu_nvg_buf = NULL;
+    }
+    if (bar->nvg_buf) {
+        nvg_buffer_destroy(bar->nvg_buf);
+        bar->nvg_buf = NULL;
+    }
     free(bar);
 }

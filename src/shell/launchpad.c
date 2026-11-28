@@ -1,10 +1,9 @@
 #include "launchpad.h"
+#include <glib.h>
 #include "dock.h"
 #include "wallpaper.h"
 #include "topbar.h"
 #include "../util/apps.h"
-#include <cairo.h>
-#include <pango/pangocairo.h>
 #include <json-c/json.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include <ctype.h>
@@ -482,105 +481,6 @@ static void trigger_file_search(aurade_launchpad_t *lp) {
 
 /* ---- Text & Icon Drawing Helpers ---------------------------------- */
 
-static void lp_draw_text(cairo_t *cr, const char *text, double size_px, bool bold,
-                         double r, double g, double b, double a,
-                         double x, double y, double max_w, PangoAlignment align, bool shadow) {
-    if (!text) text = "";
-    PangoLayout *layout = pango_cairo_create_layout(cr);
-    PangoFontDescription *fd = pango_font_description_new();
-    pango_font_description_set_family(fd, LP_FONT);
-    pango_font_description_set_weight(fd, bold ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
-    pango_font_description_set_absolute_size(fd, size_px * PANGO_SCALE);
-    pango_layout_set_font_description(layout, fd);
-    pango_layout_set_text(layout, text, -1);
-    if (max_w > 0) {
-        pango_layout_set_width(layout, (int)(max_w * PANGO_SCALE));
-        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-        pango_layout_set_single_paragraph_mode(layout, TRUE);
-    }
-    pango_layout_set_alignment(layout, align);
-
-    if (shadow) {
-        cairo_save(cr);
-        cairo_set_source_rgba(cr, 0, 0, 0, 0.35 * a);
-        cairo_move_to(cr, x, y + 1.0);
-        pango_cairo_show_layout(cr, layout);
-        cairo_new_path(cr);
-        cairo_restore(cr);
-    }
-
-    cairo_save(cr);
-    cairo_set_source_rgba(cr, r, g, b, a);
-    cairo_move_to(cr, x, y);
-    pango_cairo_show_layout(cr, layout);
-    cairo_new_path(cr);
-    cairo_restore(cr);
-
-    pango_font_description_free(fd);
-    g_object_unref(layout);
-}
-
-static void lp_draw_app_icon(cairo_t *cr, desktop_app_t *app, double cx, double cy, double sz, double alpha) {
-    if (app && app->icon_surface) {
-        int iw = cairo_image_surface_get_width(app->icon_surface);
-        int ih = cairo_image_surface_get_height(app->icon_surface);
-        if (iw > 0 && ih > 0) {
-            double sc = fmin(sz / iw, sz / ih);
-            double dw = iw * sc;
-            double dh = ih * sc;
-            cairo_save(cr);
-            cairo_translate(cr, cx - dw * 0.5, cy - dh * 0.5);
-            cairo_scale(cr, sc, sc);
-            cairo_set_source_surface(cr, app->icon_surface, 0, 0);
-            cairo_paint_with_alpha(cr, alpha);
-            cairo_restore(cr);
-            return;
-        }
-    }
-
-    // Fallback rounded app tile
-    cairo_save(cr);
-    draw_rounded_rect(cr, cx - sz * 0.5, cy - sz * 0.5, sz, sz, sz * 0.24);
-    cairo_set_source_rgba(cr, 0.28, 0.56, 0.98, 0.88 * alpha);
-    cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.28 * alpha);
-    cairo_set_line_width(cr, 1.2);
-    cairo_stroke(cr);
-    cairo_restore(cr);
-
-    char init[2] = { (app && app->name[0]) ? (char)toupper((unsigned char)app->name[0]) : 'A', '\0' };
-    lp_draw_text(cr, init, sz * 0.44, true, 1, 1, 1, 0.96 * alpha,
-                 cx - sz * 0.5, cy - sz * 0.26, sz, PANGO_ALIGN_CENTER, false);
-}
-
-static void lp_draw_folder_icon(cairo_t *cr, const lp_folder_t *f, double cx, double cy, double sz, bool dark, double alpha) {
-    double x = cx - sz * 0.5;
-    double y = cy - sz * 0.5;
-    cairo_save(cr);
-    draw_rounded_rect(cr, x, y, sz, sz, sz * 0.24);
-    if (dark) cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14 * alpha);
-    else cairo_set_source_rgba(cr, 0.15, 0.18, 0.24, 0.12 * alpha);
-    cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (dark ? 0.24 : 0.50) * alpha);
-    cairo_set_line_width(cr, 1.2);
-    cairo_stroke(cr);
-    cairo_restore(cr);
-
-    if (!f) return;
-    double pad = sz * 0.15;
-    double gap = sz * 0.08;
-    double mini = (sz - 2.0 * pad - gap) * 0.5;
-    for (int i = 0; i < 4 && i < f->app_count; i++) {
-        int col = i % 2;
-        int row = i / 2;
-        double mcx = x + pad + col * (mini + gap) + mini * 0.5;
-        double mcy = y + pad + row * (mini + gap) + mini * 0.5;
-        lp_draw_app_icon(cr, f->apps[i], mcx, mcy, mini, alpha);
-    }
-}
-
-/* ---- Layout Persistence & Filtering ------------------------------- */
-
 static desktop_app_t *find_app_by_name_or_exec(aurade_launchpad_t *lp, const char *name, const char *exec) {
     if (!lp || !lp->server || !lp->server->apps) return NULL;
     desktop_apps_t *apps = lp->server->apps;
@@ -600,9 +500,6 @@ static void lp_layout_path(char *out, size_t cap) {
 static void lp_free_folders(aurade_launchpad_t *lp) {
     for (int i = 0; i < lp->item_count; i++) {
         if (lp->items[i].type == LP_ITEM_FOLDER && lp->items[i].folder) {
-            if (lp->items[i].folder->preview_surface) {
-                cairo_surface_destroy(lp->items[i].folder->preview_surface);
-            }
             free(lp->items[i].folder);
             lp->items[i].folder = NULL;
         }
@@ -711,12 +608,7 @@ void launchpad_save_layout(aurade_launchpad_t *lp) {
     json_object_put(arr);
 }
 
-static void lp_invalidate_page_cache(aurade_launchpad_t *lp) {
-    if (!lp) return;
-    for (int i = 0; i < 32; i++) {
-        lp->page_cache_valid[i] = false;
-    }
-}
+static void lp_invalidate_page_cache(aurade_launchpad_t *lp) { (void)lp; }
 
 static void filter_items(aurade_launchpad_t *lp) {
     lp_invalidate_page_cache(lp);
@@ -781,30 +673,28 @@ static void launchpad_setup_scene(aurade_launchpad_t *lp) {
         wlr_scene_node_set_enabled(&lp->dim_rect->node, g.window_mode);
     }
 
-    struct wlr_buffer *bg_buf = (lp->server->wallpaper && lp->server->wallpaper->blurred_buffer)
-                                ? &lp->server->wallpaper->blurred_buffer->base : NULL;
-    bool use_bg = !g.window_mode && bg_buf != NULL && (lp->server->config.glass_launchpad.blur > 0.01);
-    if (use_bg) {
-        if (!lp->bg_scene_buffer) lp->bg_scene_buffer = wlr_scene_buffer_create(lp->tree, bg_buf);
-        else wlr_scene_buffer_set_buffer(lp->bg_scene_buffer, bg_buf);
-        if (lp->bg_scene_buffer) {
-            wlr_scene_node_set_enabled(&lp->bg_scene_buffer->node, true);
-            wlr_scene_buffer_set_dest_size(lp->bg_scene_buffer, sw, sh);
-            wlr_scene_node_set_position(&lp->bg_scene_buffer->node, 0, 0);
-        }
-    } else if (lp->bg_scene_buffer) {
+    glass_element_t glp = lp->server ? lp->server->config.glass_launchpad : (glass_element_t){ 0.85, 1.0, false };
+    if (lp->bg_scene_buffer) {
         wlr_scene_node_set_enabled(&lp->bg_scene_buffer->node, false);
     }
 
     if (!lp->win_blur_node) {
-        lp->win_blur_node = wlr_scene_blur_create(lp->tree, (int)g.win_w, (int)g.win_h);
+        lp->win_blur_node = wlr_scene_blur_create(lp->tree, g.window_mode ? (int)g.win_w : sw, g.window_mode ? (int)g.win_h : sh);
     }
     if (lp->win_blur_node) {
         if (g.window_mode) {
             wlr_scene_blur_set_size(lp->win_blur_node, (int)g.win_w, (int)g.win_h);
             wlr_scene_blur_set_corner_radius(lp->win_blur_node, (int)LP_WIN_RADIUS);
             wlr_scene_blur_set_liquid_glass(lp->win_blur_node, lp->server->config.liquid_glass);
+            wlr_scene_blur_set_strength(lp->win_blur_node, (float)glp.blur);
             wlr_scene_node_set_position(&lp->win_blur_node->node, (int)g.win_x, (int)g.win_y);
+            wlr_scene_node_set_enabled(&lp->win_blur_node->node, true);
+        } else if (glp.blur > 0.01) {
+            wlr_scene_blur_set_size(lp->win_blur_node, sw, sh);
+            wlr_scene_blur_set_corner_radius(lp->win_blur_node, 0);
+            wlr_scene_blur_set_liquid_glass(lp->win_blur_node, false);
+            wlr_scene_blur_set_strength(lp->win_blur_node, (float)glp.blur);
+            wlr_scene_node_set_position(&lp->win_blur_node->node, 0, 0);
             wlr_scene_node_set_enabled(&lp->win_blur_node->node, true);
         } else {
             wlr_scene_node_set_enabled(&lp->win_blur_node->node, false);
@@ -816,14 +706,8 @@ static void launchpad_setup_scene(aurade_launchpad_t *lp) {
     int fg_x = g.window_mode ? ((int)floor(g.win_x) - 16) : 0;
     int fg_y = g.window_mode ? ((int)floor(g.win_y) - 16) : 0;
 
-    struct wlr_buffer *fg_buf = lp->buffer ? &lp->buffer->base : NULL;
-    if (!lp->fg_scene_buffer && fg_buf) {
-        lp->fg_scene_buffer = wlr_scene_buffer_create(lp->tree, fg_buf);
-    } else if (lp->fg_scene_buffer && fg_buf) {
-        if (lp->buffer->size_changed) {
-            wlr_scene_buffer_set_buffer(lp->fg_scene_buffer, NULL);
-        }
-        wlr_scene_buffer_set_buffer(lp->fg_scene_buffer, fg_buf);
+    if (!lp->fg_scene_buffer) {
+        lp->fg_scene_buffer = wlr_scene_buffer_create(lp->tree, NULL);
     }
     if (lp->fg_scene_buffer) {
         wlr_scene_node_set_enabled(&lp->fg_scene_buffer->node, true);
@@ -836,8 +720,8 @@ static void launchpad_setup_scene(aurade_launchpad_t *lp) {
         lp->folder_dim_rect = wlr_scene_rect_create(lp->tree, sw, sh, dcol);
         wlr_scene_node_set_enabled(&lp->folder_dim_rect->node, false);
     }
-    if (!lp->folder_scene_buffer && lp->folder_buffer) {
-        lp->folder_scene_buffer = wlr_scene_buffer_create(lp->tree, &lp->folder_buffer->base);
+    if (!lp->folder_scene_buffer) {
+        lp->folder_scene_buffer = wlr_scene_buffer_create(lp->tree, NULL);
         wlr_scene_node_set_enabled(&lp->folder_scene_buffer->node, false);
     }
     if (lp->fg_scene_buffer) wlr_scene_node_raise_to_top(&lp->fg_scene_buffer->node);
@@ -845,71 +729,79 @@ static void launchpad_setup_scene(aurade_launchpad_t *lp) {
     if (lp->folder_scene_buffer) wlr_scene_node_raise_to_top(&lp->folder_scene_buffer->node);
 }
 
-static cairo_surface_t *lp_ensure_page_surface(aurade_launchpad_t *lp, int p, const lp_geom_t *g,
-                                               bool dark, double tr, double tg, double tb) {
-    if (p < 0 || p >= 32) return NULL;
-    int cw = (int)ceil(g->grid_w) + 16;
-    int ch = (int)ceil(g->grid_h) + 16;
-    if (cw < 1) cw = 1;
-    if (ch < 1) ch = 1;
-
-    if (lp->page_cache_w != cw || lp->page_cache_h != ch ||
-        lp->page_cache_window_mode != g->window_mode || lp->page_cache_dark != dark) {
-        lp_invalidate_page_cache(lp);
-        lp->page_cache_w = cw;
-        lp->page_cache_h = ch;
-        lp->page_cache_window_mode = g->window_mode;
-        lp->page_cache_dark = dark;
+static void nvg_lp_draw_app_icon(NVGcontext *vg, desktop_app_t *app, float cx, float cy, float sz, float alpha) {
+    if (!app) return;
+    int img = app->icon_surface ? nvg_image_from_aura(vg, app->icon_surface) : 0;
+    float x = cx - sz * 0.5f;
+    float y = cy - sz * 0.5f;
+    if (img > 0) {
+        NVGpaint ip = nvgImagePattern(vg, x, y, sz, sz, 0.0f, img, alpha);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, x, y, sz, sz, sz * 0.22f);
+        nvgFillPaint(vg, ip);
+        nvgFill(vg);
+    } else {
+        NVGpaint bg = nvgLinearGradient(vg, x, y, x, y + sz,
+                                        nvgRGBAf(0.28f, 0.44f, 0.86f, 0.94f * alpha),
+                                        nvgRGBAf(0.18f, 0.26f, 0.54f, 0.94f * alpha));
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, x, y, sz, sz, sz * 0.24f);
+        nvgFillPaint(vg, bg);
+        nvgFill(vg);
+        char init[2] = { app->name[0] ? app->name[0] : 'A', '\0' };
+        nvg_draw_text(vg, init, sz * 0.42f, true, 1.0f, 1.0f, 1.0f, 0.96f * alpha, cx, cy, true, true);
     }
+}
 
-    if (lp->page_cache_valid[p] && lp->page_cache[p] &&
-        cairo_image_surface_get_width(lp->page_cache[p]) == cw &&
-        cairo_image_surface_get_height(lp->page_cache[p]) == ch) {
-        return lp->page_cache[p];
+static void nvg_lp_draw_folder_icon(NVGcontext *vg, lp_folder_t *f, float cx, float cy, float sz, bool dark, float alpha) {
+    if (!f) return;
+    float x = cx - sz * 0.5f;
+    float y = cy - sz * 0.5f;
+    float r = sz * 0.24f;
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, x, y, sz, sz, r);
+    nvgFillColor(vg, dark ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f * alpha) : nvgRGBAf(0.10f, 0.12f, 0.18f, 0.12f * alpha));
+    nvgFill(vg);
+    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (dark ? 0.24f : 0.45f) * alpha));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
+
+    float pad = sz * 0.13f;
+    float inner = sz - pad * 2.0f;
+    float gap = inner * 0.08f;
+    float cell = (inner - gap * 2.0f) / 3.0f;
+    int max_n = f->app_count < 9 ? f->app_count : 9;
+    for (int i = 0; i < max_n; i++) {
+        int rr = i / 3;
+        int cc = i % 3;
+        float icx = x + pad + cc * (cell + gap) + cell * 0.5f;
+        float icy = y + pad + rr * (cell + gap) + cell * 0.5f;
+        nvg_lp_draw_app_icon(vg, f->apps[i], icx, icy, cell, alpha);
     }
+}
 
-    if (!lp->page_cache[p] ||
-        cairo_image_surface_get_width(lp->page_cache[p]) != cw ||
-        cairo_image_surface_get_height(lp->page_cache[p]) != ch) {
-        if (lp->page_cache[p]) cairo_surface_destroy(lp->page_cache[p]);
-        lp->page_cache[p] = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, cw, ch);
-    }
-
-    cairo_t *pcr = cairo_create(lp->page_cache[p]);
-    cairo_set_operator(pcr, CAIRO_OPERATOR_CLEAR);
-    cairo_paint(pcr);
-    cairo_set_operator(pcr, CAIRO_OPERATOR_OVER);
-    cairo_translate(pcr, 8.0 - g->grid_x, 8.0 - g->grid_y);
-
-    int start = p * g->per_page;
-    int end = start + g->per_page;
-    if (end > lp->filtered_count) end = lp->filtered_count;
-    for (int idx = start; idx < end; idx++) {
-        int local = idx - start;
-        int row = local / g->cols;
-        int col = local % g->cols;
-        double cx = g->grid_x + (col + 0.5) * g->cell_w;
-        double cy = g->grid_y + row * g->cell_h + g->cell_h * 0.42;
-        double item_a = (lp->is_dragging && !lp->drag_from_folder && idx == lp->drag_source_idx) ? 0.16 : 1.0;
-        if (lp->filtered_items[idx].type == LP_ITEM_FOLDER) {
-            lp_draw_folder_icon(pcr, lp->filtered_items[idx].folder, cx, cy, g->icon_sz, dark, item_a);
-            lp_draw_text(pcr, lp->filtered_items[idx].folder->name, 12.0, false, tr, tg, tb, 0.94 * item_a,
-                         cx - g->cell_w * 0.46, cy + g->icon_sz * 0.5 + 10.0, g->cell_w * 0.92,
-                         PANGO_ALIGN_CENTER, !g->window_mode);
-        } else if (lp->filtered_items[idx].app) {
-            lp_draw_app_icon(pcr, lp->filtered_items[idx].app, cx, cy, g->icon_sz, item_a);
-            lp_draw_text(pcr, lp->filtered_items[idx].app->name, 12.0, false, tr, tg, tb, 0.94 * item_a,
-                         cx - g->cell_w * 0.46, cy + g->icon_sz * 0.5 + 10.0, g->cell_w * 0.92,
-                         PANGO_ALIGN_CENTER, !g->window_mode);
+static void nvg_lp_draw_centered_label(NVGcontext *vg, const char *text, float size, bool bold,
+                                       float r, float g, float b, float a,
+                                       float cx, float y, float max_w, bool shadow) {
+    if (!text || !*text) return;
+    float tw = nvg_text_width(vg, text, size, bold);
+    if (tw <= max_w) {
+        if (shadow) {
+            nvg_draw_text_shadowed(vg, text, size, bold, r, g, b, a, 0.55f * a, cx, y, true, true);
+        } else {
+            nvg_draw_text(vg, text, size, bold, r, g, b, a, cx, y, true, true);
         }
+    } else {
+        if (shadow) {
+            nvg_draw_text_clamped(vg, text, size, bold, 0.0f, 0.0f, 0.0f, 0.55f * a,
+                                  cx - max_w * 0.5f, y + 1.0f, max_w);
+        }
+        nvg_draw_text_clamped(vg, text, size, bold, r, g, b, a, cx - max_w * 0.5f, y, max_w);
     }
-    cairo_destroy(pcr);
-    lp->page_cache_valid[p] = true;
-    return lp->page_cache[p];
 }
 
 void launchpad_render(aurade_launchpad_t *lp) {
-    if (!lp || !lp->buffer || !lp->buffer->cr) return;
+    if (!lp) return;
     lp->needs_render = false;
     int sw = lp->screen_width > 0 ? lp->screen_width : 1920;
     int sh = lp->screen_height > 0 ? lp->screen_height : 1080;
@@ -921,377 +813,283 @@ void launchpad_render(aurade_launchpad_t *lp) {
     double off_x = g.window_mode ? (floor(g.win_x) - 16.0) : 0.0;
     double off_y = g.window_mode ? (floor(g.win_y) - 16.0) : 0.0;
 
-    if (lp->buffer->width != fg_w || lp->buffer->height != fg_h) {
-        cairo_buffer_resize(lp->buffer, fg_w, fg_h);
-    }
-
     bool dark = lp_is_dark(lp);
 
-    // Text colors
-    double tr = dark ? 1.0 : 0.10;
-    double tg = dark ? 1.0 : 0.12;
-    double tb = dark ? 1.0 : 0.16;
+    if (nvg_renderer_available() && lp->fg_scene_buffer) {
+        if (!lp->nvg_buf) {
+            lp->nvg_buf = nvg_buffer_create(fg_w, fg_h);
+        } else if (lp->nvg_buf->width != fg_w || lp->nvg_buf->height != fg_h) {
+            nvg_buffer_resize(lp->nvg_buf, fg_w, fg_h);
+        }
+        NVGcontext *vg = lp->nvg_buf ? nvg_buffer_begin(lp->nvg_buf) : NULL;
+        if (vg) {
+            float tr = dark ? 1.0f : 0.10f;
+            float tg = dark ? 1.0f : 0.12f;
+            float tb = dark ? 1.0f : 0.16f;
 
-    cairo_t *cr = lp->buffer->cr;
+            nvgSave(vg);
+            nvgTranslate(vg, (float)-off_x, (float)-off_y);
 
-    if (!lp->search_query[0]) {
-        if (!lp->chrome_cache_valid || !lp->chrome_cache ||
-            lp->chrome_cache_w != fg_w || lp->chrome_cache_h != fg_h ||
-            lp->chrome_cache_window_mode != g.window_mode ||
-            lp->chrome_cache_dark != dark ||
-            lp->chrome_cache_hover_theme != lp->hover_theme_btn) {
-            if (!lp->chrome_cache ||
-                cairo_image_surface_get_width(lp->chrome_cache) != fg_w ||
-                cairo_image_surface_get_height(lp->chrome_cache) != fg_h) {
-                if (lp->chrome_cache) cairo_surface_destroy(lp->chrome_cache);
-                lp->chrome_cache = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, fg_w, fg_h);
-            }
-            cairo_t *ccr = cairo_create(lp->chrome_cache);
-            cairo_set_operator(ccr, CAIRO_OPERATOR_CLEAR);
-            cairo_paint(ccr);
-            cairo_set_operator(ccr, CAIRO_OPERATOR_OVER);
-            cairo_translate(ccr, -off_x, -off_y);
-
+            // 1. Background / Window container
             if (g.window_mode) {
-                for (int s = 3; s >= 1; s--) {
-                    draw_rounded_rect(ccr, g.win_x - s * 2.0, g.win_y - s + 4.0 * s,
-                                      g.win_w + s * 4.0, g.win_h + s * 3.0, LP_WIN_RADIUS + s * 2.0);
-                    cairo_set_source_rgba(ccr, 0, 0, 0, 0.11);
-                    cairo_fill(ccr);
-                }
-                draw_rounded_rect(ccr, g.win_x, g.win_y, g.win_w, g.win_h, LP_WIN_RADIUS);
-                cairo_pattern_t *pat = cairo_pattern_create_linear(g.win_x, g.win_y, g.win_x, g.win_y + g.win_h);
-                if (dark) {
-                    cairo_pattern_add_color_stop_rgba(pat, 0.0, 0.10, 0.11, 0.16, 0.72);
-                    cairo_pattern_add_color_stop_rgba(pat, 0.5, 0.08, 0.09, 0.13, 0.76);
-                    cairo_pattern_add_color_stop_rgba(pat, 1.0, 0.06, 0.07, 0.11, 0.82);
-                } else {
-                    cairo_pattern_add_color_stop_rgba(pat, 0.0, 0.99, 0.99, 1.0, 0.76);
-                    cairo_pattern_add_color_stop_rgba(pat, 1.0, 0.92, 0.94, 0.98, 0.84);
-                }
-                cairo_set_source(ccr, pat);
-                cairo_fill_preserve(ccr);
-                cairo_pattern_destroy(pat);
+                nvg_draw_drop_shadow(vg, (float)g.win_x, (float)g.win_y, (float)g.win_w, (float)g.win_h,
+                                     (float)LP_WIN_RADIUS, 12.0f, 0.34f);
+                NVGpaint bg = nvgLinearGradient(vg, (float)g.win_x, (float)g.win_y,
+                                                (float)g.win_x, (float)(g.win_y + g.win_h),
+                                                dark ? nvgRGBAf(0.10f, 0.11f, 0.16f, 0.76f)
+                                                     : nvgRGBAf(0.99f, 0.99f, 1.0f, 0.78f),
+                                                dark ? nvgRGBAf(0.06f, 0.07f, 0.11f, 0.84f)
+                                                     : nvgRGBAf(0.92f, 0.94f, 0.98f, 0.85f));
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, (float)g.win_x, (float)g.win_y, (float)g.win_w, (float)g.win_h, (float)LP_WIN_RADIUS);
+                nvgFillPaint(vg, bg);
+                nvgFill(vg);
+                nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, dark ? 0.20f : 0.72f));
+                nvgStrokeWidth(vg, 1.2f);
+                nvgStroke(vg);
 
-                // Outer border + inner top specular rim
-                cairo_set_source_rgba(ccr, 1.0, 1.0, 1.0, dark ? 0.20 : 0.75);
-                cairo_set_line_width(ccr, 1.2);
-                cairo_stroke(ccr);
-
-                // Subtle hairline divider below search/header bar
-                double div_y = g.search_y + g.search_h + 11.0;
-                cairo_move_to(ccr, g.win_x + 22.0, div_y);
-                cairo_line_to(ccr, g.win_x + g.win_w - 22.0, div_y);
-                cairo_set_source_rgba(ccr, tr, tg, tb, dark ? 0.07 : 0.08);
-                cairo_set_line_width(ccr, 1.0);
-                cairo_stroke(ccr);
+                if (!lp->search_query[0]) {
+                    float div_y = (float)(g.search_y + g.search_h + 11.0);
+                    nvgBeginPath(vg);
+                    nvgMoveTo(vg, (float)(g.win_x + 22.0), div_y);
+                    nvgLineTo(vg, (float)(g.win_x + g.win_w - 22.0), div_y);
+                    nvgStrokeColor(vg, nvgRGBAf(tr, tg, tb, dark ? 0.07f : 0.08f));
+                    nvgStrokeWidth(vg, 1.0f);
+                    nvgStroke(vg);
+                }
             } else {
                 glass_element_t glp = lp->server ? lp->server->config.glass_launchpad : (glass_element_t){ 0.85, 1.0, false };
-                if (!lp->server || glp.blur <= 0.01 || !lp->server->wallpaper || !lp->server->wallpaper->blurred_buffer) {
-                    cairo_set_source_rgba(ccr, dark ? 0.04 : 0.86, dark ? 0.05 : 0.88, dark ? 0.09 : 0.93, glp.opacity);
+                nvgBeginPath(vg);
+                nvgRect(vg, 0.0f, 0.0f, (float)sw, (float)sh);
+                if (!lp->server || glp.blur <= 0.01) {
+                    nvgFillColor(vg, nvgRGBAf(dark ? 0.04f : 0.86f, dark ? 0.05f : 0.88f, dark ? 0.09f : 0.93f, (float)glp.opacity));
                 } else {
-                    cairo_set_source_rgba(ccr, dark ? 0.02 : 0.95, dark ? 0.03 : 0.96, dark ? 0.06 : 0.98, dark ? 0.36 : 0.25);
+                    nvgFillColor(vg, nvgRGBAf(dark ? 0.02f : 0.95f, dark ? 0.03f : 0.96f, dark ? 0.06f : 0.98f, dark ? 0.50f : 0.34f));
                 }
-                cairo_paint(ccr);
+                nvgFill(vg);
             }
 
-            draw_rounded_rect(ccr, g.search_x, g.search_y, g.search_w, g.search_h, g.search_h * 0.5);
-            cairo_set_source_rgba(ccr, dark ? 1.0 : 0.10, dark ? 1.0 : 0.12, dark ? 1.0 : 0.18,
-                                  dark ? 0.09 : 0.07);
-            cairo_fill_preserve(ccr);
-            cairo_set_source_rgba(ccr, dark ? 1.0 : 0.20, dark ? 1.0 : 0.25, dark ? 1.0 : 0.35, 0.18);
-            cairo_set_line_width(ccr, 1.0);
-            cairo_stroke(ccr);
+            // 2. Search Bar
+            bool has_q = (lp->search_query[0] != '\0');
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, (float)g.search_x, (float)g.search_y, (float)g.search_w, (float)g.search_h, (float)(g.search_h * 0.5));
+            nvgFillColor(vg, nvgRGBAf(dark ? 1.0f : 0.10f, dark ? 1.0f : 0.12f, dark ? 1.0f : 0.18f,
+                                      dark ? (has_q ? 0.10f : 0.09f) : (has_q ? 0.08f : 0.07f)));
+            nvgFill(vg);
+            nvgStrokeColor(vg, nvgRGBAf(dark ? 1.0f : 0.20f, dark ? 1.0f : 0.25f, dark ? 1.0f : 0.35f, has_q ? 0.35f : 0.18f));
+            nvgStrokeWidth(vg, 1.0f);
+            nvgStroke(vg);
 
-            cairo_save(ccr);
-            double mx = g.search_x + 18.0;
-            double my = g.search_y + g.search_h * 0.5;
-            cairo_new_sub_path(ccr);
-            cairo_arc(ccr, mx - 1.5, my - 1.5, 5.5, 0, 2.0 * M_PI);
-            cairo_move_to(ccr, mx + 2.5, my + 2.5);
-            cairo_line_to(ccr, mx + 6.5, my + 6.5);
-            cairo_set_source_rgba(ccr, tr, tg, tb, 0.55);
-            cairo_set_line_width(ccr, 1.6);
-            cairo_set_line_cap(ccr, CAIRO_LINE_CAP_ROUND);
-            cairo_stroke(ccr);
-            cairo_restore(ccr);
+            float mx = (float)(g.search_x + 18.0);
+            float my = (float)(g.search_y + g.search_h * 0.5);
+            nvg_draw_search_icon(vg, mx, my, 12.0f, nvgRGBAf(tr, tg, tb, 0.55f));
 
-            lp_draw_text(ccr, "Search apps & files...", 13.5, false, tr, tg, tb, 0.48,
-                         g.search_x + 34.0, g.search_y + (g.search_h - 16.5) * 0.5,
-                         g.search_w - 50.0, PANGO_ALIGN_LEFT, false);
-
-            cairo_destroy(ccr);
-            lp->chrome_cache_valid = true;
-            lp->chrome_cache_w = fg_w;
-            lp->chrome_cache_h = fg_h;
-            lp->chrome_cache_window_mode = g.window_mode;
-            lp->chrome_cache_dark = dark;
-            lp->chrome_cache_hover_theme = lp->hover_theme_btn;
-        }
-
-        cairo_save(cr);
-        cairo_translate(cr, -off_x, -off_y);
-        cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-        cairo_set_source_surface(cr, lp->chrome_cache, off_x, off_y);
-        cairo_paint(cr);
-        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-    } else {
-        cairo_buffer_clear(lp->buffer);
-        cairo_save(cr);
-        cairo_translate(cr, -off_x, -off_y);
-
-        // 1. Background / Window Container
-        if (g.window_mode) {
-            // Soft drop shadow
-            for (int s = 3; s >= 1; s--) {
-                draw_rounded_rect(cr, g.win_x - s * 2.0, g.win_y - s + 4.0 * s,
-                                  g.win_w + s * 4.0, g.win_h + s * 3.0, LP_WIN_RADIUS + s * 2.0);
-                cairo_set_source_rgba(cr, 0, 0, 0, 0.10);
-                cairo_fill(cr);
-            }
-            draw_rounded_rect(cr, g.win_x, g.win_y, g.win_w, g.win_h, LP_WIN_RADIUS);
-            cairo_pattern_t *pat = cairo_pattern_create_linear(g.win_x, g.win_y, g.win_x, g.win_y + g.win_h);
-            if (dark) {
-                cairo_pattern_add_color_stop_rgba(pat, 0.0, 0.11, 0.12, 0.16, 0.78);
-                cairo_pattern_add_color_stop_rgba(pat, 1.0, 0.08, 0.09, 0.12, 0.84);
+            if (!has_q) {
+                nvg_draw_text_clamped(vg, "Search apps & files...", 13.5f, false, tr, tg, tb, 0.48f,
+                                      (float)(g.search_x + 34.0), my, (float)(g.search_w - 50.0));
             } else {
-                cairo_pattern_add_color_stop_rgba(pat, 0.0, 0.98, 0.98, 1.0, 0.80);
-                cairo_pattern_add_color_stop_rgba(pat, 1.0, 0.93, 0.95, 0.98, 0.86);
+                char qbuf[80];
+                snprintf(qbuf, sizeof(qbuf), "%s|", lp->search_query);
+                nvg_draw_text_clamped(vg, qbuf, 14.0f, false, tr, tg, tb, 0.96f,
+                                      (float)(g.search_x + 34.0), my, (float)(g.search_w - 64.0));
+
+                nvgBeginPath(vg);
+                nvgCircle(vg, (float)g.clear_x, (float)g.clear_y, (float)g.clear_r);
+                nvgFillColor(vg, nvgRGBAf(tr, tg, tb, lp->hover_clear_btn ? 0.28f : 0.15f));
+                nvgFill(vg);
+                nvgBeginPath(vg);
+                nvgMoveTo(vg, (float)(g.clear_x - 3.5), (float)(g.clear_y - 3.5));
+                nvgLineTo(vg, (float)(g.clear_x + 3.5), (float)(g.clear_y + 3.5));
+                nvgMoveTo(vg, (float)(g.clear_x + 3.5), (float)(g.clear_y - 3.5));
+                nvgLineTo(vg, (float)(g.clear_x - 3.5), (float)(g.clear_y + 3.5));
+                nvgStrokeColor(vg, nvgRGBAf(tr, tg, tb, 0.85f));
+                nvgStrokeWidth(vg, 1.4f);
+                nvgStroke(vg);
             }
-            cairo_set_source(cr, pat);
-            cairo_fill_preserve(cr);
-            cairo_pattern_destroy(pat);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, dark ? 0.16 : 0.65);
-            cairo_set_line_width(cr, 1.2);
-            cairo_stroke(cr);
-        } else {
-            glass_element_t glp = lp->server ? lp->server->config.glass_launchpad : (glass_element_t){ 0.85, 1.0, false };
-            if (!lp->server || glp.blur <= 0.01 || !lp->server->wallpaper || !lp->server->wallpaper->blurred_buffer) {
-                cairo_set_source_rgba(cr, dark ? 0.04 : 0.86, dark ? 0.05 : 0.88, dark ? 0.09 : 0.93, glp.opacity);
-            } else {
-                cairo_set_source_rgba(cr, dark ? 0.02 : 0.95, dark ? 0.03 : 0.96, dark ? 0.06 : 0.98, dark ? 0.36 : 0.25);
-            }
-            cairo_paint(cr);
-        }
 
-        // 2. Search Bar
-        draw_rounded_rect(cr, g.search_x, g.search_y, g.search_w, g.search_h, g.search_h * 0.5);
-        cairo_set_source_rgba(cr, dark ? 1.0 : 0.10, dark ? 1.0 : 0.12, dark ? 1.0 : 0.18,
-                              dark ? 0.10 : 0.08);
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, dark ? 1.0 : 0.20, dark ? 1.0 : 0.25, dark ? 1.0 : 0.35, 0.35);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
+            // 3. Content
+            if (has_q) {
+                int calc_offset = g.has_calc ? 1 : 0;
+                if (g.has_calc) {
+                    nvg_draw_text(vg, "CALCULATOR", 11.0f, true, tr, tg, tb, 0.52f,
+                                  (float)g.grid_x, (float)(g.grid_y + 6.0), false, true);
+                    bool csel = (lp->search_sel_idx == 0 || lp->search_sel_idx == -1);
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, (float)g.grid_x, (float)g.calc_y, (float)g.grid_w, (float)g.calc_h, 14.0f);
+                    nvgFillColor(vg, nvgRGBAf(0.28f, 0.56f, 1.0f, csel ? 0.26f : 0.14f));
+                    nvgFill(vg);
+                    nvgStrokeColor(vg, nvgRGBAf(0.45f, 0.72f, 1.0f, csel ? 0.55f : 0.22f));
+                    nvgStrokeWidth(vg, 1.0f);
+                    nvgStroke(vg);
 
-        // Search magnifying glass icon
-        cairo_save(cr);
-        double mx = g.search_x + 18.0;
-        double my = g.search_y + g.search_h * 0.5;
-        cairo_new_sub_path(cr);
-        cairo_arc(cr, mx - 1.5, my - 1.5, 5.5, 0, 2.0 * M_PI);
-        cairo_move_to(cr, mx + 2.5, my + 2.5);
-        cairo_line_to(cr, mx + 6.5, my + 6.5);
-        cairo_set_source_rgba(cr, tr, tg, tb, 0.55);
-        cairo_set_line_width(cr, 1.6);
-        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-        cairo_stroke(cr);
-        cairo_restore(cr);
+                    float bx = (float)(g.grid_x + 12.0);
+                    float by = (float)(g.calc_y + (g.calc_h - 32.0) * 0.5);
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, bx, by, 32.0f, 32.0f, 9.0f);
+                    nvgFillColor(vg, nvgRGBAf(0.22f, 0.52f, 0.98f, 0.90f));
+                    nvgFill(vg);
+                    nvg_draw_text(vg, "=", 18.0f, true, 1.0f, 1.0f, 1.0f, 0.98f, bx + 16.0f, by + 16.0f, true, true);
 
-        char qbuf[80];
-        snprintf(qbuf, sizeof(qbuf), "%s|", lp->search_query);
-        lp_draw_text(cr, qbuf, 14.0, false, tr, tg, tb, 0.96,
-                     g.search_x + 34.0, g.search_y + (g.search_h - 17.0) * 0.5,
-                     g.search_w - 64.0, PANGO_ALIGN_LEFT, false);
-
-        // Clear button
-        cairo_save(cr);
-        cairo_new_sub_path(cr);
-        cairo_arc(cr, g.clear_x, g.clear_y, g.clear_r, 0, 2.0 * M_PI);
-        cairo_set_source_rgba(cr, tr, tg, tb, lp->hover_clear_btn ? 0.28 : 0.15);
-        cairo_fill(cr);
-        cairo_move_to(cr, g.clear_x - 3.5, g.clear_y - 3.5);
-        cairo_line_to(cr, g.clear_x + 3.5, g.clear_y + 3.5);
-        cairo_move_to(cr, g.clear_x + 3.5, g.clear_y - 3.5);
-        cairo_line_to(cr, g.clear_x - 3.5, g.clear_y + 3.5);
-        cairo_set_source_rgba(cr, tr, tg, tb, 0.85);
-        cairo_set_line_width(cr, 1.4);
-        cairo_stroke(cr);
-        cairo_restore(cr);
-    }
-
-    // 4. Content: Search Results (Calculator + Apps + Files) OR Paginated Grid
-    if (lp->search_query[0]) {
-        int calc_offset = g.has_calc ? 1 : 0;
-
-        if (g.has_calc) {
-            lp_draw_text(cr, "CALCULATOR", 11.0, true, tr, tg, tb, 0.52,
-                         g.grid_x, g.grid_y, g.grid_w, PANGO_ALIGN_LEFT, false);
-            bool csel = (lp->search_sel_idx == 0 || lp->search_sel_idx == -1);
-            draw_rounded_rect(cr, g.grid_x, g.calc_y, g.grid_w, g.calc_h, 14.0);
-            cairo_set_source_rgba(cr, 0.28, 0.56, 1.0, csel ? 0.26 : 0.14);
-            cairo_fill_preserve(cr);
-            cairo_set_source_rgba(cr, 0.45, 0.72, 1.0, csel ? 0.55 : 0.22);
-            cairo_set_line_width(cr, 1.0);
-            cairo_stroke(cr);
-
-            // Badge '='
-            draw_rounded_rect(cr, g.grid_x + 12.0, g.calc_y + (g.calc_h - 32.0) * 0.5, 32.0, 32.0, 9.0);
-            cairo_set_source_rgba(cr, 0.22, 0.52, 0.98, 0.90);
-            cairo_fill(cr);
-            lp_draw_text(cr, "=", 18.0, true, 1.0, 1.0, 1.0, 0.98,
-                         g.grid_x + 12.0, g.calc_y + (g.calc_h - 24.0) * 0.5, 32.0, PANGO_ALIGN_CENTER, false);
-
-            char disp[160];
-            snprintf(disp, sizeof(disp), "%s  =  %s", lp->search_query, g.calc_result);
-            lp_draw_text(cr, disp, 16.5, true, tr, tg, tb, 0.98,
-                         g.grid_x + 56.0, g.calc_y + (g.calc_h - 22.0) * 0.5, g.grid_w - 210.0, PANGO_ALIGN_LEFT, false);
-            lp_draw_text(cr, "Enter or click to copy", 11.5, false, tr, tg, tb, 0.55,
-                         g.grid_x + g.grid_w - 155.0, g.calc_y + (g.calc_h - 15.0) * 0.5, 143.0, PANGO_ALIGN_RIGHT, false);
-        }
-
-        // Section: APPS
-        lp_draw_text(cr, "APPLICATIONS", 11.0, true, tr, tg, tb, 0.52,
-                     g.grid_x, g.has_calc ? (g.apps_y - 20.0) : g.grid_y, g.grid_w, PANGO_ALIGN_LEFT, false);
-
-        int shown_apps = lp->filtered_count;
-        if (shown_apps > g.max_search_apps) shown_apps = g.max_search_apps;
-        int cols = g.cols;
-        double cw = g.grid_w / cols;
-        double ch = 92.0;
-
-        if (shown_apps == 0) {
-            lp_draw_text(cr, "No matching apps", 13.0, false, tr, tg, tb, 0.45,
-                         g.grid_x, g.apps_y + 20.0, g.grid_w, PANGO_ALIGN_LEFT, false);
-        } else {
-            for (int i = 0; i < shown_apps; i++) {
-                int r = i / cols;
-                int c = i % cols;
-                double bx = g.grid_x + c * cw;
-                double by = g.apps_y + r * ch;
-                int gidx = calc_offset + i;
-                bool sel = (gidx == lp->search_sel_idx || i == lp->hovered_index);
-                if (sel) {
-                    draw_rounded_rect(cr, bx + 4.0, by + 2.0, cw - 8.0, ch - 4.0, 14.0);
-                    cairo_set_source_rgba(cr, 0.28, 0.56, 1.0, (gidx == lp->search_sel_idx) ? 0.34 : 0.18);
-                    cairo_fill(cr);
+                    char disp[160];
+                    snprintf(disp, sizeof(disp), "%s  =  %s", lp->search_query, g.calc_result);
+                    nvg_draw_text_clamped(vg, disp, 16.5f, true, tr, tg, tb, 0.98f,
+                                          (float)(g.grid_x + 56.0), (float)(g.calc_y + g.calc_h * 0.5), (float)(g.grid_w - 210.0));
+                    nvg_draw_text(vg, "Enter or click to copy", 11.5f, false, tr, tg, tb, 0.55f,
+                                  (float)(g.grid_x + g.grid_w - 78.0), (float)(g.calc_y + g.calc_h * 0.5), true, true);
                 }
-                double isz = sel ? 52.0 : 48.0;
-                lp_draw_app_icon(cr, lp->filtered_items[i].app, bx + cw * 0.5, by + 34.0, isz, 1.0);
-                lp_draw_text(cr, lp->filtered_items[i].app->name, 11.5, sel, tr, tg, tb, 0.94,
-                             bx + 4.0, by + 66.0, cw - 8.0, PANGO_ALIGN_CENTER, !g.window_mode);
-            }
-        }
 
-        // Section: FILES
-        lp_draw_text(cr, "FILES & FOLDERS", 11.0, true, tr, tg, tb, 0.52,
-                     g.grid_x, g.files_y - 20.0, g.grid_w, PANGO_ALIGN_LEFT, false);
+                nvg_draw_text(vg, "APPLICATIONS", 11.0f, true, tr, tg, tb, 0.52f,
+                              (float)g.grid_x, (float)((g.has_calc ? (g.apps_y - 20.0) : g.grid_y) + 6.0), false, true);
 
-        pthread_mutex_lock(&lp->file_lock);
-        int fcnt = lp->file_count;
-        if (fcnt > g.max_search_files) fcnt = g.max_search_files;
-        if (fcnt == 0) {
-            lp_draw_text(cr, "No matching files in ~/Desktop, ~/Documents, ~/Downloads...", 12.5,
-                         false, tr, tg, tb, 0.42, g.grid_x, g.files_y + 6.0, g.grid_w, PANGO_ALIGN_LEFT, false);
-        } else {
-            for (int i = 0; i < fcnt; i++) {
-                double ry = g.files_y + i * g.files_row_h;
-                int global_idx = calc_offset + shown_apps + i;
-                bool sel = (global_idx == lp->search_sel_idx || i == lp->hovered_file_idx);
-                if (sel) {
-                    draw_rounded_rect(cr, g.grid_x, ry, g.grid_w, g.files_row_h - 3.0, 10.0);
-                    cairo_set_source_rgba(cr, 0.28, 0.56, 1.0, (global_idx == lp->search_sel_idx) ? 0.32 : 0.16);
-                    cairo_fill(cr);
-                }
-                // File / folder badge
-                cairo_save(cr);
-                draw_rounded_rect(cr, g.grid_x + 8.0, ry + 6.0, 20.0, 20.0, 5.0);
-                if (lp->file_results[i].is_dir) cairo_set_source_rgba(cr, 0.32, 0.68, 1.0, 0.88);
-                else cairo_set_source_rgba(cr, tr, tg, tb, 0.22);
-                cairo_fill(cr);
-                cairo_restore(cr);
+                int shown_apps = lp->filtered_count;
+                if (shown_apps > g.max_search_apps) shown_apps = g.max_search_apps;
+                int cols = g.cols;
+                double cw = g.grid_w / cols;
+                double ch = 92.0;
 
-                lp_draw_text(cr, lp->file_results[i].name, 12.5, true, tr, tg, tb, 0.95,
-                             g.grid_x + 36.0, ry + 8.0, g.grid_w * 0.42, PANGO_ALIGN_LEFT, false);
-                lp_draw_text(cr, lp->file_results[i].display_path, 11.5, false, tr, tg, tb, 0.55,
-                             g.grid_x + g.grid_w * 0.46, ry + 9.0, g.grid_w * 0.52 - 10.0, PANGO_ALIGN_RIGHT, false);
-            }
-        }
-        pthread_mutex_unlock(&lp->file_lock);
-    } else {
-        // Paginated Grid of Apps & Folders
-        cairo_save(cr);
-        cairo_rectangle(cr, g.grid_x - 8.0, g.grid_y - 8.0, g.grid_w + 16.0, g.grid_h + 16.0);
-        cairo_clip(cr);
-
-        for (int p = 0; p < lp->total_pages; p++) {
-            double page_off = ((double)p - lp->page_scroll) * (g.grid_w + 60.0);
-            if (fabs(page_off) > g.grid_w + 80.0) continue;
-
-            int start = p * g.per_page;
-            int end = start + g.per_page;
-            if (end > lp->filtered_count) end = lp->filtered_count;
-
-            for (int idx = start; idx < end; idx++) {
-                bool hov = (idx == lp->hovered_index);
-                bool drop_tgt = (lp->is_dragging && idx == lp->drop_target_idx &&
-                                 (lp->drop_action == DROP_TARGET_FOLDER_CREATE ||
-                                  lp->drop_action == DROP_TARGET_FOLDER_INSERT));
-                if (!hov && !drop_tgt) continue;
-                int local = idx - start;
-                int row = local / g.cols;
-                int col = local % g.cols;
-                double cx = g.grid_x + page_off + (col + 0.5) * g.cell_w;
-                if (drop_tgt) {
-                    double cy = g.grid_y + row * g.cell_h + g.cell_h * 0.42;
-                    double rsz = g.icon_sz + 18.0;
-                    draw_rounded_rect(cr, cx - rsz * 0.5, cy - rsz * 0.5, rsz, rsz, rsz * 0.24);
-                    cairo_set_source_rgba(cr, 0.35, 0.65, 1.0, 0.22);
-                    cairo_fill_preserve(cr);
-                    cairo_set_source_rgba(cr, 0.45, 0.75, 1.0, 0.78);
-                    cairo_set_line_width(cr, 1.8);
-                    cairo_stroke(cr);
+                if (shown_apps == 0) {
+                    nvg_draw_text(vg, "No matching apps", 13.0f, false, tr, tg, tb, 0.45f,
+                                  (float)g.grid_x, (float)(g.apps_y + 26.0), false, true);
                 } else {
-                    draw_rounded_rect(cr, cx - g.cell_w * 0.44, g.grid_y + row * g.cell_h + 4.0,
-                                      g.cell_w * 0.88, g.cell_h - 8.0, 16.0);
-                    cairo_set_source_rgba(cr, tr, tg, tb, 0.11);
-                    cairo_fill(cr);
+                    for (int i = 0; i < shown_apps; i++) {
+                        int r = i / cols;
+                        int c = i % cols;
+                        float bx = (float)(g.grid_x + c * cw);
+                        float by = (float)(g.apps_y + r * ch);
+                        int gidx = calc_offset + i;
+                        bool sel = (gidx == lp->search_sel_idx || i == lp->hovered_index);
+                        if (sel) {
+                            nvgBeginPath(vg);
+                            nvgRoundedRect(vg, bx + 4.0f, by + 2.0f, (float)cw - 8.0f, (float)ch - 4.0f, 14.0f);
+                            nvgFillColor(vg, nvgRGBAf(0.28f, 0.56f, 1.0f, (gidx == lp->search_sel_idx) ? 0.34f : 0.18f));
+                            nvgFill(vg);
+                        }
+                        float isz = sel ? 52.0f : 48.0f;
+                        nvg_lp_draw_app_icon(vg, lp->filtered_items[i].app, bx + (float)cw * 0.5f, by + 34.0f, isz, 1.0f);
+                        nvg_lp_draw_centered_label(vg, lp->filtered_items[i].app->name, 11.5f, sel,
+                                                   tr, tg, tb, 0.94f, bx + (float)cw * 0.5f, by + 74.0f,
+                                                   (float)cw - 10.0f, !g.window_mode);
+                    }
+                }
+
+                nvg_draw_text(vg, "FILES & FOLDERS", 11.0f, true, tr, tg, tb, 0.52f,
+                              (float)g.grid_x, (float)(g.files_y - 14.0), false, true);
+
+                pthread_mutex_lock(&lp->file_lock);
+                int fcnt = lp->file_count;
+                if (fcnt > g.max_search_files) fcnt = g.max_search_files;
+                if (fcnt == 0) {
+                    nvg_draw_text(vg, "No matching files in ~/Desktop, ~/Documents, ~/Downloads...", 12.5f,
+                                  false, tr, tg, tb, 0.42f, (float)g.grid_x, (float)(g.files_y + 12.0), false, true);
+                } else {
+                    for (int i = 0; i < fcnt; i++) {
+                        float ry = (float)(g.files_y + i * g.files_row_h);
+                        int global_idx = calc_offset + shown_apps + i;
+                        bool sel = (global_idx == lp->search_sel_idx || i == lp->hovered_file_idx);
+                        if (sel) {
+                            nvgBeginPath(vg);
+                            nvgRoundedRect(vg, (float)g.grid_x, ry, (float)g.grid_w, (float)(g.files_row_h - 3.0), 10.0f);
+                            nvgFillColor(vg, nvgRGBAf(0.28f, 0.56f, 1.0f, (global_idx == lp->search_sel_idx) ? 0.32f : 0.16f));
+                            nvgFill(vg);
+                        }
+                        nvgBeginPath(vg);
+                        nvgRoundedRect(vg, (float)(g.grid_x + 8.0), ry + 6.0f, 20.0f, 20.0f, 5.0f);
+                        nvgFillColor(vg, lp->file_results[i].is_dir ? nvgRGBAf(0.32f, 0.68f, 1.0f, 0.88f)
+                                                                    : nvgRGBAf(tr, tg, tb, 0.22f));
+                        nvgFill(vg);
+
+                        float row_cy = ry + (float)(g.files_row_h * 0.5) - 1.5f;
+                        nvg_draw_text_clamped(vg, lp->file_results[i].name, 12.5f, true, tr, tg, tb, 0.95f,
+                                              (float)(g.grid_x + 36.0), row_cy, (float)(g.grid_w * 0.42));
+                        nvg_draw_text_clamped(vg, lp->file_results[i].display_path, 11.5f, false, tr, tg, tb, 0.55f,
+                                              (float)(g.grid_x + g.grid_w * 0.48), row_cy, (float)(g.grid_w * 0.50 - 10.0));
+                    }
+                }
+                pthread_mutex_unlock(&lp->file_lock);
+            } else {
+                // Paginated Grid of Apps & Folders (100% direct GPU rendering!)
+                nvgSave(vg);
+                nvgIntersectScissor(vg, (float)(g.grid_x - 8.0), (float)(g.grid_y - 8.0),
+                                    (float)(g.grid_w + 16.0), (float)(g.grid_h + 16.0));
+
+                for (int p = 0; p < lp->total_pages; p++) {
+                    double page_off = ((double)p - lp->page_scroll) * (g.grid_w + 60.0);
+                    if (fabs(page_off) > g.grid_w + 80.0) continue;
+
+                    int start = p * g.per_page;
+                    int end = start + g.per_page;
+                    if (end > lp->filtered_count) end = lp->filtered_count;
+
+                    for (int idx = start; idx < end; idx++) {
+                        int local = idx - start;
+                        int row = local / g.cols;
+                        int col = local % g.cols;
+                        float cx = (float)(g.grid_x + page_off + (col + 0.5) * g.cell_w);
+                        float cy = (float)(g.grid_y + row * g.cell_h + g.cell_h * 0.42);
+                        bool hov = (idx == lp->hovered_index);
+                        bool drop_tgt = (lp->is_dragging && idx == lp->drop_target_idx &&
+                                         (lp->drop_action == DROP_TARGET_FOLDER_CREATE ||
+                                          lp->drop_action == DROP_TARGET_FOLDER_INSERT));
+                        float item_a = (lp->is_dragging && !lp->drag_from_folder && idx == lp->drag_source_idx) ? 0.16f : 1.0f;
+
+                        if (drop_tgt) {
+                            float rsz = (float)(g.icon_sz + 18.0);
+                            nvgBeginPath(vg);
+                            nvgRoundedRect(vg, cx - rsz * 0.5f, cy - rsz * 0.5f, rsz, rsz, rsz * 0.24f);
+                            nvgFillColor(vg, nvgRGBAf(0.35f, 0.65f, 1.0f, 0.22f));
+                            nvgFill(vg);
+                            nvgStrokeColor(vg, nvgRGBAf(0.45f, 0.75f, 1.0f, 0.78f));
+                            nvgStrokeWidth(vg, 1.8f);
+                            nvgStroke(vg);
+                        } else if (hov) {
+                            nvgBeginPath(vg);
+                            nvgRoundedRect(vg, (float)(cx - g.cell_w * 0.44), (float)(g.grid_y + row * g.cell_h + 4.0),
+                                           (float)(g.cell_w * 0.88), (float)(g.cell_h - 8.0), 16.0f);
+                            nvgFillColor(vg, nvgRGBAf(tr, tg, tb, 0.11f));
+                            nvgFill(vg);
+                        }
+
+                        lp_item_t *it = &lp->filtered_items[idx];
+                        float isz = (float)g.icon_sz;
+                        const char *label = "";
+                        if (it->type == LP_ITEM_FOLDER && it->folder) {
+                            nvg_lp_draw_folder_icon(vg, it->folder, cx, cy, isz, dark, item_a);
+                            label = it->folder->name;
+                        } else if (it->app) {
+                            nvg_lp_draw_app_icon(vg, it->app, cx, cy, isz, item_a);
+                            label = it->app->name;
+                        }
+                        float lbl_y = cy + isz * 0.5f + 15.0f;
+                        nvg_lp_draw_centered_label(vg, label, 11.5f, false, tr, tg, tb, 0.94f * item_a,
+                                                   cx, lbl_y, (float)(g.cell_w * 0.88), !g.window_mode);
+                    }
+                }
+                nvgRestore(vg);
+
+                if (lp->total_pages > 1) {
+                    double dot_gap = 15.0;
+                    double active_extra = 10.0;
+                    double total_dw = (lp->total_pages - 1) * dot_gap + active_extra;
+                    double xcur = g.win_x + g.win_w * 0.5 - total_dw * 0.5;
+                    for (int p = 0; p < lp->total_pages; p++) {
+                        bool cur = (p == lp->current_page);
+                        float dw = cur ? 16.0f : 6.0f;
+                        float dh = 6.0f;
+                        nvgBeginPath(vg);
+                        nvgRoundedRect(vg, (float)xcur, (float)(g.dots_y - dh * 0.5f), dw, dh, dh * 0.5f);
+                        nvgFillColor(vg, nvgRGBAf(tr, tg, tb, cur ? 0.90f : 0.28f));
+                        nvgFill(vg);
+                        xcur += dw + (dot_gap - 6.0);
+                    }
                 }
             }
 
-            cairo_surface_t *ps = lp_ensure_page_surface(lp, p, &g, dark, tr, tg, tb);
-            if (ps) {
-                cairo_set_source_surface(cr, ps, g.grid_x + page_off - 8.0, g.grid_y - 8.0);
-                cairo_paint(cr);
-            }
-        }
-        cairo_restore(cr);
-
-        // Page indicator dots (capsule for active page)
-        if (lp->total_pages > 1) {
-            double dot_gap = 15.0;
-            double active_extra = 10.0;
-            double total_dw = (lp->total_pages - 1) * dot_gap + active_extra;
-            double sx = g.win_x + g.win_w * 0.5 - total_dw * 0.5;
-            double xcur = sx;
-            for (int p = 0; p < lp->total_pages; p++) {
-                bool cur = (p == lp->current_page);
-                double w = cur ? 16.0 : 6.0;
-                double h = 6.0;
-                cairo_save(cr);
-                draw_rounded_rect(cr, xcur, g.dots_y - h * 0.5, w, h, h * 0.5);
-                cairo_set_source_rgba(cr, tr, tg, tb, cur ? 0.90 : 0.28);
-                cairo_fill(cr);
-                cairo_restore(cr);
-                xcur += w + (dot_gap - 6.0);
-            }
+            nvgRestore(vg);
+            nvg_buffer_end(lp->nvg_buf, lp->fg_scene_buffer);
+            return;
         }
     }
 
-    cairo_restore(cr);
-
-    if (lp->fg_scene_buffer) {
-        cairo_buffer_apply_to_scene(lp->buffer, lp->fg_scene_buffer);
-    }
 }
 
 /* ---- Folder Modal Rendering --------------------------------------- */
@@ -1333,7 +1131,7 @@ static void launchpad_update_folder_scene(aurade_launchpad_t *lp) {
 }
 
 static void launchpad_render_folder(aurade_launchpad_t *lp) {
-    if (!lp || !lp->folder_buffer) return;
+    if (!lp) return;
     lp_folder_t *f = lp->open_folder ? lp->open_folder : lp->anim_folder;
     if (!f) {
         launchpad_update_folder_scene(lp);
@@ -1344,122 +1142,127 @@ static void launchpad_render_folder(aurade_launchpad_t *lp) {
     lp_folder_compute_geom(lp, f, &fg);
     int fw = (int)fg.win_w;
     int fh = (int)fg.win_h;
-    if (lp->folder_buffer->width != fw || lp->folder_buffer->height != fh) {
-        cairo_buffer_resize(lp->folder_buffer, fw, fh);
-    }
-
     bool dark = lp_is_dark(lp);
-    double tr = dark ? 1.0 : 0.10;
-    double tg = dark ? 1.0 : 0.12;
-    double tb = dark ? 1.0 : 0.16;
 
-    cairo_t *cr = lp->folder_buffer->cr;
-    cairo_buffer_clear(lp->folder_buffer);
-
-    draw_rounded_rect(cr, 0.5, 0.5, fw - 1.0, fh - 1.0, LP_FOLDER_RADIUS);
-    cairo_set_source_rgba(cr, dark ? 0.14 : 0.96, dark ? 0.15 : 0.97, dark ? 0.20 : 0.99, 0.92);
-    cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, dark ? 0.20 : 0.65);
-    cairo_set_line_width(cr, 1.2);
-    cairo_stroke(cr);
-
-    if (lp->folder_renaming) {
-        char buf[72];
-        snprintf(buf, sizeof(buf), "%s|", lp->folder_rename_buf);
-        lp_draw_text(cr, buf, 18.0, true, tr, tg, tb, 0.98, 24.0, 18.0, fw - 48.0, PANGO_ALIGN_CENTER, false);
-    } else {
-        lp_draw_text(cr, f->name, 18.0, true, tr, tg, tb, 0.96, 24.0, 18.0, fw - 48.0, PANGO_ALIGN_CENTER, false);
-    }
-
-    // Clip grid inside folder
-    cairo_save(cr);
-    cairo_rectangle(cr, 16.0, 56.0, fw - 32.0, fh - 72.0);
-    cairo_clip(cr);
-    for (int i = 0; i < f->app_count; i++) {
-        int r = i / fg.cols;
-        int c = i % fg.cols;
-        double cx = 24.0 + (c + 0.5) * fg.cell_w;
-        double cy = 62.0 + r * fg.cell_h + 44.0 - lp->folder_scroll_y;
-        bool hov = (i == lp->hovered_folder_app_idx && !lp->is_dragging);
-        double item_a = (lp->is_dragging && lp->drag_from_folder && i == lp->drag_source_idx) ? 0.16 : 1.0;
-        if (hov) {
-            draw_rounded_rect(cr, cx - fg.cell_w * 0.44, cy - 38.0, fg.cell_w * 0.88, fg.cell_h - 8.0, 14.0);
-            cairo_set_source_rgba(cr, tr, tg, tb, 0.12);
-            cairo_fill(cr);
+    if (nvg_renderer_available() && lp->folder_scene_buffer) {
+        if (!lp->folder_nvg_buf) {
+            lp->folder_nvg_buf = nvg_buffer_create(fw, fh);
+        } else if (lp->folder_nvg_buf->width != fw || lp->folder_nvg_buf->height != fh) {
+            nvg_buffer_resize(lp->folder_nvg_buf, fw, fh);
         }
-        lp_draw_app_icon(cr, f->apps[i], cx, cy, fg.icon_sz * (hov ? 1.07 : 1.0), item_a);
-        lp_draw_text(cr, f->apps[i]->name, 11.5, hov, tr, tg, tb, 0.94 * item_a,
-                     cx - fg.cell_w * 0.46, cy + fg.icon_sz * 0.5 + 8.0, fg.cell_w * 0.92,
-                     PANGO_ALIGN_CENTER, false);
-    }
-    cairo_restore(cr);
+        NVGcontext *vg = lp->folder_nvg_buf ? nvg_buffer_begin(lp->folder_nvg_buf) : NULL;
+        if (vg) {
+            float tr = dark ? 1.0f : 0.10f;
+            float tg = dark ? 1.0f : 0.12f;
+            float tb = dark ? 1.0f : 0.16f;
 
-    cairo_buffer_apply_to_scene(lp->folder_buffer, lp->folder_scene_buffer);
-    launchpad_update_folder_scene(lp);
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, 0.5f, 0.5f, fw - 1.0f, fh - 1.0f, (float)LP_FOLDER_RADIUS);
+            nvgFillColor(vg, nvgRGBAf(dark ? 0.14f : 0.96f, dark ? 0.15f : 0.97f, dark ? 0.20f : 0.99f, 0.92f));
+            nvgFill(vg);
+            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, dark ? 0.20f : 0.65f));
+            nvgStrokeWidth(vg, 1.2f);
+            nvgStroke(vg);
+
+            if (lp->folder_renaming) {
+                char buf[72];
+                snprintf(buf, sizeof(buf), "%s|", lp->folder_rename_buf);
+                nvg_lp_draw_centered_label(vg, buf, 18.0f, true, tr, tg, tb, 0.98f, fw * 0.5f, 30.0f, fw - 48.0f, false);
+            } else {
+                nvg_lp_draw_centered_label(vg, f->name, 18.0f, true, tr, tg, tb, 0.96f, fw * 0.5f, 30.0f, fw - 48.0f, false);
+            }
+
+            nvgSave(vg);
+            nvgScissor(vg, 16.0f, 56.0f, fw - 32.0f, fh - 72.0f);
+            for (int i = 0; i < f->app_count; i++) {
+                int r = i / fg.cols;
+                int c = i % fg.cols;
+                float cx = (float)(24.0 + (c + 0.5) * fg.cell_w);
+                float cy = (float)(62.0 + r * fg.cell_h + 44.0 - lp->folder_scroll_y);
+                bool hov = (i == lp->hovered_folder_app_idx && !lp->is_dragging);
+                float item_a = (lp->is_dragging && lp->drag_from_folder && i == lp->drag_source_idx) ? 0.16f : 1.0f;
+                if (hov) {
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, (float)(cx - fg.cell_w * 0.44), cy - 38.0f, (float)(fg.cell_w * 0.88), (float)(fg.cell_h - 8.0), 14.0f);
+                    nvgFillColor(vg, nvgRGBAf(tr, tg, tb, 0.12f));
+                    nvgFill(vg);
+                }
+                nvg_lp_draw_app_icon(vg, f->apps[i], cx, cy, (float)(fg.icon_sz * (hov ? 1.07 : 1.0)), item_a);
+                nvg_lp_draw_centered_label(vg, f->apps[i]->name, 11.5f, hov, tr, tg, tb, 0.94f * item_a,
+                                           cx, (float)(cy + fg.icon_sz * 0.5 + 15.0), (float)(fg.cell_w * 0.92), false);
+            }
+            nvgRestore(vg);
+
+            nvg_buffer_end(lp->folder_nvg_buf, lp->folder_scene_buffer);
+            launchpad_update_folder_scene(lp);
+        }
+    }
 }
 
 /* ---- Drag Sprite -------------------------------------------------- */
 
 static void launchpad_render_drag_preview(aurade_launchpad_t *lp, bool over_dock) {
-    if (!lp || !lp->drag_buffer || !lp->drag_scene_buffer) return;
-    cairo_t *cr = lp->drag_buffer->cr;
-    cairo_buffer_clear(lp->drag_buffer);
+    if (!lp || !lp->drag_scene_buffer) return;
 
     lp_geom_t g;
     lp_compute_geom(lp, &g);
 
-    double cx = lp->drag_buffer->width * 0.5;
-    double cy = lp->drag_buffer->height * 0.5;
+    int dw = lp->drag_nvg_buf ? lp->drag_nvg_buf->width : 128;
+    int dh = lp->drag_nvg_buf ? lp->drag_nvg_buf->height : 128;
+    double cx = dw * 0.5;
+    double cy = dh * 0.5;
     double sz = over_dock ? 58.0 : fmin(84.0, g.icon_sz * 1.18);
 
-    // Soft floating shadow underneath lifted icon
-    for (int s = 3; s >= 1; s--) {
-        double ssz = sz + s * 3.0;
-        draw_rounded_rect(cr, cx - ssz * 0.5, cy - ssz * 0.5 + 5.0 + s * 1.5, ssz, ssz, ssz * 0.24);
-        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.14);
-        cairo_fill(cr);
+    if (nvg_renderer_available()) {
+        if (!lp->drag_nvg_buf) {
+            lp->drag_nvg_buf = nvg_buffer_create(dw, dh);
+        }
+        NVGcontext *vg = lp->drag_nvg_buf ? nvg_buffer_begin(lp->drag_nvg_buf) : NULL;
+        if (vg) {
+            float fcx = (float)cx, fcy = (float)cy, fsz = (float)sz;
+            nvg_draw_drop_shadow(vg, fcx - fsz * 0.5f, fcy - fsz * 0.5f + 4.0f, fsz, fsz, fsz * 0.24f, 10.0f, 0.36f);
+
+            nvgSave(vg);
+            nvgTranslate(vg, fcx, fcy);
+            if (!over_dock) nvgRotate(vg, -0.045f);
+            nvgTranslate(vg, -fcx, -fcy);
+            if (lp->dragged_folder) {
+                nvg_lp_draw_folder_icon(vg, lp->dragged_folder, fcx, fcy, fsz, lp_is_dark(lp), 0.96f);
+            } else if (lp->dragged_app) {
+                nvg_lp_draw_app_icon(vg, lp->dragged_app, fcx, fcy, fsz, 0.96f);
+            }
+            nvgRestore(vg);
+
+            if (over_dock && lp->dragged_app) {
+                float bx = fcx + fsz * 0.36f;
+                float by = fcy - fsz * 0.36f;
+                nvgBeginPath(vg);
+                nvgCircle(vg, bx, by, 10.0f);
+                nvgFillColor(vg, nvgRGBAf(0.20f, 0.78f, 0.35f, 0.96f));
+                nvgFill(vg);
+                nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.90f));
+                nvgStrokeWidth(vg, 1.5f);
+                nvgStroke(vg);
+
+                nvgBeginPath(vg);
+                nvgMoveTo(vg, bx - 4.5f, by);
+                nvgLineTo(vg, bx + 4.5f, by);
+                nvgMoveTo(vg, bx, by - 4.5f);
+                nvgLineTo(vg, bx, by + 4.5f);
+                nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.98f));
+                nvgStrokeWidth(vg, 2.0f);
+                nvgLineCap(vg, NVG_ROUND);
+                nvgStroke(vg);
+            }
+
+            nvg_buffer_end(lp->drag_nvg_buf, lp->drag_scene_buffer);
+            wlr_scene_node_set_position(&lp->drag_scene_buffer->node,
+                                        (int)lround(lp->drag_x - cx),
+                                        (int)lround(lp->drag_y - cy));
+            wlr_scene_node_set_enabled(&lp->drag_scene_buffer->node, true);
+            wlr_scene_node_raise_to_top(&lp->drag_scene_buffer->node);
+        }
     }
-
-    cairo_save(cr);
-    cairo_translate(cr, cx, cy);
-    if (!over_dock) cairo_rotate(cr, -0.045);
-    cairo_translate(cr, -cx, -cy);
-    if (lp->dragged_folder) {
-        lp_draw_folder_icon(cr, lp->dragged_folder, cx, cy, sz, lp_is_dark(lp), 0.96);
-    } else if (lp->dragged_app) {
-        lp_draw_app_icon(cr, lp->dragged_app, cx, cy, sz, 0.96);
-    }
-    cairo_restore(cr);
-
-    // Green '+' badge when hovering over Dock to pin
-    if (over_dock && lp->dragged_app) {
-        double bx = cx + sz * 0.36;
-        double by = cy - sz * 0.36;
-        cairo_save(cr);
-        cairo_new_sub_path(cr);
-        cairo_arc(cr, bx, by, 10.0, 0, 2.0 * M_PI);
-        cairo_set_source_rgba(cr, 0.20, 0.78, 0.35, 0.96);
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.90);
-        cairo_set_line_width(cr, 1.5);
-        cairo_stroke(cr);
-
-        cairo_move_to(cr, bx - 4.5, by);
-        cairo_line_to(cr, bx + 4.5, by);
-        cairo_move_to(cr, bx, by - 4.5);
-        cairo_line_to(cr, bx, by + 4.5);
-        cairo_set_line_width(cr, 2.0);
-        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-        cairo_stroke(cr);
-        cairo_restore(cr);
-    }
-
-    cairo_buffer_apply_to_scene(lp->drag_buffer, lp->drag_scene_buffer);
-    wlr_scene_node_set_position(&lp->drag_scene_buffer->node,
-                                (int)lround(lp->drag_x - cx),
-                                (int)lround(lp->drag_y - cy));
-    wlr_scene_node_set_enabled(&lp->drag_scene_buffer->node, true);
-    wlr_scene_node_raise_to_top(&lp->drag_scene_buffer->node);
 }
 
 /* ---- Lifecycle & Animations --------------------------------------- */
@@ -1478,13 +1281,10 @@ aurade_launchpad_t *launchpad_create(aurade_server_t *server) {
     lp->drop_target_idx = -1;
     pthread_mutex_init(&lp->file_lock, NULL);
 
-    lp->buffer = cairo_buffer_create(lp->screen_width, lp->screen_height);
-    lp->folder_buffer = cairo_buffer_create(580, 440);
-    lp->drag_buffer = cairo_buffer_create(128, 128);
     launchpad_setup_scene(lp);
 
     lp->drag_scene_buffer = wlr_scene_buffer_create(
-        server->dock_tree ? server->dock_tree : server->overlay_tree, &lp->drag_buffer->base);
+        server->dock_tree ? server->dock_tree : server->overlay_tree, NULL);
     wlr_scene_node_set_enabled(&lp->drag_scene_buffer->node, false);
 
     launchpad_load_layout(lp);
@@ -1497,7 +1297,6 @@ void launchpad_resize(aurade_launchpad_t *lp, int width, int height) {
     if (lp->screen_width == width && lp->screen_height == height) return;
     lp->screen_width = width;
     lp->screen_height = height;
-    cairo_buffer_resize(lp->buffer, width, height);
     launchpad_setup_scene(lp);
     if (lp->active) {
         launchpad_render(lp);
@@ -1563,8 +1362,8 @@ void launchpad_update_progress(aurade_launchpad_t *lp, double progress) {
     double cy = g.window_mode ? (g.win_y + g.win_h * 0.5) : (sh * 0.5);
 
     if (lp->fg_scene_buffer) {
-        int bw = (lp->buffer && lp->buffer->width > 0) ? lp->buffer->width : sw;
-        int bh = (lp->buffer && lp->buffer->height > 0) ? lp->buffer->height : sh;
+        int bw = (lp->nvg_buf && lp->nvg_buf->width > 0) ? lp->nvg_buf->width : sw;
+        int bh = (lp->nvg_buf && lp->nvg_buf->height > 0) ? lp->nvg_buf->height : sh;
         int dw = (int)lround(bw * scale);
         int dh = (int)lround(bh * scale);
         if (dw < 1) dw = 1;
@@ -1576,15 +1375,25 @@ void launchpad_update_progress(aurade_launchpad_t *lp, double progress) {
                                     (int)lround(cy - dh * 0.5));
     }
     if (lp->win_blur_node) {
+        glass_element_t glp = lp->server ? lp->server->config.glass_launchpad : (glass_element_t){ 0.85, 1.0, false };
         if (g.window_mode && e > 0.35) {
             int bdw = (int)lround(g.win_w * scale);
             int bdh = (int)lround(g.win_h * scale);
             if (bdw < 1) bdw = 1;
             if (bdh < 1) bdh = 1;
             wlr_scene_blur_set_size(lp->win_blur_node, bdw, bdh);
+            wlr_scene_blur_set_alpha(lp->win_blur_node, 1.0f);
             wlr_scene_node_set_position(&lp->win_blur_node->node,
                                         (int)lround(cx - bdw * 0.5),
                                         (int)lround(cy - bdh * 0.5));
+            wlr_scene_node_set_enabled(&lp->win_blur_node->node, true);
+        } else if (!g.window_mode && glp.blur > 0.01 && e > 0.05) {
+            wlr_scene_blur_set_size(lp->win_blur_node, sw, sh);
+            wlr_scene_blur_set_corner_radius(lp->win_blur_node, 0);
+            wlr_scene_blur_set_liquid_glass(lp->win_blur_node, false);
+            wlr_scene_blur_set_strength(lp->win_blur_node, (float)glp.blur);
+            wlr_scene_blur_set_alpha(lp->win_blur_node, (float)e);
+            wlr_scene_node_set_position(&lp->win_blur_node->node, 0, 0);
             wlr_scene_node_set_enabled(&lp->win_blur_node->node, true);
         } else {
             wlr_scene_node_set_enabled(&lp->win_blur_node->node, false);
@@ -1839,15 +1648,16 @@ void launchpad_handle_motion(aurade_launchpad_t *lp, double x, double y) {
             if (just_started || over_dock != lp->drag_preview_over_dock) {
                 lp->drag_preview_over_dock = over_dock;
                 launchpad_render_drag_preview(lp, over_dock);
-            } else if (lp->drag_scene_buffer && lp->drag_buffer) {
+            } else if (lp->drag_scene_buffer) {
+                int dw = lp->drag_nvg_buf ? lp->drag_nvg_buf->width : 128;
+                int dh = lp->drag_nvg_buf ? lp->drag_nvg_buf->height : 128;
                 wlr_scene_node_set_position(&lp->drag_scene_buffer->node,
-                                            (int)lround(x - lp->drag_buffer->width * 0.5),
-                                            (int)lround(y - lp->drag_buffer->height * 0.5));
+                                            (int)lround(x - dw * 0.5),
+                                            (int)lround(y - dh * 0.5));
             }
 
             if (just_started && !lp->drag_from_folder) {
                 lp->hovered_index = -1;
-                lp_invalidate_page_cache(lp);
             }
             if ((just_started && !lp->drag_from_folder) ||
                 lp->drop_target_idx != prev_target || lp->drop_action != prev_action) {
@@ -1998,7 +1808,6 @@ bool launchpad_handle_press(aurade_launchpad_t *lp, double x, double y) {
 
 void launchpad_cancel_drag(aurade_launchpad_t *lp) {
     if (!lp) return;
-    bool was_dragging = lp->is_dragging;
     lp->is_dragging = false;
     lp->drag_candidate = NULL;
     lp->drag_folder_candidate = NULL;
@@ -2011,7 +1820,6 @@ void launchpad_cancel_drag(aurade_launchpad_t *lp) {
     lp->drop_action = DROP_TARGET_NONE;
     lp->drag_over_dock = false;
     if (lp->drag_scene_buffer) wlr_scene_node_set_enabled(&lp->drag_scene_buffer->node, false);
-    if (was_dragging) lp_invalidate_page_cache(lp);
 }
 
 int launchpad_handle_release(aurade_launchpad_t *lp, double x, double y) {
@@ -2066,11 +1874,9 @@ int launchpad_handle_release(aurade_launchpad_t *lp, double x, double y) {
             if (sf_item_idx >= 0) {
                 if (sf->app_count == 1) {
                     desktop_app_t *rem = sf->apps[0];
-                    if (sf->preview_surface) cairo_surface_destroy(sf->preview_surface);
                     free(sf);
                     lp->items[sf_item_idx] = (lp_item_t){ .type = LP_ITEM_APP, .app = rem };
                 } else if (sf->app_count <= 0) {
-                    if (sf->preview_surface) cairo_surface_destroy(sf->preview_surface);
                     free(sf);
                     for (int i = sf_item_idx; i < lp->item_count - 1; i++) lp->items[i] = lp->items[i + 1];
                     lp->item_count--;
@@ -2184,7 +1990,6 @@ bool launchpad_handle_key(aurade_launchpad_t *lp, uint32_t keyval, bool pressed)
                 if (lp->folder_rename_buf[0]) {
                     snprintf(lp->open_folder->name, sizeof(lp->open_folder->name), "%s", lp->folder_rename_buf);
                     launchpad_save_layout(lp);
-                    lp_invalidate_page_cache(lp);
                     launchpad_render(lp);
                 }
                 lp->folder_renaming = false;
@@ -2341,19 +2146,20 @@ void launchpad_refresh(aurade_launchpad_t *lp) {
 void launchpad_destroy(aurade_launchpad_t *lp) {
     if (!lp) return;
     lp_free_folders(lp);
-    for (int i = 0; i < 32; i++) {
-        if (lp->page_cache[i]) {
-            cairo_surface_destroy(lp->page_cache[i]);
-            lp->page_cache[i] = NULL;
-        }
-    }
-    if (lp->chrome_cache) cairo_surface_destroy(lp->chrome_cache);
-    if (lp->folder_bg_cache) cairo_surface_destroy(lp->folder_bg_cache);
     if (lp->tree) wlr_scene_node_destroy(&lp->tree->node);
     if (lp->drag_scene_buffer) wlr_scene_node_destroy(&lp->drag_scene_buffer->node);
-    if (lp->buffer) wlr_buffer_drop(&lp->buffer->base);
-    if (lp->folder_buffer) wlr_buffer_drop(&lp->folder_buffer->base);
-    if (lp->drag_buffer) wlr_buffer_drop(&lp->drag_buffer->base);
+    if (lp->nvg_buf) {
+        nvg_buffer_destroy(lp->nvg_buf);
+        lp->nvg_buf = NULL;
+    }
+    if (lp->folder_nvg_buf) {
+        nvg_buffer_destroy(lp->folder_nvg_buf);
+        lp->folder_nvg_buf = NULL;
+    }
+    if (lp->drag_nvg_buf) {
+        nvg_buffer_destroy(lp->drag_nvg_buf);
+        lp->drag_nvg_buf = NULL;
+    }
     pthread_mutex_destroy(&lp->file_lock);
     free(lp);
 }

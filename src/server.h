@@ -39,7 +39,7 @@
 #include "config/config.h"
 #include "gestures/physics.h"
 #include "util/apps.h"
-#include "render/cairo_buffer.h"
+#include "render/nvg_buffer.h"
 
 #define MAX_WORKSPACES 16
 #define DEFAULT_WORKSPACES 4
@@ -129,7 +129,7 @@ typedef struct aurade_view {
     int prev_x, prev_y, prev_w, prev_h;
 
     // Cached downscaled window preview for Mission Control workspace thumbnails
-    cairo_surface_t *thumb_surface;
+    aura_image_t *thumb_surface;
     uint32_t thumb_seq;
     bool thumb_dirty;
 
@@ -395,7 +395,7 @@ typedef struct aurade_server {
 
     // Window snapping & maximize preview
     snap_action_t snap_action;
-    cairo_buffer_t *snap_preview_buffer;
+    nvg_buffer_t *snap_preview_buffer;
     struct wlr_scene_buffer *snap_preview_scene;
 
     // Sleep / logind lockscreen monitor

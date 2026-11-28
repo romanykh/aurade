@@ -17,6 +17,7 @@
 #include "shell/music_pill.h"
 #include "shell/lockscreen.h"
 #include "gestures/gesture_engine.h"
+#include "render/nvg_buffer.h"
 #include <scenefx/render/fx_renderer/fx_renderer.h>
 #include <json-c/json.h>
 #include <gio/gio.h>
@@ -79,8 +80,7 @@ static void crash_handler(int sig) {
 // Config reload watcher callback
 void server_update_blur_config(aurade_server_t *server) {
     if (!server || !server->scene) return;
-    cairo_buffer_set_liquid_glass_enabled(server->config.liquid_glass);
-    cairo_buffer_set_glass_light(server->config.glass_light);
+    nvg_set_glass_light(server->config.glass_light);
     double str = server->config.blur_strength > 0.05 ? server->config.blur_strength : 1.0;
 
     int passes = server->config.blur_passes > 0 ? server->config.blur_passes : 2;
@@ -581,7 +581,8 @@ static void output_frame(struct wl_listener *listener, void *data) {
         (lockscreen_is_animating(server->lockscreen) || server->lockscreen->needs_render);
     bool mc_animating = server->mission_control &&
         (mission_control_is_animating(server->mission_control) || server->mission_control->needs_render);
-    bool cc_animating = server->control_center && server->control_center->active && server->control_center->needs_render;
+    bool cc_animating = server->control_center && server->control_center->active &&
+        (control_center_is_animating(server->control_center) || server->control_center->needs_render);
     bool osd_animating = server->osd && osd_is_animating(server->osd);
     bool notif_animating = server->notifications && notifications_is_animating(server->notifications);
     bool close_animating = !wl_list_empty(&server->close_anims);
@@ -1157,45 +1158,39 @@ static void update_snap_preview(aurade_server_t *server, snap_action_t action) {
 
     if (target_w <= 0 || target_h <= 0) return;
 
+    if (!nvg_renderer_available()) return;
+
     if (!server->snap_preview_buffer) {
-        server->snap_preview_buffer = cairo_buffer_create(target_w, target_h);
+        server->snap_preview_buffer = nvg_buffer_create(target_w, target_h);
         if (server->snap_preview_buffer) {
             server->snap_preview_scene = wlr_scene_buffer_create(
                 server->shell_tree ? server->shell_tree : server->overlay_tree,
-                &server->snap_preview_buffer->base);
+                NULL);
             if (server->topbar && server->topbar->scene_buffer && server->snap_preview_scene) {
                 wlr_scene_node_place_below(&server->snap_preview_scene->node,
                                            &server->topbar->scene_buffer->node);
             }
         }
-    } else {
-        cairo_buffer_resize(server->snap_preview_buffer, target_w, target_h);
+    } else if (server->snap_preview_buffer->width != target_w ||
+               server->snap_preview_buffer->height != target_h) {
+        nvg_buffer_resize(server->snap_preview_buffer, target_w, target_h);
     }
 
     if (server->snap_preview_buffer && server->snap_preview_scene) {
-        cairo_t *cr = server->snap_preview_buffer->cr;
-        cairo_save(cr);
-        cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
-        cairo_paint(cr);
-        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+        NVGcontext *vg = nvg_buffer_begin(server->snap_preview_buffer);
+        if (vg) {
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, 1.0f, 1.0f, (float)target_w - 2.0f, (float)target_h - 2.0f, 16.0f);
+            nvgFillColor(vg, nvgRGBAf(0.0f, 0.48f, 1.0f, 0.20f));
+            nvgFill(vg);
+            nvgStrokeColor(vg, nvgRGBAf(0.2f, 0.6f, 1.0f, 0.65f));
+            nvgStrokeWidth(vg, 2.0f);
+            nvgStroke(vg);
 
-        // Draw translucent preview card with rounded corners
-        draw_rounded_rect(cr, 0, 0, target_w, target_h, 16.0);
-
-        // Modern fluid accent blue fill
-        cairo_set_source_rgba(cr, 0.0, 0.48, 1.0, 0.20);
-        cairo_fill_preserve(cr);
-
-        // Accent border
-        cairo_set_source_rgba(cr, 0.2, 0.6, 1.0, 0.65);
-        cairo_set_line_width(cr, 2.0);
-        cairo_stroke(cr);
-
-        cairo_restore(cr);
-
-        cairo_buffer_apply_to_scene(server->snap_preview_buffer, server->snap_preview_scene);
-        wlr_scene_node_set_position(&server->snap_preview_scene->node, target_x, target_y);
-        wlr_scene_node_set_enabled(&server->snap_preview_scene->node, true);
+            nvg_buffer_end(server->snap_preview_buffer, server->snap_preview_scene);
+            wlr_scene_node_set_position(&server->snap_preview_scene->node, target_x, target_y);
+            wlr_scene_node_set_enabled(&server->snap_preview_scene->node, true);
+        }
     }
 }
 
@@ -1489,11 +1484,13 @@ static void cursor_motion(struct wl_listener *listener, void *data) {
         struct wlr_surface *ls_surf = NULL;
         double lsx = 0.0, lsy = 0.0;
         aurade_view_t *ls_view = server_view_at(server, lx, ly, &ls_surf, &lsx, &lsy);
-        if (!ls_view && ls_surf && wlr_layer_surface_v1_try_from_wlr_surface(ls_surf)) {
+        struct wlr_surface *ls_root = ls_surf ? wlr_surface_get_root_surface(ls_surf) : NULL;
+        if (!ls_view && ls_surf && ls_root && wlr_layer_surface_v1_try_from_wlr_surface(ls_root)) {
             if (server->seat->pointer_state.focused_surface != ls_surf) {
                 wlr_seat_pointer_notify_enter(server->seat, ls_surf, lsx, lsy);
             }
             wlr_seat_pointer_notify_motion(server->seat, event->time_msec, lsx, lsy);
+            wlr_seat_pointer_notify_frame(server->seat);
             drag_icons_update_position(server);
             return;
         }
@@ -1931,6 +1928,13 @@ static void cursor_button(struct wl_listener *listener, void *data) {
         bool forwarded = (server->pointer_buttons_forwarded & button_bit) != 0;
         server->pointer_buttons_forwarded &= ~button_bit;
 
+        if (forwarded && server_has_overlay_layer_surface(server)) {
+            wlr_seat_pointer_notify_button(server->seat, event->time_msec,
+                                           event->button, event->state);
+            wlr_seat_pointer_notify_frame(server->seat);
+            return;
+        }
+
         if (left && server->launchpad && server->launchpad->active) {
             if (server->launchpad->is_dragging && server->launchpad->dragged_app) {
                 if (server->dock && dock_contains_point(server->dock, lx, ly)) {
@@ -2058,8 +2062,9 @@ static void cursor_button(struct wl_listener *listener, void *data) {
         double lsx = 0.0, lsy = 0.0;
         aurade_view_t *ls_view = server_view_at(server, lx, ly, &ls_surf, &lsx, &lsy);
         if (!ls_view && ls_surf) {
+            struct wlr_surface *ls_root = wlr_surface_get_root_surface(ls_surf);
             struct wlr_layer_surface_v1 *layer_surf =
-                wlr_layer_surface_v1_try_from_wlr_surface(ls_surf);
+                ls_root ? wlr_layer_surface_v1_try_from_wlr_surface(ls_root) : NULL;
             if (layer_surf) {
                 if (layer_surf->current.keyboard_interactive !=
                     ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE) {
@@ -2250,7 +2255,9 @@ static void cursor_button(struct wl_listener *listener, void *data) {
     }
 
     if (surface) {
-        struct wlr_layer_surface_v1 *layer_surf = wlr_layer_surface_v1_try_from_wlr_surface(surface);
+        struct wlr_surface *root_surf = wlr_surface_get_root_surface(surface);
+        struct wlr_layer_surface_v1 *layer_surf =
+            root_surf ? wlr_layer_surface_v1_try_from_wlr_surface(root_surf) : NULL;
         if (layer_surf) {
             if (layer_surf->current.keyboard_interactive !=
                 ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE) {
@@ -4857,6 +4864,11 @@ void server_tick_animations(aurade_server_t *server, double dt) {
     if (server->lockscreen && lockscreen_is_animating(server->lockscreen)) {
         lockscreen_tick(server->lockscreen, dt);
     }
+
+    // 9. Control Center Animations (VBlank-synced page transitions, toggles, spinners)
+    if (server->control_center && control_center_is_animating(server->control_center)) {
+        control_center_tick(server->control_center, dt);
+    }
 }
 
 static int handle_sigusr1(int sig, void *data) {
@@ -4945,6 +4957,7 @@ int main(int argc, char *argv[]) {
         server.renderer = wlr_renderer_autocreate(server.backend);
     }
     wlr_renderer_init_wl_display(server.renderer, server.wl_display);
+    nvg_renderer_init(server.renderer);
     server.allocator = wlr_allocator_autocreate(server.backend, server.renderer);
 
     server.compositor = wlr_compositor_create(server.wl_display, 5, server.renderer);
@@ -5220,6 +5233,7 @@ if (server.apps_inotify_fd >= 0) {
     if (server.apps_reload_timer) wl_event_source_remove(server.apps_reload_timer);
     if (server.apps_inotify_fd >= 0) close(server.apps_inotify_fd);
     apps_scanner_free(server.apps);
+    nvg_renderer_fini();
     wl_display_destroy_clients(server.wl_display);
     wl_display_destroy(server.wl_display);
     return 0;

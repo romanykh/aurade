@@ -6,7 +6,7 @@
 #include <pthread.h>
 #include <gio/gio.h>
 #include "../server.h"
-#include "../render/cairo_buffer.h"
+#include "../render/nvg_buffer.h"
 
 #define NOTIF_MAX_VISIBLE 6
 #define NOTIF_HISTORY_MAX 48
@@ -20,7 +20,7 @@ typedef struct {
     char summary[128];
     char body[512];
     char time_str[16];
-    cairo_surface_t *icon_surface;
+    aura_image_t *icon_surface;
 
     double card_y;           // layout Y inside NC scroll area (pre-scroll)
     double card_h;
@@ -34,7 +34,7 @@ typedef struct {
     char app_icon[128];
     char summary[128];
     char body[512];
-    cairo_surface_t *icon_surface;
+    aura_image_t *icon_surface;
 
     double slide_progress;   // 0.0 (off-screen right) -> 1.0 (fully visible)
     double alpha;            // 0.0 -> 1.0
@@ -49,7 +49,7 @@ typedef struct {
 
 typedef struct aurade_notifications {
     aurade_server_t *server;
-    cairo_buffer_t *buffer;
+    nvg_buffer_t *nvg_buf;
     struct wlr_scene_buffer *scene_buffer;
     struct wlr_scene_blur *blur_nodes[NOTIF_MAX_VISIBLE];
     int screen_width, screen_height;
@@ -61,7 +61,7 @@ typedef struct aurade_notifications {
     // Notification Center (persistent history + slide-out panel)
     notif_history_item_t history[NOTIF_HISTORY_MAX];
     int history_count;
-    cairo_buffer_t *nc_buffer;
+    nvg_buffer_t *nc_nvg_buf;
     struct wlr_scene_buffer *nc_scene_buffer;
     struct wlr_scene_blur *nc_blur_node;
     int nc_panel_h;

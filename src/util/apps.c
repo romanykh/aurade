@@ -7,7 +7,6 @@
 #include <sys/stat.h>
 #include <math.h>
 #include <ctype.h>
-#include <librsvg/rsvg.h>
 #include <pwd.h>
 #include <fcntl.h>
 
@@ -29,56 +28,24 @@ static void clean_exec_field(char *exec) {
     }
 }
 
-static cairo_surface_t *load_svg_surface(const char *filepath, int size) {
-    if (!filepath || access(filepath, R_OK) != 0) return NULL;
-    GError *err = NULL;
-    RsvgHandle *h = rsvg_handle_new_from_file(filepath, &err);
-    if (!h) return NULL;
-
-    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, size, size);
-    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
-        g_object_unref(h);
-        return NULL;
-    }
-
-    cairo_t *cr = cairo_create(surf);
-    RsvgRectangle vp = { .x = 0, .y = 0, .width = (double)size, .height = (double)size };
-    if (!rsvg_handle_render_document(h, cr, &vp, &err)) {
-        cairo_destroy(cr);
-        cairo_surface_destroy(surf);
-        g_object_unref(h);
-        return NULL;
-    }
-    cairo_destroy(cr);
-    g_object_unref(h);
-    return surf;
-}
-
-static cairo_surface_t *load_png_surface(const char *filepath) {
-    if (!filepath || access(filepath, R_OK) != 0) return NULL;
-    cairo_surface_t *s = cairo_image_surface_create_from_png(filepath);
-    if (cairo_surface_status(s) == CAIRO_STATUS_SUCCESS) return s;
-    cairo_surface_destroy(s);
-    return NULL;
-}
-
-static cairo_surface_t *try_file(const char *path) {
-    if (access(path, R_OK) != 0) return NULL;
+static aura_image_t *try_file(const char *path) {
+    if (!path || access(path, R_OK) != 0) return NULL;
     if (strstr(path, ".svg") || strstr(path, ".SVG")) {
-        return load_svg_surface(path, 96);
+        return aura_image_from_file(path, 96, 96);
     }
-    if (strstr(path, ".png") || strstr(path, ".PNG")) {
-        return load_png_surface(path);
+    if (strstr(path, ".png") || strstr(path, ".PNG") ||
+        strstr(path, ".jpg") || strstr(path, ".jpeg") || strstr(path, ".webp")) {
+        return aura_image_from_file(path, 0, 0);
     }
     return NULL;
 }
 
-static cairo_surface_t *search_icon_name(const char *name) {
+static aura_image_t *search_icon_name(const char *name) {
     if (!name || !*name) return NULL;
 
     // Direct absolute path?
     if (name[0] == '/') {
-        cairo_surface_t *s = try_file(name);
+        aura_image_t *s = try_file(name);
         if (s) return s;
         char p[512];
         snprintf(p, sizeof(p), "%s.svg", name);
@@ -149,13 +116,13 @@ static cairo_surface_t *search_icon_name(const char *name) {
     if (strstr(name, ".png") || strstr(name, ".svg")) {
         for (size_t i = 0; i < sizeof(search_dirs) / sizeof(search_dirs[0]); i++) {
             snprintf(full_path, sizeof(full_path), "%s/%s", search_dirs[i], name);
-            cairo_surface_t *s = try_file(full_path);
+            aura_image_t *s = try_file(full_path);
             if (s) return s;
         }
         if (home && user_local_icons[0]) {
             for (size_t k = 0; k < sizeof(hicolor_subdirs) / sizeof(hicolor_subdirs[0]); k++) {
                 snprintf(full_path, sizeof(full_path), "%s/hicolor/%s/%s", user_local_icons, hicolor_subdirs[k], name);
-                cairo_surface_t *s = try_file(full_path);
+                aura_image_t *s = try_file(full_path);
                 if (s) return s;
             }
         }
@@ -164,7 +131,7 @@ static cairo_surface_t *search_icon_name(const char *name) {
     // Try .svg first (high resolution scalable vector graphics), then .png
     for (size_t i = 0; i < sizeof(search_dirs) / sizeof(search_dirs[0]); i++) {
         snprintf(full_path, sizeof(full_path), "%s/%s.svg", search_dirs[i], name);
-        cairo_surface_t *s = try_file(full_path);
+        aura_image_t *s = try_file(full_path);
         if (s) return s;
 
         snprintf(full_path, sizeof(full_path), "%s/%s.png", search_dirs[i], name);
@@ -175,7 +142,7 @@ static cairo_surface_t *search_icon_name(const char *name) {
     if (home && user_local_icons[0]) {
         for (size_t k = 0; k < sizeof(hicolor_subdirs) / sizeof(hicolor_subdirs[0]); k++) {
             snprintf(full_path, sizeof(full_path), "%s/hicolor/%s/%s.png", user_local_icons, hicolor_subdirs[k], name);
-            cairo_surface_t *s = try_file(full_path);
+            aura_image_t *s = try_file(full_path);
             if (s) return s;
             snprintf(full_path, sizeof(full_path), "%s/hicolor/%s/%s.svg", user_local_icons, hicolor_subdirs[k], name);
             s = try_file(full_path);
@@ -189,10 +156,10 @@ static cairo_surface_t *search_icon_name(const char *name) {
     return NULL;
 }
 
-static cairo_surface_t *try_load_icon(const char *icon_name) {
+static aura_image_t *try_load_icon(const char *icon_name) {
     if (!icon_name || !*icon_name) return NULL;
 
-    cairo_surface_t *s = search_icon_name(icon_name);
+    aura_image_t *s = search_icon_name(icon_name);
     if (s) return s;
 
     // Lowercase fallback (e.g. Firefox -> firefox, Foot -> foot)
@@ -333,7 +300,7 @@ static void scan_desktop_dir(desktop_apps_t *list, const char *dir_path, bool re
                 if (!dup) {
                     list->apps[list->count++] = app;
                 } else if (app.icon_surface) {
-                    cairo_surface_destroy(app.icon_surface);
+                    aura_image_unref(app.icon_surface);
                 }
             }
         }
@@ -379,7 +346,7 @@ void apps_scanner_free(desktop_apps_t *list) {
     if (!list) return;
     for (int i = 0; i < list->count; i++) {
         if (list->apps[i].icon_surface) {
-            cairo_surface_destroy(list->apps[i].icon_surface);
+            aura_image_unref(list->apps[i].icon_surface);
         }
     }
     free(list);
@@ -524,7 +491,7 @@ desktop_app_t *apps_find(desktop_apps_t *list, const char *name) {
     return NULL;
 }
 
-cairo_surface_t *apps_load_icon(const char *name) {
+aura_image_t *apps_load_icon(const char *name) {
     return try_load_icon(name);
 }
 

@@ -6,9 +6,7 @@
 #include <string.h>
 #include <math.h>
 #include <sys/time.h>
-#include <gdk-pixbuf/gdk-pixbuf.h>
 
-#define FONT_UI "Inter, Noto Sans CJK JP, Adwaita Sans, sans-serif"
 #define OVERLAY_WIDTH 360.0
 #define OVERLAY_HEIGHT 116.0
 #define OVERLAY_RADIUS 26.0
@@ -51,245 +49,11 @@ static void format_time(int64_t us, char *buf, size_t sz) {
     snprintf(buf, sz, "%d:%02d", m, s);
 }
 
-// Draw a stylized music note icon
-static void draw_music_note(cairo_t *cr, double cx, double cy, double size, double r, double g, double b, double a) {
-    cairo_save(cr);
-    cairo_set_source_rgba(cr, r, g, b, a);
-    cairo_set_line_width(cr, size * 0.14);
-    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-
-    double n_w = size * 0.65;
-    double n_h = size * 0.75;
-    double left_x = cx - n_w / 2.0;
-    double right_x = cx + n_w / 2.0;
-    double top_y = cy - n_h / 2.0;
-    double bot_y = cy + n_h / 2.0;
-    double head_r = size * 0.17;
-
-    // Two note heads
-    cairo_save(cr);
-    cairo_translate(cr, left_x, bot_y - head_r);
-    cairo_rotate(cr, -0.35);
-    cairo_scale(cr, 1.25, 0.85);
-    cairo_arc(cr, 0, 0, head_r, 0, 2 * M_PI);
-    cairo_fill(cr);
-    cairo_restore(cr);
-
-    cairo_save(cr);
-    cairo_translate(cr, right_x, bot_y - head_r * 1.5);
-    cairo_rotate(cr, -0.35);
-    cairo_scale(cr, 1.25, 0.85);
-    cairo_arc(cr, 0, 0, head_r, 0, 2 * M_PI);
-    cairo_fill(cr);
-    cairo_restore(cr);
-
-    // Stems & Beam
-    cairo_move_to(cr, left_x + head_r * 0.75, bot_y - head_r);
-    cairo_line_to(cr, left_x + head_r * 0.75, top_y + size * 0.12);
-    cairo_line_to(cr, right_x + head_r * 0.75, top_y);
-    cairo_line_to(cr, right_x + head_r * 0.75, bot_y - head_r * 1.5);
-    cairo_stroke(cr);
-
-    cairo_set_line_width(cr, size * 0.22);
-    cairo_move_to(cr, left_x + head_r * 0.75, top_y + size * 0.12);
-    cairo_line_to(cr, right_x + head_r * 0.75, top_y);
-    cairo_stroke(cr);
-
-    cairo_restore(cr);
-}
-
-// Draw live animated equalizer waveform bars (soundbar green sticks)
-static void draw_equalizer_waveform(cairo_t *cr, double cx, double cy, double w, double h,
-                                    double phase, bool playing) {
-    (void)w;
-    cairo_save(cr);
-    int bars = 5;
-    double bar_w = 2.4;
-    double gap = 2.2;
-    double total_w = bars * bar_w + (bars - 1) * gap;
-    double start_x = cx - total_w / 2.0;
-
-    // Frequencies: Bass kick (strongest), low-mid, mid, mid-high, treble
-    static const double freqs[5] = { 4.5, 3.2, 5.8, 2.7, 6.4 };
-    static const double phase_offsets[5] = { 0.0, 1.3, 2.7, 0.8, 3.5 };
-    static const double weights[5] = { 1.0, 0.85, 0.95, 0.80, 0.75 };
-
-    for (int i = 0; i < bars; i++) {
-        double bx = start_x + i * (bar_w + gap);
-        double bh;
-        if (playing) {
-            double beat = sin(phase * 4.0);
-            if (beat < 0) beat = 0; // kick thump
-            double wave = 0.5 + 0.5 * sin(phase * freqs[i] + phase_offsets[i]);
-            double norm = 0.4 * beat + 0.6 * wave;
-            bh = 3.5 + norm * (h - 4.5) * weights[i];
-        } else {
-            bh = 2.5; // Smooth idle indicator when paused
-        }
-        if (bh < 2.5) bh = 2.5;
-        if (bh > h) bh = h;
-        double by = cy + (h / 2.0) - bh / 2.0;
-
-        // Vivid Vibrant green
-        cairo_set_source_rgba(cr, 0.18, 0.88, 0.38, playing ? 1.0 : 0.65);
-        draw_rounded_rect(cr, bx, by, bar_w, bh, bar_w / 2.0);
-        cairo_fill(cr);
-    }
-    cairo_restore(cr);
-}
-
-// Media player control icon buttons (⏮, ▶, ⏸, ⏭)
-static void draw_icon_button(cairo_t *cr, double cx, double cy, double r,
-                             int icon_type, bool hovered) {
-    cairo_save(cr);
-    if (hovered) {
-        cairo_arc(cr, cx, cy, r, 0, 2 * M_PI);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22);
-        cairo_fill(cr);
-    }
-
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, hovered ? 1.0 : 0.88);
-
-    if (icon_type == 1) {
-        // Previous (⏮)
-        double sz = r * 0.72;
-        cairo_rectangle(cr, cx - sz * 0.75, cy - sz * 0.65, sz * 0.22, sz * 1.3);
-        cairo_fill(cr);
-        cairo_move_to(cr, cx + sz * 0.65, cy - sz * 0.65);
-        cairo_line_to(cr, cx - sz * 0.35, cy);
-        cairo_line_to(cr, cx + sz * 0.65, cy + sz * 0.65);
-        cairo_close_path(cr);
-        cairo_fill(cr);
-    } else if (icon_type == 2) {
-        // Play (▶)
-        double sz = r * 0.78;
-        cairo_move_to(cr, cx - sz * 0.50, cy - sz * 0.65);
-        cairo_line_to(cr, cx + sz * 0.65, cy);
-        cairo_line_to(cr, cx - sz * 0.50, cy + sz * 0.65);
-        cairo_close_path(cr);
-        cairo_fill(cr);
-    } else if (icon_type == 3) {
-        // Pause (⏸)
-        double sz = r * 0.72;
-        double bw = sz * 0.32;
-        double gap = sz * 0.24;
-        draw_rounded_rect(cr, cx - gap / 2.0 - bw, cy - sz * 0.65, bw, sz * 1.3, 1.5);
-        cairo_fill(cr);
-        draw_rounded_rect(cr, cx + gap / 2.0, cy - sz * 0.65, bw, sz * 1.3, 1.5);
-        cairo_fill(cr);
-    } else if (icon_type == 4) {
-        // Next (⏭)
-        double sz = r * 0.72;
-        cairo_move_to(cr, cx - sz * 0.65, cy - sz * 0.65);
-        cairo_line_to(cr, cx + sz * 0.35, cy);
-        cairo_line_to(cr, cx - sz * 0.65, cy + sz * 0.65);
-        cairo_close_path(cr);
-        cairo_fill(cr);
-        cairo_rectangle(cr, cx + sz * 0.53, cy - sz * 0.65, sz * 0.22, sz * 1.3);
-        cairo_fill(cr);
-    }
-    cairo_restore(cr);
-}
-
-// Draw the track progress / sound seek bar
-static void draw_seek_bar(cairo_t *cr, double x, double y, double w, double h,
-                          double progress, int64_t pos_us, int64_t len_us, bool hovered) {
-    (void)h;
-    cairo_save(cr);
-
-    // Left elapsed time
-    char elapsed_str[32];
-    format_time(pos_us, elapsed_str, sizeof(elapsed_str));
-    draw_text(cr, elapsed_str, FONT_UI, 10.0, false, 1.0, 1.0, 1.0, 0.75, x, y, false, true);
-
-    // Right remaining time
-    char remain_str[32];
-    if (len_us > 0) {
-        format_time(len_us, remain_str, sizeof(remain_str));
-    } else {
-        snprintf(remain_str, sizeof(remain_str), "--:--");
-    }
-    double r_w = text_width(cr, remain_str, FONT_UI, 10.0, false);
-    draw_text(cr, remain_str, FONT_UI, 10.0, false, 1.0, 1.0, 1.0, 0.75, x + w - r_w, y, false, true);
-
-    // Middle seek track
-    double time_pad = 32.0;
-    double track_x = x + time_pad;
-    double track_w = w - time_pad * 2.0;
-    double track_h = hovered ? 5.0 : 3.5;
-    double track_y = y - track_h / 2.0;
-    double track_r = track_h / 2.0;
-
-    // Track background
-    draw_rounded_rect(cr, track_x, track_y, track_w, track_h, track_r);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18);
-    cairo_fill(cr);
-
-    if (progress < 0.0) progress = 0.0;
-    if (progress > 1.0) progress = 1.0;
-
-    // Filled portion
-    double fill_w = track_w * progress;
-    if (fill_w > 0.0) {
-        draw_rounded_rect(cr, track_x, track_y, fill_w, track_h, track_r);
-        cairo_pattern_t *pat = cairo_pattern_create_linear(track_x, track_y, track_x + fill_w, track_y);
-        cairo_pattern_add_color_stop_rgba(pat, 0.0, 0.18, 0.88, 0.38, 0.95);
-        cairo_pattern_add_color_stop_rgba(pat, 1.0, 0.28, 0.95, 0.48, 1.0);
-        cairo_set_source(cr, pat);
-        cairo_fill(cr);
-        cairo_pattern_destroy(pat);
-    }
-
-    // Scrubber handle dot
-    double knob_x = track_x + fill_w;
-    double knob_y = y;
-    double knob_r = hovered ? 5.5 : 4.0;
-    cairo_arc(cr, knob_x, knob_y, knob_r, 0, 2 * M_PI);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
-    cairo_fill(cr);
-
-    cairo_restore(cr);
-}
-
-// Convert GdkPixbuf to cairo surface
-static cairo_surface_t *pixbuf_to_cairo_surface(GdkPixbuf *pb) {
-    if (!pb) return NULL;
-    int w = gdk_pixbuf_get_width(pb);
-    int h = gdk_pixbuf_get_height(pb);
-    int stride = gdk_pixbuf_get_rowstride(pb);
-    int channels = gdk_pixbuf_get_n_channels(pb);
-    guchar *pixels = gdk_pixbuf_get_pixels(pb);
-
-    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
-    cairo_surface_flush(surf);
-    unsigned char *cdata = cairo_image_surface_get_data(surf);
-    int cstride = cairo_image_surface_get_stride(surf);
-
-    for (int y = 0; y < h; y++) {
-        guchar *src = pixels + y * stride;
-        uint32_t *dst = (uint32_t *)(cdata + y * cstride);
-        for (int x = 0; x < w; x++) {
-            guchar r = src[0];
-            guchar g = src[1];
-            guchar b = src[2];
-            guchar a = (channels == 4) ? src[3] : 255;
-            uint32_t pr = (r * a + 127) / 255;
-            uint32_t pg = (g * a + 127) / 255;
-            uint32_t pb_b = (b * a + 127) / 255;
-            dst[x] = ((uint32_t)a << 24) | (pr << 16) | (pg << 8) | pb_b;
-            src += channels;
-        }
-    }
-    cairo_surface_mark_dirty(surf);
-    return surf;
-}
-
-// Load artwork from URI/path into cairo surface
+// Load artwork from URI/path into aura_image_t
 static void music_pill_load_artwork(aurade_music_pill_t *pill) {
     if (!pill->art_url[0]) {
         if (pill->art_surface) {
-            cairo_surface_destroy(pill->art_surface);
+            aura_image_unref(pill->art_surface);
             pill->art_surface = NULL;
         }
         pill->loaded_art_path[0] = '\0';
@@ -306,22 +70,17 @@ static void music_pill_load_artwork(aurade_music_pill_t *pill) {
     }
 
     if (pill->art_surface) {
-        cairo_surface_destroy(pill->art_surface);
+        aura_image_unref(pill->art_surface);
         pill->art_surface = NULL;
     }
     pill->loaded_art_path[0] = '\0';
 
-    GError *err = NULL;
-    GdkPixbuf *pb = gdk_pixbuf_new_from_file_at_scale(filepath, 120, 120, TRUE, &err);
-    if (!pb) {
-        if (err) g_error_free(err);
+    aura_image_t *img = aura_image_from_file(filepath, 0, 0);
+    if (!img) {
         return;
     }
 
-    cairo_surface_t *surf = pixbuf_to_cairo_surface(pb);
-    g_object_unref(pb);
-
-    pill->art_surface = surf;
+    pill->art_surface = img;
     snprintf(pill->loaded_art_path, sizeof(pill->loaded_art_path), "%s", filepath);
 }
 
@@ -710,8 +469,10 @@ aurade_music_pill_t *music_pill_create(aurade_server_t *server) {
     pill->start_pill_h = 21.0;
 
     // Create overlay buffer & scene on overlay_tree (above desktop & windows)
-    pill->overlay_buffer = cairo_buffer_create((int)OVERLAY_WIDTH, (int)OVERLAY_HEIGHT);
-    pill->overlay_scene = wlr_scene_buffer_create(server->overlay_tree, &pill->overlay_buffer->base);
+    if (nvg_renderer_available()) {
+        pill->overlay_nvg_buf = nvg_buffer_create((int)OVERLAY_WIDTH, (int)OVERLAY_HEIGHT);
+    }
+    pill->overlay_scene = wlr_scene_buffer_create(server->overlay_tree, NULL);
     pill->blur_node = wlr_scene_blur_create(server->overlay_tree, (int)OVERLAY_WIDTH, (int)OVERLAY_HEIGHT);
     if (pill->blur_node) {
         wlr_scene_node_place_below(&pill->blur_node->node, &pill->overlay_scene->node);
@@ -736,47 +497,14 @@ aurade_music_pill_t *music_pill_create(aurade_server_t *server) {
     return pill;
 }
 
-static void draw_liquid_glass_capsule(cairo_t *cr, double x, double y, double w, double h,
-                                      double r, double opacity, bool hover) {
-    cairo_save(cr);
-
-    // 1. Refractive depth gradient body tint overlay (matches Dock Liquid Glass)
-    draw_rounded_rect(cr, x, y, w, h, r);
-    cairo_pattern_t *bg = cairo_pattern_create_linear(x, y, x, y + h);
-    double top_a = (hover ? 0.36 : 0.28) * opacity;
-    double bot_a = (hover ? 0.48 : 0.40) * opacity;
-    cairo_pattern_add_color_stop_rgba(bg, 0.0, 0.14, 0.16, 0.22, top_a);
-    cairo_pattern_add_color_stop_rgba(bg, 1.0, 0.06, 0.07, 0.10, bot_a);
-    cairo_set_source(cr, bg);
-    cairo_fill(cr);
-    cairo_pattern_destroy(bg);
-
-    // 2. Caustic surface sheen wash across top 40%
-    cairo_save(cr);
-    draw_rounded_rect(cr, x, y, w, h, r);
-    cairo_clip(cr);
-    double sheen_h = h * 0.40;
-    cairo_pattern_t *sheen = cairo_pattern_create_linear(x, y, x, y + sheen_h);
-    cairo_pattern_add_color_stop_rgba(sheen, 0.0, 1.0, 1.0, 1.0, (hover ? 0.06 : 0.035) * opacity);
-    cairo_pattern_add_color_stop_rgba(sheen, 0.6, 1.0, 1.0, 1.0, 0.01 * opacity);
-    cairo_pattern_add_color_stop_rgba(sheen, 1.0, 1.0, 1.0, 1.0, 0.0);
-    cairo_rectangle(cr, x, y, w, sheen_h);
-    cairo_set_source(cr, sheen);
-    cairo_fill(cr);
-    cairo_pattern_destroy(sheen);
-    cairo_restore(cr);
-
-    // 3. Liquid Glass Refractive Edge Cushion
-    draw_refractive_glass_rim(cr, x, y, w, h, r, (hover ? 1.0 : 0.90) * opacity);
-
-    cairo_restore(cr);
-}
-
 void music_pill_destroy(aurade_music_pill_t *pill) {
     if (!pill) return;
     if (pill->anim_timer) wl_event_source_remove(pill->anim_timer);
-    if (pill->art_surface) cairo_surface_destroy(pill->art_surface);
-    if (pill->overlay_buffer) wlr_buffer_drop(&pill->overlay_buffer->base);
+    if (pill->art_surface) aura_image_unref(pill->art_surface);
+    if (pill->overlay_nvg_buf) {
+        nvg_buffer_destroy(pill->overlay_nvg_buf);
+        pill->overlay_nvg_buf = NULL;
+    }
     if (pill->dbus_conn) {
         if (pill->prop_change_sub_id) g_dbus_connection_signal_unsubscribe(pill->dbus_conn, pill->prop_change_sub_id);
         if (pill->name_change_sub_id) g_dbus_connection_signal_unsubscribe(pill->dbus_conn, pill->name_change_sub_id);
@@ -785,120 +513,161 @@ void music_pill_destroy(aurade_music_pill_t *pill) {
     free(pill);
 }
 
-// ---------------------------------------------------------------------------
-// TOPBAR RENDERING (Center Dynamic Island)
-// ---------------------------------------------------------------------------
+static void nvg_draw_equalizer_waveform(NVGcontext *vg, float cx, float cy, float h,
+                                        double phase, bool playing) {
+    const int bars = 5;
+    float bar_w = 2.4f, gap = 2.2f;
+    float total_w = bars * bar_w + (bars - 1) * gap;
+    float start_x = cx - total_w * 0.5f;
+    static const double freqs[5] = { 4.5, 3.2, 5.8, 2.7, 6.4 };
+    static const double phase_offsets[5] = { 0.0, 1.3, 2.7, 0.8, 3.5 };
+    static const double weights[5] = { 1.0, 0.85, 0.95, 0.80, 0.75 };
+    nvgFillColor(vg, nvgRGBAf(0.18f, 0.88f, 0.38f, playing ? 1.0f : 0.65f));
+    for (int i = 0; i < bars; i++) {
+        float bx = start_x + i * (bar_w + gap);
+        float bh;
+        if (playing) {
+            double beat = sin(phase * 4.0);
+            if (beat < 0.0) beat = 0.0;
+            double wave = 0.5 + 0.5 * sin(phase * freqs[i] + phase_offsets[i]);
+            bh = (float)(3.5 + (0.4 * beat + 0.6 * wave) * (h - 4.5) * weights[i]);
+        } else {
+            bh = 2.5f;
+        }
+        if (bh < 2.5f) bh = 2.5f;
+        if (bh > h) bh = h;
+        float by = cy + (h - bh) * 0.5f;
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, bx, by, bar_w, bh, bar_w * 0.5f);
+        nvgFill(vg);
+    }
+}
 
-void music_pill_render_topbar(aurade_music_pill_t *pill, cairo_t *cr, int topbar_w, int topbar_h) {
-    if (!pill || !pill->active) {
-        pill->pill_w = 0;
-        pill->pill_h = 0;
+static void nvg_draw_mp_button(NVGcontext *vg, float cx, float cy, float r, int icon_type, bool hovered) {
+    if (hovered) {
+        nvgBeginPath(vg);
+        nvgCircle(vg, cx, cy, r);
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.22f));
+        nvgFill(vg);
+    }
+    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, hovered ? 1.0f : 0.88f));
+    if (icon_type == 1) {
+        float sz = r * 0.72f;
+        nvgBeginPath(vg);
+        nvgRect(vg, cx - sz * 0.75f, cy - sz * 0.65f, sz * 0.22f, sz * 1.3f);
+        nvgFill(vg);
+        nvgBeginPath(vg);
+        nvgMoveTo(vg, cx + sz * 0.65f, cy - sz * 0.65f);
+        nvgLineTo(vg, cx - sz * 0.35f, cy);
+        nvgLineTo(vg, cx + sz * 0.65f, cy + sz * 0.65f);
+        nvgClosePath(vg);
+        nvgFill(vg);
+    } else if (icon_type == 2) {
+        float sz = r * 0.78f;
+        nvgBeginPath(vg);
+        nvgMoveTo(vg, cx - sz * 0.50f, cy - sz * 0.65f);
+        nvgLineTo(vg, cx + sz * 0.65f, cy);
+        nvgLineTo(vg, cx - sz * 0.50f, cy + sz * 0.65f);
+        nvgClosePath(vg);
+        nvgFill(vg);
+    } else if (icon_type == 3) {
+        float sz = r * 0.72f, bw = sz * 0.32f, gap = sz * 0.24f;
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, cx - gap * 0.5f - bw, cy - sz * 0.65f, bw, sz * 1.3f, 1.5f);
+        nvgRoundedRect(vg, cx + gap * 0.5f, cy - sz * 0.65f, bw, sz * 1.3f, 1.5f);
+        nvgFill(vg);
+    } else if (icon_type == 4) {
+        float sz = r * 0.72f;
+        nvgBeginPath(vg);
+        nvgMoveTo(vg, cx - sz * 0.65f, cy - sz * 0.65f);
+        nvgLineTo(vg, cx + sz * 0.35f, cy);
+        nvgLineTo(vg, cx - sz * 0.65f, cy + sz * 0.65f);
+        nvgClosePath(vg);
+        nvgFill(vg);
+        nvgBeginPath(vg);
+        nvgRect(vg, cx + sz * 0.53f, cy - sz * 0.65f, sz * 0.22f, sz * 1.3f);
+        nvgFill(vg);
+    }
+}
+
+void music_pill_render_topbar_nvg(aurade_music_pill_t *pill, NVGcontext *vg, int topbar_w, int topbar_h) {
+    if (!pill || !pill->active || !vg) {
+        if (pill) { pill->pill_w = 0; pill->pill_h = 0; }
         return;
     }
 
     double h = 21.0;
     double y = (topbar_h - h) / 2.0;
 
-    // Compose display string: "Title  •  Artist"
     char label[256];
-    if (pill->artist[0]) {
-        snprintf(label, sizeof(label), "%s  •  %s", pill->title, pill->artist);
-    } else {
-        snprintf(label, sizeof(label), "%s", pill->title);
-    }
+    if (pill->artist[0]) snprintf(label, sizeof(label), "%s  •  %s", pill->title, pill->artist);
+    else snprintf(label, sizeof(label), "%s", pill->title);
 
     if (strcmp(pill->cached_label, label) != 0 || pill->cached_label_w <= 0.0) {
         snprintf(pill->cached_label, sizeof(pill->cached_label), "%s", label);
-        pill->cached_label_w = text_width(cr, label, FONT_UI, 11.5, true);
+        pill->cached_label_w = (double)nvg_text_width(vg, label, 11.5f, true);
     }
     double text_w = pill->cached_label_w;
     if (text_w > 180.0) text_w = 180.0;
     if (text_w < 60.0) text_w = 60.0;
 
-    double icon_sz = 15.0;
-    double wave_w = 22.0;
-    double pad = 8.0;
+    double icon_sz = 15.0, wave_w = 22.0, pad = 8.0;
     double w = pad + icon_sz + 7.0 + text_w + 9.0 + wave_w + pad;
     double x = (topbar_w - w) / 2.0;
 
-    pill->pill_x = x;
-    pill->pill_y = y;
-    pill->pill_w = w;
-    pill->pill_h = h;
-    pill->start_pill_w = w;
-    pill->start_pill_h = h;
+    pill->pill_x = x; pill->pill_y = y; pill->pill_w = w; pill->pill_h = h;
+    pill->start_pill_w = w; pill->start_pill_h = h;
+    if (pill->overlay_open) return;
 
-    // When the Dynamic Island overlay is open (expanding/open/closing),
-    // the overlay owns rendering so hide the compact topbar pill!
-    if (pill->overlay_open) {
-        return;
-    }
-
-    // Drop shadow
-    draw_drop_shadow(cr, x, y, w, h, h / 2.0, 5.0, 0.40);
-
+    float fx = (float)x, fy = (float)y, fw = (float)w, fh = (float)h, fr = fh * 0.5f;
+    nvg_draw_drop_shadow(vg, fx, fy, fw, fh, fr, 5.0f, 0.40f);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, fx, fy, fw, fh, fr);
     if (pill->server && (pill->server->config.blur_dock || pill->server->config.liquid_glass)) {
-        draw_liquid_glass_capsule(cr, x, y, w, h, h / 2.0, 1.0, pill->hover_topbar_pill);
+        float ta = pill->hover_topbar_pill ? 0.36f : 0.28f;
+        float ba = pill->hover_topbar_pill ? 0.48f : 0.40f;
+        nvgFillPaint(vg, nvgLinearGradient(vg, fx, fy, fx, fy + fh,
+                                           nvgRGBAf(0.14f, 0.16f, 0.22f, ta),
+                                           nvgRGBAf(0.06f, 0.07f, 0.10f, ba)));
+        nvgFill(vg);
+        nvg_draw_refractive_glass_rim(vg, fx, fy, fw, fh, fr, 0.85f);
     } else {
-        draw_rounded_rect(cr, x, y, w, h, h / 2.0);
-        if (pill->hover_topbar_pill) {
-            cairo_set_source_rgba(cr, 0.08, 0.08, 0.11, 0.98);
-        } else {
-            cairo_set_source_rgba(cr, 0.04, 0.04, 0.06, 0.94);
-        }
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, pill->hover_topbar_pill ? 0.28 : 0.16);
-        cairo_set_line_width(cr, 0.75);
-        cairo_stroke(cr);
+        nvgFillColor(vg, pill->hover_topbar_pill ? nvgRGBAf(0.08f, 0.08f, 0.11f, 0.98f)
+                                                 : nvgRGBAf(0.04f, 0.04f, 0.06f, 0.94f));
+        nvgFill(vg);
+        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, pill->hover_topbar_pill ? 0.28f : 0.16f));
+        nvgStrokeWidth(vg, 0.75f);
+        nvgStroke(vg);
     }
 
-    // Left: Artwork thumbnail or colorful gradient music note
-    double icon_x = x + pad;
-    double icon_y = y + (h - icon_sz) / 2.0;
-
-    if (pill->art_surface) {
-        cairo_save(cr);
-        draw_rounded_rect(cr, icon_x, icon_y, icon_sz, icon_sz, 3.5);
-        cairo_clip(cr);
-        double sw = cairo_image_surface_get_width(pill->art_surface);
-        double sh = cairo_image_surface_get_height(pill->art_surface);
-        cairo_translate(cr, icon_x, icon_y);
-        cairo_scale(cr, icon_sz / sw, icon_sz / sh);
-        cairo_set_source_surface(cr, pill->art_surface, 0, 0);
-        cairo_paint(cr);
-        cairo_restore(cr);
+    float ix = fx + (float)pad, iy = fy + (fh - (float)icon_sz) * 0.5f, isz = (float)icon_sz;
+    int art_img = pill->art_surface ? nvg_image_from_aura(vg, pill->art_surface) : 0;
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, ix, iy, isz, isz, 3.5f);
+    if (art_img > 0) {
+        nvgFillPaint(vg, nvgImagePattern(vg, ix, iy, isz, isz, 0.0f, art_img, 1.0f));
+        nvgFill(vg);
     } else {
-        cairo_save(cr);
-        draw_rounded_rect(cr, icon_x, icon_y, icon_sz, icon_sz, 3.5);
-        cairo_pattern_t *pat = cairo_pattern_create_linear(icon_x, icon_y, icon_x + icon_sz, icon_y + icon_sz);
-        cairo_pattern_add_color_stop_rgba(pat, 0.0, 1.0, 0.20, 0.45, 1.0);
-        cairo_pattern_add_color_stop_rgba(pat, 1.0, 0.95, 0.45, 0.10, 1.0);
-        cairo_set_source(cr, pat);
-        cairo_fill(cr);
-        cairo_pattern_destroy(pat);
-        draw_music_note(cr, icon_x + icon_sz / 2.0, icon_y + icon_sz / 2.0, icon_sz * 0.75, 1.0, 1.0, 1.0, 0.95);
-        cairo_restore(cr);
+        nvgFillPaint(vg, nvgLinearGradient(vg, ix, iy, ix + isz, iy + isz,
+                                           nvgRGBAf(1.0f, 0.20f, 0.45f, 1.0f),
+                                           nvgRGBAf(0.95f, 0.45f, 0.10f, 1.0f)));
+        nvgFill(vg);
+        nvg_draw_music_note_icon(vg, ix + isz * 0.5f, iy + isz * 0.5f, isz * 0.75f, nvgRGBAf(1, 1, 1, 0.95f));
     }
 
-    // Center: Track title & artist
-    double text_x = icon_x + icon_sz + 7.0;
-    draw_text_clamped(cr, label, FONT_UI, 11.5, true,
-                      1.0, 1.0, 1.0, 0.94, text_x, y + h / 2.0, text_w);
-
-    // Right: Animated live waveform visualizer (soundbar green sticks)
-    double wave_x = text_x + text_w + 9.0 + wave_w / 2.0;
-    draw_equalizer_waveform(cr, wave_x, y + (h - 11.0) / 2.0, wave_w, 11.0,
-                            pill->waveform_phase, pill->playing);
+    float tx = ix + isz + 7.0f;
+    nvg_draw_text_clamped(vg, label, 11.5f, true, 1.0f, 1.0f, 1.0f, 0.94f,
+                          tx, fy + fh * 0.5f, (float)text_w);
+    nvg_draw_equalizer_waveform(vg, tx + (float)text_w + 9.0f + (float)wave_w * 0.5f,
+                                fy + (fh - 11.0f) * 0.5f, 11.0f, pill->waveform_phase, pill->playing);
 }
 
 // ---------------------------------------------------------------------------
-// EXPANDED DYNAMIC ISLAND OVERLAY (Fluid Spring Morph Animation)
+// TOPBAR RENDERING (Center Dynamic Island)
 // ---------------------------------------------------------------------------
 
 static void music_pill_render_overlay(aurade_music_pill_t *pill) {
-    if (!pill || !pill->overlay_buffer || !pill->overlay_buffer->cr) return;
-    cairo_t *cr = pill->overlay_buffer->cr;
-    cairo_buffer_clear(pill->overlay_buffer);
+    if (!pill || !pill->overlay_nvg_buf || !pill->overlay_scene) return;
 
     double p = pill->expand_progress;
     if (p < 0.0) p = 0.0;
@@ -952,200 +721,117 @@ static void music_pill_render_overlay(aurade_music_pill_t *pill) {
         }
     }
 
-    // Drop shadow
-    if (p > 0.05) {
-        draw_drop_shadow(cr, bx + 2.0, by + 2.0, curr_w - 4.0, curr_h - 4.0, curr_r, 10.0 * p, 0.50 * p);
+    if (pill->overlay_nvg_buf && nvg_renderer_available()) {
+        NVGcontext *vg = nvg_buffer_begin(pill->overlay_nvg_buf);
+        if (vg) {
+            float fbx = (float)bx, fby = (float)by, fcw = (float)curr_w, fch = (float)curr_h, fcr = (float)curr_r;
+            float fp = (float)p;
+            if (fp > 0.05f) {
+                nvg_draw_drop_shadow(vg, fbx + 2.0f, fby + 2.0f, fcw - 4.0f, fch - 4.0f, fcr, 10.0f * fp, 0.50f * fp);
+            }
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, fbx, fby, fcw, fch, fcr);
+            if (glass_enabled) {
+                nvgFillPaint(vg, nvgLinearGradient(vg, fbx, fby, fbx, fby + fch,
+                                                   nvgRGBAf(0.14f, 0.16f, 0.22f, 0.28f),
+                                                   nvgRGBAf(0.06f, 0.07f, 0.10f, 0.40f)));
+                nvgFill(vg);
+                nvg_draw_refractive_glass_rim(vg, fbx, fby, fcw, fch, fcr, 0.85f);
+            } else {
+                nvgFillColor(vg, nvgRGBAf(0.04f, 0.04f, 0.06f, 0.96f));
+                nvgFill(vg);
+                nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.18f + 0.10f * fp));
+                nvgStrokeWidth(vg, 0.85f);
+                nvgStroke(vg);
+            }
+
+            if (fp > 0.20f) {
+                float ca = (fp - 0.20f) / 0.80f;
+                if (ca > 1.0f) ca = 1.0f;
+                nvgSave(vg);
+                nvgGlobalAlpha(vg, ca);
+
+                float art_x = fbx + 16.0f, art_y = fby + 14.0f, art_sz = 48.0f;
+                int art_img = pill->art_surface ? nvg_image_from_aura(vg, pill->art_surface) : 0;
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, art_x, art_y, art_sz, art_sz, 10.0f);
+                if (art_img > 0) {
+                    nvgFillPaint(vg, nvgImagePattern(vg, art_x, art_y, art_sz, art_sz, 0.0f, art_img, 1.0f));
+                    nvgFill(vg);
+                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.15f));
+                    nvgStrokeWidth(vg, 1.0f);
+                    nvgStroke(vg);
+                } else {
+                    nvgFillPaint(vg, nvgLinearGradient(vg, art_x, art_y, art_x + art_sz, art_y + art_sz,
+                                                       nvgRGBAf(0.95f, 0.20f, 0.45f, 1.0f),
+                                                       nvgRGBAf(0.98f, 0.48f, 0.15f, 1.0f)));
+                    nvgFill(vg);
+                    nvg_draw_music_note_icon(vg, art_x + art_sz * 0.5f, art_y + art_sz * 0.5f, art_sz * 0.65f, nvgRGBAf(1, 1, 1, 0.96f));
+                }
+
+                float tx = art_x + art_sz + 12.0f;
+                nvg_draw_text_clamped(vg, pill->title[0] ? pill->title : "Music", 13.5f, true, 1.0f, 1.0f, 1.0f, 0.98f, tx, fby + 22.0f, 145.0f);
+                nvg_draw_text_clamped(vg, pill->artist[0] ? pill->artist : "Media Player", 11.0f, false, 1.0f, 1.0f, 1.0f, 0.65f, tx, fby + 38.0f, 145.0f);
+
+                float sy = fby + 52.0f;
+                nvgBeginPath(vg);
+                nvgCircle(vg, tx + 3.0f, sy, 2.5f);
+                nvgFillColor(vg, pill->playing ? nvgRGBAf(0.20f, 0.88f, 0.40f, 0.95f) : nvgRGBAf(0.70f, 0.70f, 0.75f, 0.75f));
+                nvgFill(vg);
+                nvg_draw_text_clamped(vg, pill->playing ? "Playing" : "Paused", 9.5f, true, 1.0f, 1.0f, 1.0f, 0.60f, tx + 10.0f, sy, 80.0f);
+
+                pill->prev_btn_x = curr_w - 110.0; pill->prev_btn_y = 38.0; pill->prev_btn_r = 13.0;
+                pill->play_btn_x = curr_w - 74.0;  pill->play_btn_y = 38.0; pill->play_btn_r = 16.0;
+                pill->next_btn_x = curr_w - 38.0;  pill->next_btn_y = 38.0; pill->next_btn_r = 13.0;
+                nvg_draw_mp_button(vg, fbx + (float)pill->prev_btn_x, fby + (float)pill->prev_btn_y, (float)pill->prev_btn_r, 1, pill->hover_control == 1);
+                nvg_draw_mp_button(vg, fbx + (float)pill->play_btn_x, fby + (float)pill->play_btn_y, (float)pill->play_btn_r, pill->playing ? 3 : 2, pill->hover_control == 2);
+                nvg_draw_mp_button(vg, fbx + (float)pill->next_btn_x, fby + (float)pill->next_btn_y, (float)pill->next_btn_r, 4, pill->hover_control == 3);
+
+                // Seek bar
+                pill->seek_bar_x = 18.0; pill->seek_bar_y = 86.0; pill->seek_bar_w = curr_w - 36.0; pill->seek_bar_h = 18.0;
+                double prog = 0.0;
+                if (pill->is_seeking) prog = pill->seek_drag_progress;
+                else if (pill->track_length > 0) prog = (double)pill->track_position / (double)pill->track_length;
+                if (prog < 0.0) prog = 0.0;
+                if (prog > 1.0) prog = 1.0;
+
+                float sbx = fbx + (float)pill->seek_bar_x, sby = fby + (float)pill->seek_bar_y, sbw = (float)pill->seek_bar_w;
+                char el_str[32], rem_str[32];
+                format_time(pill->is_seeking ? (int64_t)(prog * pill->track_length) : pill->track_position, el_str, sizeof(el_str));
+                if (pill->track_length > 0) format_time(pill->track_length, rem_str, sizeof(rem_str));
+                else snprintf(rem_str, sizeof(rem_str), "--:--");
+                nvg_draw_text(vg, el_str, 10.0f, false, 1.0f, 1.0f, 1.0f, 0.75f, sbx, sby, false, true);
+                float rw = nvg_text_width(vg, rem_str, 10.0f, false);
+                nvg_draw_text(vg, rem_str, 10.0f, false, 1.0f, 1.0f, 1.0f, 0.75f, sbx + sbw - rw, sby, false, true);
+
+                float tr_x = sbx + 32.0f, tr_w = sbw - 64.0f;
+                float tr_h = pill->hover_seek_bar ? 5.0f : 3.5f;
+                float tr_y = sby - tr_h * 0.5f, tr_r = tr_h * 0.5f;
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, tr_x, tr_y, tr_w, tr_h, tr_r);
+                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.18f));
+                nvgFill(vg);
+                float fw = tr_w * (float)prog;
+                if (fw > 0.5f) {
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, tr_x, tr_y, fw, tr_h, tr_r);
+                    nvgFillPaint(vg, nvgLinearGradient(vg, tr_x, tr_y, tr_x + fw, tr_y,
+                                                       nvgRGBAf(0.18f, 0.88f, 0.38f, 0.95f),
+                                                       nvgRGBAf(0.28f, 0.95f, 0.48f, 1.0f)));
+                    nvgFill(vg);
+                }
+                nvgBeginPath(vg);
+                nvgCircle(vg, tr_x + fw, sby, pill->hover_seek_bar ? 5.5f : 4.0f);
+                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 1.0f));
+                nvgFill(vg);
+
+                nvgRestore(vg);
+            }
+            nvg_buffer_end(pill->overlay_nvg_buf, pill->overlay_scene);
+            return;
+        }
     }
 
-    if (glass_enabled) {
-        draw_liquid_glass_capsule(cr, bx, by, curr_w, curr_h, curr_r, 1.0, false);
-    } else {
-        // Jet-black Dynamic Island capsule body
-        draw_rounded_rect(cr, bx, by, curr_w, curr_h, curr_r);
-        cairo_set_source_rgba(cr, 0.04, 0.04, 0.06, 0.96);
-        cairo_fill_preserve(cr);
-
-        // Hairline glass border
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18 + 0.10 * p);
-        cairo_set_line_width(cr, 0.85);
-        cairo_stroke(cr);
-    }
-
-    // Smooth crossfade: compact content fades out as p rises
-    if (p < 0.35) {
-        double compact_alpha = (0.35 - p) / 0.35;
-        if (compact_alpha > 1.0) compact_alpha = 1.0;
-        if (compact_alpha < 0.0) compact_alpha = 0.0;
-
-        cairo_save(cr);
-        cairo_push_group(cr);
-
-        double pad = 8.0;
-        double icon_sz = 15.0;
-        double icon_x = bx + pad;
-        double icon_y = by + (start_h - icon_sz) / 2.0;
-
-        if (pill->art_surface) {
-            cairo_save(cr);
-            draw_rounded_rect(cr, icon_x, icon_y, icon_sz, icon_sz, 3.5);
-            cairo_clip(cr);
-            double sw = cairo_image_surface_get_width(pill->art_surface);
-            double sh = cairo_image_surface_get_height(pill->art_surface);
-            cairo_translate(cr, icon_x, icon_y);
-            cairo_scale(cr, icon_sz / sw, icon_sz / sh);
-            cairo_set_source_surface(cr, pill->art_surface, 0, 0);
-            cairo_paint(cr);
-            cairo_restore(cr);
-        } else {
-            cairo_save(cr);
-            draw_rounded_rect(cr, icon_x, icon_y, icon_sz, icon_sz, 3.5);
-            cairo_pattern_t *pat = cairo_pattern_create_linear(icon_x, icon_y, icon_x + icon_sz, icon_y + icon_sz);
-            cairo_pattern_add_color_stop_rgba(pat, 0.0, 1.0, 0.20, 0.45, 1.0);
-            cairo_pattern_add_color_stop_rgba(pat, 1.0, 0.95, 0.45, 0.10, 1.0);
-            cairo_set_source(cr, pat);
-            cairo_fill(cr);
-            cairo_pattern_destroy(pat);
-            draw_music_note(cr, icon_x + icon_sz / 2.0, icon_y + icon_sz / 2.0, icon_sz * 0.75, 1.0, 1.0, 1.0, 0.95);
-            cairo_restore(cr);
-        }
-
-        char label[256];
-        if (pill->artist[0]) {
-            snprintf(label, sizeof(label), "%s  •  %s", pill->title, pill->artist);
-        } else {
-            snprintf(label, sizeof(label), "%s", pill->title);
-        }
-        double text_x = icon_x + icon_sz + 7.0;
-        double wave_w = 22.0;
-        double text_w = curr_w - (pad * 2.0 + icon_sz + 7.0 + 9.0 + wave_w);
-        if (text_w > 0.0) {
-            draw_text_clamped(cr, label, FONT_UI, 11.5, true,
-                              1.0, 1.0, 1.0, 0.94, text_x, by + start_h / 2.0, text_w);
-        }
-
-        double wave_x = bx + curr_w - pad - wave_w / 2.0;
-        draw_equalizer_waveform(cr, wave_x, by + (start_h - 11.0) / 2.0, wave_w, 11.0,
-                                pill->waveform_phase, pill->playing);
-
-        cairo_pop_group_to_source(cr);
-        cairo_paint_with_alpha(cr, compact_alpha);
-        cairo_restore(cr);
-    }
-
-    // Expanded card content fades in as p rises
-    if (p > 0.20) {
-        double content_alpha = (p - 0.20) / 0.80;
-        if (content_alpha > 1.0) content_alpha = 1.0;
-        if (content_alpha < 0.0) content_alpha = 0.0;
-
-        cairo_save(cr);
-        cairo_push_group(cr);
-
-        // Artwork on left (48x48)
-        double art_x = bx + 16.0;
-        double art_y = by + 14.0;
-        double art_sz = 48.0;
-
-        if (pill->art_surface) {
-            cairo_save(cr);
-            draw_rounded_rect(cr, art_x, art_y, art_sz, art_sz, 10.0);
-            cairo_clip(cr);
-            double sw = cairo_image_surface_get_width(pill->art_surface);
-            double sh = cairo_image_surface_get_height(pill->art_surface);
-            cairo_translate(cr, art_x, art_y);
-            cairo_scale(cr, art_sz / sw, art_sz / sh);
-            cairo_set_source_surface(cr, pill->art_surface, 0, 0);
-            cairo_paint(cr);
-            cairo_restore(cr);
-
-            draw_rounded_rect(cr, art_x, art_y, art_sz, art_sz, 10.0);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.15);
-            cairo_set_line_width(cr, 1.0);
-            cairo_stroke(cr);
-        } else {
-            cairo_save(cr);
-            draw_rounded_rect(cr, art_x, art_y, art_sz, art_sz, 10.0);
-            cairo_pattern_t *pat = cairo_pattern_create_linear(art_x, art_y, art_x + art_sz, art_y + art_sz);
-            cairo_pattern_add_color_stop_rgba(pat, 0.0, 0.95, 0.20, 0.45, 1.0);
-            cairo_pattern_add_color_stop_rgba(pat, 1.0, 0.98, 0.48, 0.15, 1.0);
-            cairo_set_source(cr, pat);
-            cairo_fill(cr);
-            cairo_pattern_destroy(pat);
-            draw_music_note(cr, art_x + art_sz / 2.0, art_y + art_sz / 2.0, art_sz * 0.65, 1.0, 1.0, 1.0, 0.96);
-            cairo_restore(cr);
-        }
-
-        // Track title & artist
-        double text_x = art_x + art_sz + 12.0;
-        double max_text_w = 145.0;
-
-        draw_text_clamped(cr, pill->title[0] ? pill->title : "Music", FONT_UI, 13.5, true,
-                          1.0, 1.0, 1.0, 0.98, text_x, by + 22.0, max_text_w);
-
-        draw_text_clamped(cr, pill->artist[0] ? pill->artist : "Media Player", FONT_UI, 11.0, false,
-                          1.0, 1.0, 1.0, 0.65, text_x, by + 38.0, max_text_w);
-
-        // Status badge ("● Playing" / "Paused")
-        double status_y = by + 52.0;
-        cairo_arc(cr, text_x + 3.0, status_y, 2.5, 0, 2 * M_PI);
-        if (pill->playing) {
-            cairo_set_source_rgba(cr, 0.20, 0.88, 0.40, 0.95);
-        } else {
-            cairo_set_source_rgba(cr, 0.70, 0.70, 0.75, 0.75);
-        }
-        cairo_fill(cr);
-
-        draw_text_clamped(cr, pill->playing ? "Playing" : "Paused", FONT_UI, 9.5, true,
-                          1.0, 1.0, 1.0, 0.60, text_x + 10.0, status_y, 80.0);
-
-        // Playback control buttons on right (stored relative to capsule origin)
-        double ctrl_y = 38.0;
-        pill->prev_btn_x = curr_w - 110.0;
-        pill->prev_btn_y = ctrl_y;
-        pill->prev_btn_r = 13.0;
-
-        pill->play_btn_x = curr_w - 74.0;
-        pill->play_btn_y = ctrl_y;
-        pill->play_btn_r = 16.0;
-
-        pill->next_btn_x = curr_w - 38.0;
-        pill->next_btn_y = ctrl_y;
-        pill->next_btn_r = 13.0;
-
-        draw_icon_button(cr, bx + pill->prev_btn_x, by + pill->prev_btn_y, pill->prev_btn_r,
-                         1, pill->hover_control == 1);
-        draw_icon_button(cr, bx + pill->play_btn_x, by + pill->play_btn_y, pill->play_btn_r,
-                         pill->playing ? 3 : 2, pill->hover_control == 2);
-        draw_icon_button(cr, bx + pill->next_btn_x, by + pill->next_btn_y, pill->next_btn_r,
-                         4, pill->hover_control == 3);
-
-        // Animated waveform (green sticks) on top-right
-        draw_equalizer_waveform(cr, bx + curr_w - 38.0, by + 16.0, 24.0, 12.0,
-                                pill->waveform_phase, pill->playing);
-
-        // Bottom Seek / Progress Sound Bar (stored relative to capsule origin)
-        double sb_x = 16.0;
-        double sb_y = 80.0;
-        double sb_w = curr_w - 32.0;
-        double sb_h = 16.0;
-        pill->seek_bar_x = sb_x;
-        pill->seek_bar_y = sb_y - 6.0;
-        pill->seek_bar_w = sb_w;
-        pill->seek_bar_h = sb_h;
-
-        double progress = 0.0;
-        if (pill->track_length > 0) {
-            progress = (double)pill->track_position / (double)pill->track_length;
-        }
-        draw_seek_bar(cr, bx + sb_x, by + sb_y, sb_w, sb_h, progress,
-                      pill->track_position, pill->track_length, pill->hover_seek_bar);
-
-        cairo_pop_group_to_source(cr);
-        cairo_paint_with_alpha(cr, content_alpha);
-        cairo_restore(cr);
-    }
-
-    cairo_buffer_apply_to_scene(pill->overlay_buffer, pill->overlay_scene);
 }
 
 void music_pill_collapse(aurade_music_pill_t *pill) {
@@ -1289,98 +975,6 @@ bool music_pill_handle_topbar_click(aurade_music_pill_t *pill, double x, double 
     return false;
 }
 
-// ---------------------------------------------------------------------------
-// DOCK RENDERING (Dock Left / Dock Right)
-// ---------------------------------------------------------------------------
-
-void music_pill_render_dock(aurade_music_pill_t *pill, cairo_t *cr,
-                            double x, double y, double w, double h) {
-    if (!pill || !pill->active) return;
-
-    pill->dock_pill_x = x;
-    pill->dock_pill_y = y;
-    pill->dock_pill_w = w;
-    pill->dock_pill_h = h;
-
-    double r = h / 2.0;
-    if (r > 20.0) r = 20.0;
-
-    // Drop shadow
-    draw_drop_shadow(cr, x, y, w, h, r, 8.0, 0.45);
-
-    if (pill->server && (pill->server->config.blur_dock || pill->server->config.liquid_glass)) {
-        draw_liquid_glass_capsule(cr, x, y, w, h, r, 1.0, pill->hover_dock_pill);
-    } else {
-        draw_rounded_rect(cr, x, y, w, h, r);
-        if (pill->hover_dock_pill) {
-            cairo_set_source_rgba(cr, 0.08, 0.08, 0.11, 0.98);
-        } else {
-            cairo_set_source_rgba(cr, 0.04, 0.04, 0.06, 0.92);
-        }
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, pill->hover_dock_pill ? 0.26 : 0.16);
-        cairo_set_line_width(cr, 0.85);
-        cairo_stroke(cr);
-    }
-
-    // Left artwork icon
-    double art_sz = h - 14.0;
-    if (art_sz < 24.0) art_sz = 24.0;
-    if (art_sz > 38.0) art_sz = 38.0;
-    double art_x = x + 8.0;
-    double art_y = y + (h - art_sz) / 2.0;
-
-    if (pill->art_surface) {
-        cairo_save(cr);
-        draw_rounded_rect(cr, art_x, art_y, art_sz, art_sz, 6.0);
-        cairo_clip(cr);
-        double sw = cairo_image_surface_get_width(pill->art_surface);
-        double sh = cairo_image_surface_get_height(pill->art_surface);
-        cairo_translate(cr, art_x, art_y);
-        cairo_scale(cr, art_sz / sw, art_sz / sh);
-        cairo_set_source_surface(cr, pill->art_surface, 0, 0);
-        cairo_paint(cr);
-        cairo_restore(cr);
-    } else {
-        cairo_save(cr);
-        draw_rounded_rect(cr, art_x, art_y, art_sz, art_sz, 6.0);
-        cairo_pattern_t *pat = cairo_pattern_create_linear(art_x, art_y, art_x + art_sz, art_y + art_sz);
-        cairo_pattern_add_color_stop_rgba(pat, 0.0, 1.0, 0.20, 0.45, 1.0);
-        cairo_pattern_add_color_stop_rgba(pat, 1.0, 0.95, 0.45, 0.10, 1.0);
-        cairo_set_source(cr, pat);
-        cairo_fill(cr);
-        cairo_pattern_destroy(pat);
-        draw_music_note(cr, art_x + art_sz / 2.0, art_y + art_sz / 2.0, art_sz * 0.70, 1.0, 1.0, 1.0, 0.95);
-        cairo_restore(cr);
-    }
-
-    if (pill->hover_dock_pill) {
-        // Show interactive controls when hovered
-        double btn_y = y + h / 2.0;
-        double cx1 = art_x + art_sz + 18.0;
-        double cx2 = cx1 + 26.0;
-        double cx3 = cx2 + 26.0;
-
-        draw_icon_button(cr, cx1, btn_y, 11.0, 1, pill->dock_hover_control == 1);
-        draw_icon_button(cr, cx2, btn_y, 13.0, pill->playing ? 3 : 2, pill->dock_hover_control == 2);
-        draw_icon_button(cr, cx3, btn_y, 11.0, 4, pill->dock_hover_control == 3);
-    } else {
-        // Track title & animated waveform
-        double text_x = art_x + art_sz + 8.0;
-        double max_t_w = w - (art_sz + 44.0);
-        if (max_t_w > 10.0) {
-            draw_text_clamped(cr, pill->title, FONT_UI, 11.5, true,
-                              1.0, 1.0, 1.0, 0.96, text_x, y + h / 2.0 - 5.0, max_t_w);
-            draw_text_clamped(cr, pill->artist[0] ? pill->artist : "Media", FONT_UI, 10.0, false,
-                              1.0, 1.0, 1.0, 0.65, text_x, y + h / 2.0 + 8.0, max_t_w);
-        }
-
-        // Waveform on right
-        double wave_x = x + w - 18.0;
-        draw_equalizer_waveform(cr, wave_x, y + (h - 14.0) / 2.0, 16.0, 14.0,
-                                pill->waveform_phase, pill->playing);
-    }
-}
 
 bool music_pill_handle_dock_motion(aurade_music_pill_t *pill, double x, double y) {
     if (!pill || !pill->active || pill->dock_pill_w <= 0) return false;

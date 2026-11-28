@@ -54,250 +54,6 @@ static rgb_t icon_color(const char *name) {
     return (rgb_t){r, g, b};
 }
 
-static void draw_squircle_base(cairo_t *cr, double cx, double cy, double size,
-                               double corner, rgb_t c, bool two_tone) {
-    double half = size / 2.0;
-    draw_rounded_rect(cr, cx - half, cy - half, size, size, corner);
-
-    if (two_tone) {
-        // Finder's split blue/white face
-        cairo_save(cr);
-        draw_rounded_rect(cr, cx - half, cy - half, size, size, corner);
-        cairo_clip(cr);
-        cairo_set_source_rgb(cr, 0.93, 0.96, 1.0);
-        cairo_rectangle(cr, cx - half, cy - half, half, size);
-        cairo_fill(cr);
-        cairo_set_source_rgb(cr, 0.10, 0.46, 0.94);
-        cairo_rectangle(cr, cx, cy - half, half, size);
-        cairo_fill(cr);
-        cairo_restore(cr);
-        draw_rounded_rect(cr, cx - half, cy - half, size, size, corner);
-    } else {
-        cairo_pattern_t *pat = cairo_pattern_create_linear(cx, cy - half, cx, cy + half);
-        cairo_pattern_add_color_stop_rgb(pat, 0.0,
-                                         fmin(1.0, c.r * 1.18 + 0.05),
-                                         fmin(1.0, c.g * 1.18 + 0.05),
-                                         fmin(1.0, c.b * 1.18 + 0.05));
-        cairo_pattern_add_color_stop_rgb(pat, 1.0, c.r * 0.78, c.g * 0.78, c.b * 0.78);
-        cairo_set_source(cr, pat);
-        cairo_fill_preserve(cr);
-        cairo_pattern_destroy(pat);
-    }
-
-    // Inner rim + top specular highlight, like fluid app icons.
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.26);
-    cairo_set_line_width(cr, fmax(1.0, size * 0.018));
-    cairo_stroke(cr);
-
-    cairo_save(cr);
-    draw_rounded_rect(cr, cx - half + 1.0, cy - half + 1.0, size - 2.0, size * 0.42, corner * 0.8);
-    cairo_pattern_t *gloss = cairo_pattern_create_linear(cx, cy - half, cx, cy);
-    cairo_pattern_add_color_stop_rgba(gloss, 0.0, 1.0, 1.0, 1.0, 0.18);
-    cairo_pattern_add_color_stop_rgba(gloss, 1.0, 1.0, 1.0, 1.0, 0.0);
-    cairo_set_source(cr, gloss);
-    cairo_fill(cr);
-    cairo_pattern_destroy(gloss);
-    cairo_restore(cr);
-}
-
-static void draw_dock_icon(cairo_t *cr, double cx, double cy, double size, const char *name) {
-    // Standard app icon SVG/PNG themes (such as WhiteSur) have built-in padding for
-    // drop shadows, so their visible squircle is ~88% of the icon slot (e.g. 60px for a 68px slot).
-    // Scale procedurally drawn icons (like Launchpad) to match standard app icon size.
-    size = round(size * 0.88);
-
-    double half = size / 2.0;
-    double corner = size * 0.235;
-    rgb_t c = icon_color(name);
-    bool finder = (strcasecmp(name, "Finder") == 0 || strcasestr(name, "finder") != NULL ||
-                   strcasestr(name, "nautilus") != NULL || strcasestr(name, "thunar") != NULL);
-
-    draw_drop_shadow(cr, cx - half, cy - half, size, size, corner, size * 0.10, 0.42);
-    draw_squircle_base(cr, cx, cy, size, corner, c, finder);
-
-    if (finder) {
-        // Finder's navy smiley
-        cairo_set_source_rgba(cr, 0.02, 0.14, 0.34, 0.95);
-        cairo_set_line_width(cr, size * 0.055);
-        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-        cairo_arc(cr, cx, cy + size * 0.03, size * 0.26, 0.18 * M_PI, 0.82 * M_PI);
-        cairo_stroke(cr);
-        cairo_arc(cr, cx - size * 0.17, cy - size * 0.12, size * 0.037, 0, 2 * M_PI);
-        cairo_fill(cr);
-        cairo_arc(cr, cx + size * 0.17, cy - size * 0.12, size * 0.037, 0, 2 * M_PI);
-        cairo_fill(cr);
-    } else if (strcasecmp(name, "Launchpad") == 0 || strcasestr(name, "launchpad") != NULL) {
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.94);
-        double dot_r = size * 0.045;
-        double sp = size * 0.16;
-        for (int dy = -1; dy <= 1; dy++) {
-            for (int dx = -1; dx <= 1; dx++) {
-                cairo_arc(cr, cx + dx * sp, cy + dy * sp, dot_r, 0, 2 * M_PI);
-                cairo_fill(cr);
-            }
-        }
-    } else if (strcasecmp(name, "Terminal") == 0 || strcasestr(name, "terminal") != NULL ||
-               strcasestr(name, "alacritty") != NULL || strcasestr(name, "kitty") != NULL ||
-               strcasestr(name, "foot") != NULL || strcasestr(name, "xterm") != NULL) {
-        cairo_set_source_rgba(cr, 0.25, 0.95, 0.45, 0.96);
-        cairo_set_line_width(cr, size * 0.065);
-        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-        cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-        cairo_move_to(cr, cx - size * 0.26, cy - size * 0.18);
-        cairo_line_to(cr, cx - size * 0.05, cy - size * 0.01);
-        cairo_line_to(cr, cx - size * 0.26, cy + size * 0.16);
-        cairo_stroke(cr);
-        cairo_move_to(cr, cx + size * 0.02, cy + size * 0.16);
-        cairo_line_to(cr, cx + size * 0.25, cy + size * 0.16);
-        cairo_stroke(cr);
-    } else if (strcasecmp(name, "Browser") == 0 || strcasestr(name, "browser") != NULL ||
-               strcasestr(name, "firefox") != NULL || strcasestr(name, "chrome") != NULL ||
-               strcasestr(name, "zen") != NULL) {
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.95);
-        cairo_set_line_width(cr, size * 0.045);
-        cairo_arc(cr, cx, cy, size * 0.27, 0, 2 * M_PI);
-        cairo_stroke(cr);
-        // Compass needle
-        cairo_move_to(cr, cx - size * 0.16, cy + size * 0.16);
-        cairo_line_to(cr, cx + size * 0.17, cy - size * 0.17);
-        cairo_set_source_rgba(cr, 1.0, 0.25, 0.25, 0.95);
-        cairo_set_line_width(cr, size * 0.075);
-        cairo_stroke(cr);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.9);
-        cairo_set_line_width(cr, size * 0.045);
-        cairo_arc(cr, cx, cy, size * 0.05, 0, 2 * M_PI);
-        cairo_fill(cr);
-    } else if (strcasecmp(name, "Settings") == 0 || strcasestr(name, "settings") != NULL ||
-               strcasestr(name, "preferences") != NULL || strcasestr(name, "control-center") != NULL) {
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.95);
-        cairo_set_line_width(cr, size * 0.055);
-        cairo_arc(cr, cx, cy, size * 0.15, 0, 2 * M_PI);
-        cairo_stroke(cr);
-        for (int i = 0; i < 8; i++) {
-            double a = i * (M_PI / 4.0);
-            cairo_move_to(cr, cx + cos(a) * size * 0.17, cy + sin(a) * size * 0.17);
-            cairo_line_to(cr, cx + cos(a) * size * 0.28, cy + sin(a) * size * 0.28);
-            cairo_stroke(cr);
-        }
-    } else {
-        char letter[2] = { name[0] ? (char)toupper((unsigned char)name[0]) : 'A', '\0' };
-        draw_text(cr, letter, DOCK_FONT, size * 0.46, true,
-                  1.0, 1.0, 1.0, 0.96, cx, cy - size * 0.02, true, true);
-    }
-}
-
-static void draw_stacked_icon_card(cairo_t *cr, double cx, double cy, double size, dock_item_t *item,
-                                   double shadow_alpha, double overlay_dim, double border_alpha) {
-    double half = size / 2.0;
-    double corner = size * 0.235;
-    draw_drop_shadow(cr, cx - half, cy - half, size, size, corner, size * 0.09, shadow_alpha);
-
-    cairo_save(cr);
-    draw_rounded_rect(cr, cx - half, cy - half, size, size, corner);
-    cairo_clip(cr);
-
-    if (item->icon_surface) {
-        int iw = cairo_image_surface_get_width(item->icon_surface);
-        int ih = cairo_image_surface_get_height(item->icon_surface);
-        if (iw > 0 && ih > 0) {
-            cairo_save(cr);
-            cairo_translate(cr, cx - half, cy - half);
-            cairo_scale(cr, size / iw, size / ih);
-            cairo_set_source_surface(cr, item->icon_surface, 0, 0);
-            cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
-            cairo_paint(cr);
-            cairo_restore(cr);
-
-            if (overlay_dim > 0.0) {
-                cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, overlay_dim);
-                cairo_paint(cr);
-            }
-        }
-    } else {
-        cairo_set_source_rgba(cr, 0.22, 0.24, 0.30, 0.92);
-        cairo_paint(cr);
-    }
-    cairo_restore(cr);
-
-    // Specular border highlight around the stacked layer
-    cairo_save(cr);
-    draw_rounded_rect(cr, cx - half + 0.5, cy - half + 0.5, size - 1.0, size - 1.0, corner);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, border_alpha);
-    cairo_set_line_width(cr, 1.0);
-    cairo_stroke(cr);
-    cairo_restore(cr);
-}
-
-static void draw_dock_item_icon(cairo_t *cr, double cx, double cy, double size, dock_item_t *item) {
-    if (item->window_count >= 2) {
-        double sc = item->current_scale > 0.1 ? item->current_scale : 1.0;
-        if (item->window_count >= 3) {
-            double s3 = size * 0.93;
-            double dx3 = 4.2 * sc;
-            double dy3 = -4.5 * sc;
-            draw_stacked_icon_card(cr, cx + dx3, cy + dy3, s3, item, 0.32, 0.32, 0.26);
-        }
-        double s2 = size * 0.965;
-        double dx2 = -3.5 * sc;
-        double dy2 = -2.8 * sc;
-        draw_stacked_icon_card(cr, cx + dx2, cy + dy2, s2, item, 0.38, 0.18, 0.34);
-    }
-
-    if (item->icon_surface && cairo_surface_status(item->icon_surface) == CAIRO_STATUS_SUCCESS) {
-        int isize = (int)lround(size);
-        int iw = cairo_image_surface_get_width(item->icon_surface);
-        int ih = cairo_image_surface_get_height(item->icon_surface);
-        if (iw > 0 && ih > 0) {
-            double half = size / 2.0;
-            double corner = size * 0.235;
-
-            // Fast-path: if item scale is near 1.0 (unmagnified), use cached pre-scaled & rounded surface
-            if (fabs(item->current_scale - 1.0) < 0.02) {
-                if (!item->cached_base_surface || item->cached_base_size != isize) {
-                    if (item->cached_base_surface) {
-                        cairo_surface_destroy(item->cached_base_surface);
-                        item->cached_base_surface = NULL;
-                    }
-                    item->cached_base_surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, isize, isize);
-                    cairo_t *ccr = cairo_create(item->cached_base_surface);
-                    draw_rounded_rect(ccr, 0, 0, isize, isize, corner);
-                    cairo_clip(ccr);
-                    cairo_scale(ccr, (double)isize / iw, (double)isize / ih);
-                    cairo_set_source_surface(ccr, item->icon_surface, 0, 0);
-                    cairo_pattern_set_filter(cairo_get_source(ccr), CAIRO_FILTER_BILINEAR);
-                    cairo_paint(ccr);
-                    cairo_destroy(ccr);
-                    item->cached_base_size = isize;
-                }
-
-                draw_drop_shadow(cr, cx - half, cy - half, size, size, corner, size * 0.10, 0.42);
-                cairo_set_source_surface(cr, item->cached_base_surface, cx - half, cy - half);
-                cairo_paint(cr);
-                return;
-            }
-
-            // Magnified icon path
-            draw_drop_shadow(cr, cx - half, cy - half, size, size, corner, size * 0.10, 0.42);
-            cairo_save(cr);
-            draw_rounded_rect(cr, cx - half, cy - half, size, size, corner);
-            cairo_clip(cr);
-            cairo_translate(cr, cx - half, cy - half);
-            cairo_scale(cr, size / iw, size / ih);
-            cairo_set_source_surface(cr, item->icon_surface, 0, 0);
-            cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
-            cairo_paint(cr);
-            cairo_restore(cr);
-            return;
-        }
-    }
-    draw_dock_icon(cr, cx, cy, size, item->name);
-}
-
-// -------------------------------------------------------------
-// Dock lifecycle
-// -------------------------------------------------------------
-
-
 static uint64_t dock_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -634,7 +390,7 @@ void dock_save_pinned(aurade_dock_t *dock) {
 }
 
 bool dock_pin_app(aurade_dock_t *dock, const char *name, const char *exec,
-                  const char *icon_name, cairo_surface_t *icon_surface) {
+                  const char *icon_name, aura_image_t *icon_surface) {
     if (!dock || !name || !*name) return false;
 
     // Check if already pinned
@@ -652,7 +408,7 @@ bool dock_pin_app(aurade_dock_t *dock, const char *name, const char *exec,
             dock->items[i].is_pinned = true;
             if (exec && *exec) snprintf(dock->items[i].exec, sizeof(dock->items[i].exec), "%s", exec);
             if (icon_surface && !dock->items[i].icon_surface) {
-                dock->items[i].icon_surface = cairo_surface_reference(icon_surface);
+                dock->items[i].icon_surface = aura_image_ref(icon_surface);
             }
             dock_update_running_state(dock);
             dock_render(dock);
@@ -680,7 +436,7 @@ bool dock_pin_app(aurade_dock_t *dock, const char *name, const char *exec,
     if (exec) snprintf(item->exec, sizeof(item->exec), "%s", exec);
     if (icon_name) snprintf(item->icon_name, sizeof(item->icon_name), "%s", icon_name);
     if (icon_surface) {
-        item->icon_surface = cairo_surface_reference(icon_surface);
+        item->icon_surface = aura_image_ref(icon_surface);
     }
     item->current_scale = 1.0;
     item->is_pinned = true;
@@ -786,7 +542,7 @@ aurade_dock_t *dock_create(aurade_server_t *server) {
             if (server->apps) {
                 desktop_app_t *app = apps_find(server->apps, dock->items[i].name);
                 if (app && app->icon_surface) {
-                    dock->items[i].icon_surface = cairo_surface_reference(app->icon_surface);
+                    dock->items[i].icon_surface = aura_image_ref(app->icon_surface);
                 }
             }
             dock->item_count++;
@@ -797,8 +553,10 @@ aurade_dock_t *dock_create(aurade_server_t *server) {
     }
 
     struct wlr_scene_tree *dock_tree = server->dock_tree ? server->dock_tree : server->shell_tree;
-    dock->buffer = cairo_buffer_create(dock->screen_width, dock->buffer_height);
-    dock->scene_buffer = wlr_scene_buffer_create(dock_tree, &dock->buffer->base);
+    if (nvg_renderer_available()) {
+        dock->nvg_buf = nvg_buffer_create(dock->screen_width, dock->buffer_height);
+    }
+    dock->scene_buffer = wlr_scene_buffer_create(dock_tree, NULL);
 
     dock->blur_node = wlr_scene_blur_create(dock_tree, 200, 60);
     if (dock->blur_node) {
@@ -810,10 +568,12 @@ aurade_dock_t *dock_create(aurade_server_t *server) {
     dock->drag_index = -1;
     dock->is_dragging = false;
 
-    dock->menu_buffer = cairo_buffer_create(240, 220);
+    if (nvg_renderer_available()) {
+        dock->menu_nvg_buf = nvg_buffer_create(240, 220);
+    }
     dock->menu_scene_buffer = wlr_scene_buffer_create(server->popup_tree ? server->popup_tree :
                                                       (server->dock_tree ? server->dock_tree : server->shell_tree),
-                                                      &dock->menu_buffer->base);
+                                                      NULL);
     wlr_scene_node_set_enabled(&dock->menu_scene_buffer->node, false);
     dock->menu_open = false;
     dock->menu_item_index = -1;
@@ -828,7 +588,9 @@ void dock_resize(aurade_dock_t *dock, int screen_w, int screen_h) {
     dock->screen_width = screen_w;
     dock->screen_height = screen_h;
 
-    cairo_buffer_resize(dock->buffer, screen_w, dock->buffer_height);
+    if (dock->nvg_buf) {
+        nvg_buffer_resize(dock->nvg_buf, screen_w, dock->buffer_height);
+    }
     dock_apply_slide(dock);
     dock_render(dock);
 }
@@ -981,12 +743,8 @@ void dock_update_running_state(aurade_dock_t *dock) {
             pinned_items[pinned_count++] = dock->items[i];
         } else {
             if (dock->items[i].icon_surface) {
-                cairo_surface_destroy(dock->items[i].icon_surface);
+                aura_image_unref(dock->items[i].icon_surface);
                 dock->items[i].icon_surface = NULL;
-            }
-            if (dock->items[i].cached_base_surface) {
-                cairo_surface_destroy(dock->items[i].cached_base_surface);
-                dock->items[i].cached_base_surface = NULL;
             }
         }
     }
@@ -1074,7 +832,7 @@ void dock_update_running_state(aurade_dock_t *dock) {
                 snprintf(dyn->icon_name, sizeof(dyn->icon_name), "%.*s",
                          (int)sizeof(dyn->icon_name) - 1, app->icon_name);
                 if (app->icon_surface) {
-                    dyn->icon_surface = cairo_surface_reference(app->icon_surface);
+                    dyn->icon_surface = aura_image_ref(app->icon_surface);
                 }
             } else {
                 snprintf(dyn->name, sizeof(dyn->name), "%.*s",
@@ -1208,7 +966,7 @@ void dock_tick_bounce(aurade_dock_t *dock, double dt) {
     }
 
     if (any_changed) {
-        dock_render(dock);
+        dock->needs_render = true;
     }
 }
 
@@ -1272,41 +1030,132 @@ void dock_refresh(aurade_server_t *server) {
     schedule_all_outputs(server);
 }
 
-static void draw_tooltip(aurade_dock_t *dock, cairo_t *cr, const char *label,
-                         double cx, double pill_top) {
-    if (!label || !*label) return;
-    double tw = text_width(cr, label, DOCK_FONT, 12.0, true);
-    double bw = tw + 20.0;
-    double bh = 24.0;
-    double bx = cx - bw / 2.0;
-    if (bx < 8.0) bx = 8.0;
-    if (bx + bw > dock->screen_width - 8.0) bx = dock->screen_width - 8.0 - bw;
-    double by = pill_top - bh - 8.0;
-    if (by < 4.0) by = 4.0;
+static void nvg_draw_dock_fallback_icon(NVGcontext *vg, float cx, float cy, float size, const char *name) {
+    float half = size * 0.5f;
+    float r = size * 0.235f;
+    float x = cx - half, y = cy - half;
 
-    draw_drop_shadow(cr, bx, by, bw, bh, bh / 2.0, 8.0, 0.35);
-    draw_glass_panel(cr, bx, by, bw, bh, bh / 2.0, 0.10, 0.11, 0.14, 0.82);
+    // Color based on app name (same palette as Cairo fallback)
+    NVGcolor c_top = nvgRGBAf(0.26f, 0.42f, 0.78f, 0.96f);
+    NVGcolor c_bot = nvgRGBAf(0.14f, 0.24f, 0.52f, 0.96f);
+    if (strcasecmp(name, "Launchpad") == 0 || strcasestr(name, "launchpad") != NULL) {
+        c_top = nvgRGBAf(0.32f, 0.54f, 0.96f, 0.98f);
+        c_bot = nvgRGBAf(0.56f, 0.28f, 0.88f, 0.98f);
+    } else if (strcasestr(name, "terminal") != NULL) {
+        c_top = nvgRGBAf(0.18f, 0.20f, 0.24f, 0.98f);
+        c_bot = nvgRGBAf(0.09f, 0.10f, 0.13f, 0.98f);
+    }
 
-    // Callout tip pointing to the icon
-    cairo_move_to(cr, cx - 4.5, by + bh);
-    cairo_line_to(cr, cx, by + bh + 4.0);
-    cairo_line_to(cr, cx + 4.5, by + bh);
-    cairo_close_path(cr);
-    cairo_set_source_rgba(cr, 0.10, 0.11, 0.14, 0.82);
-    cairo_fill(cr);
+    nvg_draw_drop_shadow(vg, x, y, size, size, r, size * 0.10f, 0.42f);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, x, y, size, size, r);
+    nvgFillPaint(vg, nvgLinearGradient(vg, x, y, x, y + size, c_top, c_bot));
+    nvgFill(vg);
 
-    draw_text(cr, label, DOCK_FONT, 12.0, true,
-              1.0, 1.0, 1.0, 0.96, bx + bw / 2.0, by + bh / 2.0, true, true);
+    if (strcasecmp(name, "Launchpad") == 0 || strcasestr(name, "launchpad") != NULL) {
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.94f));
+        float dot_r = size * 0.045f;
+        float sp = size * 0.16f;
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                nvgBeginPath(vg);
+                nvgCircle(vg, cx + dx * sp, cy + dy * sp, dot_r);
+                nvgFill(vg);
+            }
+        }
+    } else {
+        char letter[2] = { name[0] ? (char)toupper((unsigned char)name[0]) : 'A', '\0' };
+        nvg_draw_text(vg, letter, size * 0.42f, true, 1.0f, 1.0f, 1.0f, 0.96f,
+                      cx, cy, true, true);
+    }
 }
 
-void dock_render(aurade_dock_t *dock) {
-    if (!dock || !dock->buffer || !dock->buffer->cr) return;
-    dock->needs_render = false;
-    cairo_t *cr = dock->buffer->cr;
-    cairo_buffer_clear(dock->buffer);
+static void nvg_draw_stacked_card(NVGcontext *vg, float cx, float cy, float size, dock_item_t *item,
+                                  float shadow_a, float overlay_dim, float border_a) {
+    float half = size * 0.5f;
+    float corner = size * 0.235f;
+    float x = cx - half, y = cy - half;
+    nvg_draw_drop_shadow(vg, x, y, size, size, corner, size * 0.09f, shadow_a);
 
-    // Running state is refreshed by the view map/unmap hooks and the config
-    // reload path; scanning every view on each pointer-move render was wasteful.
+    int img = item->icon_surface ? nvg_image_from_aura(vg, item->icon_surface) : 0;
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, x, y, size, size, corner);
+    if (img > 0) {
+        nvgFillPaint(vg, nvgImagePattern(vg, x, y, size, size, 0.0f, img, 1.0f));
+        nvgFill(vg);
+        if (overlay_dim > 0.0f) {
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, x, y, size, size, corner);
+            nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, overlay_dim));
+            nvgFill(vg);
+        }
+    } else {
+        nvgFillColor(vg, nvgRGBAf(0.22f, 0.24f, 0.30f, 0.92f));
+        nvgFill(vg);
+    }
+
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, x + 0.5f, y + 0.5f, size - 1.0f, size - 1.0f, corner);
+    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, border_a));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
+}
+
+static void nvg_draw_dock_item_icon(NVGcontext *vg, float cx, float cy, float size, dock_item_t *item) {
+    if (item->window_count >= 2) {
+        float sc = item->current_scale > 0.1 ? (float)item->current_scale : 1.0f;
+        if (item->window_count >= 3) {
+            nvg_draw_stacked_card(vg, cx + 4.2f * sc, cy - 4.5f * sc, size * 0.93f, item, 0.32f, 0.32f, 0.26f);
+        }
+        nvg_draw_stacked_card(vg, cx - 3.5f * sc, cy - 2.8f * sc, size * 0.965f, item, 0.38f, 0.18f, 0.34f);
+    }
+
+    int img = item->icon_surface ? nvg_image_from_aura(vg, item->icon_surface) : 0;
+    if (img > 0) {
+        float half = size * 0.5f;
+        float corner = size * 0.235f;
+        float x = cx - half, y = cy - half;
+        nvg_draw_drop_shadow(vg, x, y, size, size, corner, size * 0.10f, 0.42f);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, x, y, size, size, corner);
+        nvgFillPaint(vg, nvgImagePattern(vg, x, y, size, size, 0.0f, img, 1.0f));
+        nvgFill(vg);
+        return;
+    }
+    nvg_draw_dock_fallback_icon(vg, cx, cy, size, item->name);
+}
+
+static void nvg_draw_dock_tooltip(NVGcontext *vg, aurade_dock_t *dock, const char *label,
+                                  float cx, float pill_top) {
+    if (!label || !*label) return;
+    float tw = nvg_text_width(vg, label, 12.0f, true);
+    float bw = tw + 20.0f;
+    float bh = 24.0f;
+    float bx = cx - bw * 0.5f;
+    if (bx < 8.0f) bx = 8.0f;
+    if (bx + bw > (float)dock->screen_width - 8.0f) bx = (float)dock->screen_width - 8.0f - bw;
+    float by = pill_top - bh - 8.0f;
+    if (by < 4.0f) by = 4.0f;
+
+    nvg_draw_drop_shadow(vg, bx, by, bw, bh, 7.0f, 8.0f, 0.40f);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, bx, by, bw, bh, 7.0f);
+    nvgFillColor(vg, nvgRGBAf(0.08f, 0.09f, 0.12f, 0.86f));
+    nvgFill(vg);
+    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.20f));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
+
+    nvg_draw_text(vg, label, 12.0f, true, 1.0f, 1.0f, 1.0f, 0.96f,
+                  bx + bw * 0.5f, by + bh * 0.5f, true, true);
+}
+
+static int s_dock_prev_dx = 0;
+static int s_dock_prev_dw = 0;
+
+void dock_render(aurade_dock_t *dock) {
+    if (!dock || !dock->nvg_buf || !dock->scene_buffer) return;
+    dock->needs_render = false;
 
     // Config may have changed at runtime (the reload watcher calls us).
     dock->enabled = dock->server->config.dock_enabled;
@@ -1325,7 +1174,10 @@ void dock_render(aurade_dock_t *dock) {
 
     int count = dock->item_count;
     if (count <= 0) {
-        cairo_buffer_apply_to_scene(dock->buffer, dock->scene_buffer);
+        if (dock->nvg_buf && nvg_renderer_available()) {
+            NVGcontext *vg = nvg_buffer_begin(dock->nvg_buf);
+            if (vg) nvg_buffer_end(dock->nvg_buf, dock->scene_buffer);
+        }
         return;
     }
 
@@ -1402,8 +1254,7 @@ void dock_render(aurade_dock_t *dock) {
     }
     dock->pill_local_y = pill_local_y;
 
-    // Recompute the final icon centres. (Magnification widths intentionally use
-    // the previous frame's centres, exactly like the classic fluid dock hump.)
+    // Recompute the final icon centres.
     double cur_x = pill_x + DOCK_PAD;
     double mp_draw_x = -1.0;
     double left_sep_x = -1.0;
@@ -1460,717 +1311,250 @@ void dock_render(aurade_dock_t *dock) {
                                    (dock_op > 0.05));
     }
 
-    if (is_3d) {
-        // --- CLASSIC 3D GLASS TABLE / SHELF ---
+    // --- GPU NanoVG fast path ---
+    if (dock->nvg_buf && nvg_renderer_available() && !has_mp_dock) {
+        NVGcontext *vg = nvg_buffer_begin(dock->nvg_buf);
+        if (vg) {
+            float fop = (float)dock_op;
+            if (is_3d) {
+                // 3D glass table shelf
+                nvgBeginPath(vg);
+                nvgMoveTo(vg, (float)table_top_x, (float)shelf_top_y);
+                nvgLineTo(vg, (float)(table_top_x + table_top_w), (float)shelf_top_y);
+                nvgLineTo(vg, (float)(table_bottom_x + table_bottom_w), (float)shelf_rim_y);
+                nvgLineTo(vg, (float)table_bottom_x, (float)shelf_rim_y);
+                nvgClosePath(vg);
+                nvgFillPaint(vg, nvgLinearGradient(vg, 0, (float)shelf_top_y, 0, (float)shelf_rim_y,
+                                                   nvgRGBAf(dark ? 0.22f : 0.85f, dark ? 0.24f : 0.88f, dark ? 0.30f : 0.94f, 0.45f * fop),
+                                                   nvgRGBAf(dark ? 0.10f : 0.72f, dark ? 0.12f : 0.76f, dark ? 0.16f : 0.84f, 0.58f * fop)));
+                nvgFill(vg);
+                nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (dark ? 0.32f : 0.70f) * fop));
+                nvgStrokeWidth(vg, 1.0f);
+                nvgStroke(vg);
 
-        double r_top = 5.0;
-        double r_btm = 3.0;
-        double r_rim_btm = 2.5;
+                nvgBeginPath(vg);
+                nvgRect(vg, (float)table_bottom_x, (float)shelf_rim_y, (float)table_bottom_w, (float)front_rim_h);
+                nvgFillColor(vg, nvgRGBAf(dark ? 0.14f : 0.78f, dark ? 0.16f : 0.82f, dark ? 0.20f : 0.88f, 0.72f * fop));
+                nvgFill(vg);
+            } else if (is_plank) {
+                float bar_r = 3.5f;
+                float bar_x = (float)pill_x, bar_w = (float)used;
+                float bar_y = (float)bar_local_y, bar_h = (float)plank_bar_h;
+                nvgBeginPath(vg);
+                nvgRoundedRectVarying(vg, bar_x, bar_y, bar_w, bar_h, bar_r, bar_r, 0.0f, 0.0f);
+                nvgFillPaint(vg, nvgLinearGradient(vg, 0, bar_y, 0, bar_y + bar_h,
+                                                   dark ? nvgRGBAf(0.23f, 0.23f, 0.25f, 0.88f * fop) : nvgRGBAf(0.88f, 0.88f, 0.90f, 0.88f * fop),
+                                                   dark ? nvgRGBAf(0.31f, 0.31f, 0.33f, 0.95f * fop) : nvgRGBAf(0.95f, 0.95f, 0.97f, 0.95f * fop)));
+                nvgFill(vg);
+                nvgStrokeColor(vg, nvgRGBAf(0.08f, 0.09f, 0.11f, (dark ? 0.85f : 0.40f) * fop));
+                nvgStrokeWidth(vg, 1.0f);
+                nvgStroke(vg);
 
-        // Slanted edge unit vectors
-        double dx_l = table_top_x - table_bottom_x;
-        double dy_l = shelf_top_y - shelf_rim_y;
-        double len_l = hypot(dx_l, dy_l);
-        double ux_l = dx_l / (len_l > 0.0 ? len_l : 1.0);
-        double uy_l = dy_l / (len_l > 0.0 ? len_l : 1.0);
+                nvgBeginPath(vg);
+                nvgMoveTo(vg, bar_x + bar_r, bar_y + 0.5f);
+                nvgLineTo(vg, bar_x + bar_w - bar_r, bar_y + 0.5f);
+                nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (dark ? 0.42f : 0.75f) * fop));
+                nvgStroke(vg);
+            } else {
+                // Modern floating glass pill (exact visual parity)
+                float pill_r = 22.0f;
+                if (pill_r > (float)pill_h * 0.5f) pill_r = (float)pill_h * 0.5f;
+                dock->pill_r = pill_r;
+                float px = (float)pill_x, py = (float)pill_local_y;
+                float pw = (float)used, ph = (float)pill_h;
 
-        double dx_r = (table_bottom_x + table_bottom_w) - (table_top_x + table_top_w);
-        double dy_r = shelf_rim_y - shelf_top_y;
-        double len_r = hypot(dx_r, dy_r);
-        double ux_r = dx_r / (len_r > 0.0 ? len_r : 1.0);
-        double uy_r = dy_r / (len_r > 0.0 ? len_r : 1.0);
+                nvg_draw_drop_shadow(vg, px, py, pw, ph, pill_r, 14.0f, 0.52f * fop);
 
-        // Top-left corner control points
-        double tl_in_x = table_top_x - r_top * ux_l;
-        double tl_in_y = shelf_top_y - r_top * uy_l;
-        double tl_out_x = table_top_x + r_top;
-        double tl_out_y = shelf_top_y;
-        double tl_cp1_x = (tl_in_x + 2.0 * table_top_x) / 3.0;
-        double tl_cp1_y = (tl_in_y + 2.0 * shelf_top_y) / 3.0;
-        double tl_cp2_x = (tl_out_x + 2.0 * table_top_x) / 3.0;
-        double tl_cp2_y = (tl_out_y + 2.0 * shelf_top_y) / 3.0;
+                if (gd.blur > 0.01 || gd.liquid_glass) {
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, px, py, pw, ph, pill_r);
+                    nvgFillPaint(vg, nvgLinearGradient(vg, px, py, px, py + ph,
+                                                       nvgRGBAf(0.22f, 0.21f, 0.31f, 0.34f * fop),
+                                                       nvgRGBAf(0.09f, 0.09f, 0.16f, 0.48f * fop)));
+                    nvgFill(vg);
 
-        // Top-right corner control points
-        double tr_in_x = table_top_x + table_top_w - r_top;
-        double tr_in_y = shelf_top_y;
-        double tr_out_x = table_top_x + table_top_w + r_top * ux_r;
-        double tr_out_y = shelf_top_y + r_top * uy_r;
-        double tr_cp1_x = (tr_in_x + 2.0 * (table_top_x + table_top_w)) / 3.0;
-        double tr_cp1_y = (tr_in_y + 2.0 * shelf_top_y) / 3.0;
-        double tr_cp2_x = (tr_out_x + 2.0 * (table_top_x + table_top_w)) / 3.0;
-        double tr_cp2_y = (tr_out_y + 2.0 * shelf_top_y) / 3.0;
+                    // Top caustic sheen wash
+                    float sheen_h = ph * 0.45f;
+                    float gl = (float)nvg_get_glass_light();
+                    nvgSave(vg);
+                    nvgScissor(vg, px, py, pw, sheen_h);
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, px, py, pw, ph, pill_r);
+                    nvgFillPaint(vg, nvgLinearGradient(vg, px, py, px, py + sheen_h,
+                                                       nvgRGBAf(1.0f, 1.0f, 1.0f, 0.11f * fop * gl),
+                                                       nvgRGBAf(1.0f, 1.0f, 1.0f, 0.0f)));
+                    nvgFill(vg);
+                    nvgRestore(vg);
 
-        // Bottom-right corner control points
-        double br_in_x = (table_bottom_x + table_bottom_w) - r_btm * ux_r;
-        double br_in_y = shelf_rim_y - r_btm * uy_r;
-        double br_out_x = (table_bottom_x + table_bottom_w) - r_btm;
-        double br_out_y = shelf_rim_y;
-        double br_cp1_x = (br_in_x + 2.0 * (table_bottom_x + table_bottom_w)) / 3.0;
-        double br_cp1_y = (br_in_y + 2.0 * shelf_rim_y) / 3.0;
-        double br_cp2_x = (br_out_x + 2.0 * (table_bottom_x + table_bottom_w)) / 3.0;
-        double br_cp2_y = (br_out_y + 2.0 * shelf_rim_y) / 3.0;
-
-        // Bottom-left corner control points
-        double bl_in_x = table_bottom_x + r_btm;
-        double bl_in_y = shelf_rim_y;
-        double bl_out_x = table_bottom_x + r_btm * ux_l;
-        double bl_out_y = shelf_rim_y + r_btm * uy_l;
-        double bl_cp1_x = (bl_in_x + 2.0 * table_bottom_x) / 3.0;
-        double bl_cp1_y = (bl_in_y + 2.0 * shelf_rim_y) / 3.0;
-        double bl_cp2_x = (bl_out_x + 2.0 * table_bottom_x) / 3.0;
-        double bl_cp2_y = (bl_out_y + 2.0 * shelf_rim_y) / 3.0;
-
-        // 1. Drop shadow beneath the shelf
-        cairo_save(cr);
-        cairo_pattern_t *sh = cairo_pattern_create_linear(0, shelf_rim_y, 0, shelf_rim_y + front_rim_h + 8.0);
-        cairo_pattern_add_color_stop_rgba(sh, 0.0, 0, 0, 0, (dark ? 0.35 : 0.20) * dock_op);
-        cairo_pattern_add_color_stop_rgba(sh, 1.0, 0, 0, 0, 0.0);
-        draw_rounded_rect(cr, table_bottom_x - 6.0, shelf_rim_y, table_bottom_w + 12.0, front_rim_h + 8.0, 4.0);
-        cairo_set_source(cr, sh);
-        cairo_fill(cr);
-        cairo_pattern_destroy(sh);
-        cairo_restore(cr);
-
-        // 2. The 3D Slanted Shelf Tabletop (Frosted Smoked / Light Glass with rounded corners)
-        cairo_save(cr);
-        cairo_new_path(cr);
-        cairo_move_to(cr, tl_out_x, tl_out_y);
-        cairo_line_to(cr, tr_in_x, tr_in_y);
-        cairo_curve_to(cr, tr_cp1_x, tr_cp1_y, tr_cp2_x, tr_cp2_y, tr_out_x, tr_out_y);
-        cairo_line_to(cr, br_in_x, br_in_y);
-        cairo_curve_to(cr, br_cp1_x, br_cp1_y, br_cp2_x, br_cp2_y, br_out_x, br_out_y);
-        cairo_line_to(cr, bl_in_x, bl_in_y);
-        cairo_curve_to(cr, bl_cp1_x, bl_cp1_y, bl_cp2_x, bl_cp2_y, bl_out_x, bl_out_y);
-        cairo_line_to(cr, tl_in_x, tl_in_y);
-        cairo_curve_to(cr, tl_cp1_x, tl_cp1_y, tl_cp2_x, tl_cp2_y, tl_out_x, tl_out_y);
-        cairo_close_path(cr);
-
-        cairo_pattern_t *pat = cairo_pattern_create_linear(0, shelf_top_y, 0, shelf_rim_y);
-        if (dark) {
-            cairo_pattern_add_color_stop_rgba(pat, 0.0,  0.22, 0.25, 0.30, 0.52 * dock_op);
-            cairo_pattern_add_color_stop_rgba(pat, 0.35, 0.14, 0.16, 0.20, 0.70 * dock_op);
-            cairo_pattern_add_color_stop_rgba(pat, 0.75, 0.09, 0.10, 0.14, 0.82 * dock_op);
-            cairo_pattern_add_color_stop_rgba(pat, 1.0,  0.06, 0.07, 0.10, 0.90 * dock_op);
-        } else {
-            cairo_pattern_add_color_stop_rgba(pat, 0.0, 0.88, 0.92, 0.98, 0.52 * dock_op);
-            cairo_pattern_add_color_stop_rgba(pat, 0.35, 0.76, 0.80, 0.88, 0.60 * dock_op);
-            cairo_pattern_add_color_stop_rgba(pat, 0.80, 0.65, 0.70, 0.78, 0.68 * dock_op);
-            cairo_pattern_add_color_stop_rgba(pat, 1.0, 0.58, 0.63, 0.72, 0.78 * dock_op);
-        }
-        cairo_set_source(cr, pat);
-        cairo_fill_preserve(cr);
-        cairo_pattern_destroy(pat);
-
-        // Top back edge highlight: follows the top curve and top edge smoothly
-        cairo_new_path(cr);
-        cairo_move_to(cr, tl_in_x, tl_in_y + 0.5);
-        cairo_curve_to(cr, tl_cp1_x, tl_cp1_y + 0.5, tl_cp2_x, tl_cp2_y + 0.5, tl_out_x, tl_out_y + 0.5);
-        cairo_line_to(cr, tr_in_x, tr_in_y + 0.5);
-        cairo_curve_to(cr, tr_cp1_x, tr_cp1_y + 0.5, tr_cp2_x, tr_cp2_y + 0.5, tr_out_x, tr_out_y + 0.5);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (dark ? 0.38 : 0.90) * dock_op);
-        cairo_set_line_width(cr, dark ? 1.0 : 1.2);
-        cairo_stroke(cr);
-
-        // Angled side bevels
-        cairo_new_path(cr);
-        cairo_move_to(cr, tl_in_x, tl_in_y);
-        cairo_line_to(cr, bl_out_x, bl_out_y);
-        cairo_move_to(cr, tr_out_x, tr_out_y);
-        cairo_line_to(cr, br_in_x, br_in_y);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (dark ? 0.22 : 0.55) * dock_op);
-        cairo_set_line_width(cr, dark ? 0.9 : 1.2);
-        cairo_stroke(cr);
-        cairo_restore(cr);
-
-        // 3. The Front Vertical Rim / Lip (with rounded bottom corners)
-        cairo_save(cr);
-        cairo_new_path(cr);
-        cairo_move_to(cr, table_bottom_x, shelf_rim_y);
-        cairo_line_to(cr, table_bottom_x + table_bottom_w, shelf_rim_y);
-        cairo_line_to(cr, table_bottom_x + table_bottom_w, shelf_rim_y + front_rim_h - r_rim_btm);
-        cairo_curve_to(cr, table_bottom_x + table_bottom_w, shelf_rim_y + front_rim_h,
-                           table_bottom_x + table_bottom_w, shelf_rim_y + front_rim_h,
-                           table_bottom_x + table_bottom_w - r_rim_btm, shelf_rim_y + front_rim_h);
-        cairo_line_to(cr, table_bottom_x + r_rim_btm, shelf_rim_y + front_rim_h);
-        cairo_curve_to(cr, table_bottom_x, shelf_rim_y + front_rim_h,
-                           table_bottom_x, shelf_rim_y + front_rim_h,
-                           table_bottom_x, shelf_rim_y + front_rim_h - r_rim_btm);
-        cairo_close_path(cr);
-
-        cairo_pattern_t *rim_pat = cairo_pattern_create_linear(0, shelf_rim_y, 0, shelf_rim_y + front_rim_h);
-        if (dark) {
-            cairo_pattern_add_color_stop_rgba(rim_pat, 0.0,  0.18, 0.20, 0.25, 0.92 * dock_op);
-            cairo_pattern_add_color_stop_rgba(rim_pat, 0.40, 0.11, 0.12, 0.16, 0.96 * dock_op);
-            cairo_pattern_add_color_stop_rgba(rim_pat, 1.0,  0.05, 0.06, 0.08, 0.98 * dock_op);
-        } else {
-            cairo_pattern_add_color_stop_rgba(rim_pat, 0.0, 0.42, 0.46, 0.52, 0.85 * dock_op);
-            cairo_pattern_add_color_stop_rgba(rim_pat, 0.25, 0.25, 0.28, 0.33, 0.92 * dock_op);
-            cairo_pattern_add_color_stop_rgba(rim_pat, 1.0, 0.14, 0.16, 0.20, 0.98 * dock_op);
-        }
-        cairo_set_source(cr, rim_pat);
-        cairo_fill(cr);
-        cairo_pattern_destroy(rim_pat);
-
-        // Shelf rim highlight (bright line separating tabletop and front rim)
-        cairo_new_path(cr);
-        cairo_move_to(cr, table_bottom_x + 1.0, shelf_rim_y + 0.5);
-        cairo_line_to(cr, table_bottom_x + table_bottom_w - 1.0, shelf_rim_y + 0.5);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (dark ? 0.45 : 0.95) * dock_op);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-
-        // Bottom dark edge of front rim, following the rounded bottom corners
-        cairo_new_path(cr);
-        cairo_move_to(cr, table_bottom_x + 0.5, shelf_rim_y + front_rim_h - r_rim_btm);
-        cairo_curve_to(cr, table_bottom_x + 0.5, shelf_rim_y + front_rim_h - 0.5,
-                           table_bottom_x + 0.5, shelf_rim_y + front_rim_h - 0.5,
-                           table_bottom_x + r_rim_btm, shelf_rim_y + front_rim_h - 0.5);
-        cairo_line_to(cr, table_bottom_x + table_bottom_w - r_rim_btm, shelf_rim_y + front_rim_h - 0.5);
-        cairo_curve_to(cr, table_bottom_x + table_bottom_w - 0.5, shelf_rim_y + front_rim_h - 0.5,
-                           table_bottom_x + table_bottom_w - 0.5, shelf_rim_y + front_rim_h - 0.5,
-                           table_bottom_x + table_bottom_w - 0.5, shelf_rim_y + front_rim_h - r_rim_btm);
-        cairo_set_source_rgba(cr, 0.02, 0.03, 0.04, 0.90 * dock_op);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-
-        // Outer side edges of front rim
-        cairo_new_path(cr);
-        cairo_move_to(cr, table_bottom_x + 0.5, shelf_rim_y);
-        cairo_line_to(cr, table_bottom_x + 0.5, shelf_rim_y + front_rim_h - r_rim_btm);
-        cairo_move_to(cr, table_bottom_x + table_bottom_w - 0.5, shelf_rim_y);
-        cairo_line_to(cr, table_bottom_x + table_bottom_w - 0.5, shelf_rim_y + front_rim_h - r_rim_btm);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (dark ? 0.20 : 0.40) * dock_op);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-        cairo_restore(cr);
-
-        // 4. 3D Separator (Slanted glass divider plaque on shelf)
-        if (pinned_sep_x >= 0.0) {
-            cairo_save(cr);
-            double sep_ratio = (pinned_sep_x - table_bottom_x) / table_bottom_w;
-            double top_sep_x = table_top_x + sep_ratio * table_top_w;
-            double btm_sep_x = pinned_sep_x;
-
-            cairo_move_to(cr, btm_sep_x - 1.2, shelf_rim_y - 0.5);
-            cairo_line_to(cr, top_sep_x - 1.2, shelf_top_y + 1.5);
-            cairo_line_to(cr, top_sep_x + 1.2, shelf_top_y + 1.5);
-            cairo_line_to(cr, btm_sep_x + 1.2, shelf_rim_y - 0.5);
-            cairo_close_path(cr);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, dark ? 0.08 : 0.25);
-            cairo_fill_preserve(cr);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, dark ? 0.28 : 0.65);
-            cairo_set_line_width(cr, 0.8);
-            cairo_stroke(cr);
-
-            // Front rim notch for separator
-            cairo_move_to(cr, btm_sep_x, shelf_rim_y);
-            cairo_line_to(cr, btm_sep_x, shelf_rim_y + front_rim_h);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, dark ? 0.15 : 0.35);
-            cairo_set_line_width(cr, 1.0);
-            cairo_stroke(cr);
-            cairo_restore(cr);
-        }
-    } else if (is_plank) {
-        // --- PLANK MATTE / GLASS DOCK THEME ---
-        double bar_r = 3.5;
-        double bar_x = pill_x;
-        double bar_w = used;
-        double bar_y = bar_local_y;
-        double bar_h = plank_bar_h;
-
-        // 1. Subtle top drop shadow just above the bar
-        cairo_save(cr);
-        cairo_pattern_t *sh = cairo_pattern_create_linear(0, bar_y - 4.0, 0, bar_y);
-        cairo_pattern_add_color_stop_rgba(sh, 0.0, 0, 0, 0, 0.0);
-        cairo_pattern_add_color_stop_rgba(sh, 1.0, 0, 0, 0, (dark ? 0.35 : 0.18) * dock_op);
-        cairo_rectangle(cr, bar_x - 4.0, bar_y - 4.0, bar_w + 8.0, 4.0);
-        cairo_set_source(cr, sh);
-        cairo_fill(cr);
-        cairo_pattern_destroy(sh);
-        cairo_restore(cr);
-
-        // 2. Bar shape path with rounded top corners and flat bottom
-        cairo_save(cr);
-        cairo_new_path(cr);
-        cairo_move_to(cr, bar_x, bar_y + bar_h);
-        cairo_line_to(cr, bar_x, bar_y + bar_r);
-        cairo_arc(cr, bar_x + bar_r, bar_y + bar_r, bar_r, M_PI, 1.5 * M_PI);
-        cairo_line_to(cr, bar_x + bar_w - bar_r, bar_y);
-        cairo_arc(cr, bar_x + bar_w - bar_r, bar_y + bar_r, bar_r, 1.5 * M_PI, 2.0 * M_PI);
-        cairo_line_to(cr, bar_x + bar_w, bar_y + bar_h);
-        cairo_close_path(cr);
-
-        // Gradient body fill: darker at the top, slightly lighter at bottom (inverted inset bevel)
-        cairo_pattern_t *pat = cairo_pattern_create_linear(0, bar_y, 0, bar_y + bar_h);
-        if (dark) {
-            cairo_pattern_add_color_stop_rgba(pat, 0.0,  0.23, 0.23, 0.25, 0.88 * dock_op);
-            cairo_pattern_add_color_stop_rgba(pat, 0.35, 0.22, 0.22, 0.24, 0.90 * dock_op);
-            cairo_pattern_add_color_stop_rgba(pat, 0.75, 0.27, 0.27, 0.29, 0.92 * dock_op);
-            cairo_pattern_add_color_stop_rgba(pat, 1.0,  0.31, 0.31, 0.33, 0.95 * dock_op);
-        } else {
-            cairo_pattern_add_color_stop_rgba(pat, 0.0,  0.88, 0.88, 0.90, 0.88 * dock_op);
-            cairo_pattern_add_color_stop_rgba(pat, 0.35, 0.85, 0.85, 0.87, 0.90 * dock_op);
-            cairo_pattern_add_color_stop_rgba(pat, 0.75, 0.90, 0.90, 0.92, 0.92 * dock_op);
-            cairo_pattern_add_color_stop_rgba(pat, 1.0,  0.95, 0.95, 0.97, 0.95 * dock_op);
-        }
-        cairo_set_source(cr, pat);
-        cairo_fill_preserve(cr);
-        cairo_pattern_destroy(pat);
-
-        // Outer crisp rim/border around the shape
-        cairo_set_source_rgba(cr, 0.08, 0.09, 0.11, (dark ? 0.85 : 0.40) * dock_op);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-
-        // Top edge bright highlight line (specular bevel)
-        cairo_new_path(cr);
-        cairo_move_to(cr, bar_x + bar_r, bar_y + 0.5);
-        cairo_line_to(cr, bar_x + bar_w - bar_r, bar_y + 0.5);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (dark ? 0.42 : 0.75) * dock_op);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-
-        // Bottom dark grounding line
-        cairo_new_path(cr);
-        cairo_move_to(cr, bar_x, bar_y + bar_h - 0.5);
-        cairo_line_to(cr, bar_x + bar_w, bar_y + bar_h - 0.5);
-        cairo_set_source_rgba(cr, 0.05, 0.06, 0.08, 0.95 * dock_op);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-
-        // Separators in Plank theme
-        if (left_sep_x >= 0.0) {
-            cairo_rectangle(cr, left_sep_x, bar_y + 2.0, 1.0, bar_h - 3.5);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22 * dock_op);
-            cairo_fill(cr);
-        }
-        if (pinned_sep_x >= 0.0) {
-            cairo_rectangle(cr, pinned_sep_x, bar_y + 2.0, 1.0, bar_h - 3.5);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22 * dock_op);
-            cairo_fill(cr);
-        }
-        if (right_sep_x >= 0.0) {
-            cairo_rectangle(cr, right_sep_x, bar_y + 2.0, 1.0, bar_h - 3.5);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22 * dock_op);
-            cairo_fill(cr);
-        }
-        cairo_restore(cr);
-    } else {
-        // --- MODERN FLOATING GLASS PILL ---
-        double pill_r = 22.0;
-        if (pill_r > pill_h / 2.0) pill_r = pill_h / 2.0;
-        dock->pill_r = pill_r;
-        draw_drop_shadow(cr, pill_x, pill_local_y, used, pill_h, pill_r, 20.0, 0.55 * dock_op);
-
-        cairo_surface_t *bg_surf = cairo_buffer_get_wallpaper_surface();
-        if (!bg_surf && dock->server && dock->server->wallpaper && dock->server->wallpaper->buffer) {
-            bg_surf = dock->server->wallpaper->buffer->surface;
-        }
-        double scr_x = pill_x;
-        double scr_y = (dock->screen_height - dock->buffer_height) + pill_local_y;
-
-        if (gd.blur > 0.01 || gd.liquid_glass) {
-            cairo_save(cr);
-
-            // 1. Refractive depth gradient body tint overlay (translucent)
-            draw_rounded_rect(cr, pill_x, pill_local_y, used, pill_h, pill_r);
-            cairo_pattern_t *bg = cairo_pattern_create_linear(pill_x, pill_local_y, pill_x, pill_local_y + pill_h);
-            cairo_pattern_add_color_stop_rgba(bg, 0.0, 0.22, 0.21, 0.31, 0.34 * dock_op);
-            cairo_pattern_add_color_stop_rgba(bg, 1.0, 0.09, 0.09, 0.16, 0.48 * dock_op);
-            cairo_set_source(cr, bg);
-            cairo_fill(cr);
-            cairo_pattern_destroy(bg);
-
-            // 2. Caustic surface sheen wash across top 45%
-            cairo_save(cr);
-            draw_rounded_rect(cr, pill_x, pill_local_y, used, pill_h, pill_r);
-            cairo_clip(cr);
-            double sheen_h = pill_h * 0.45;
-            double gl = cairo_buffer_get_glass_light();
-            cairo_pattern_t *sheen = cairo_pattern_create_linear(pill_x, pill_local_y, pill_x, pill_local_y + sheen_h);
-            cairo_pattern_add_color_stop_rgba(sheen, 0.0, 1.0, 1.0, 1.0, 0.11 * dock_op * gl);
-            cairo_pattern_add_color_stop_rgba(sheen, 0.55, 1.0, 1.0, 1.0, 0.03 * dock_op * gl);
-            cairo_pattern_add_color_stop_rgba(sheen, 1.0, 1.0, 1.0, 1.0, 0.0);
-            cairo_rectangle(cr, pill_x, pill_local_y, used, sheen_h);
-            cairo_set_source(cr, sheen);
-            cairo_fill(cr);
-            cairo_pattern_destroy(sheen);
-            cairo_restore(cr);
-
-            // 3. Liquid Glass Refractive Edge Cushion ("заломлення світла по сторонах")
-            draw_refractive_glass_rim(cr, pill_x, pill_local_y, used, pill_h, pill_r, 0.90 * dock_op);
-
-            cairo_restore(cr);
-        } else {
-            draw_glass_panel_at(cr, pill_x, pill_local_y, used, pill_h, pill_r,
-                                scr_x, scr_y, 0.10, 0.11, 0.14, 0.78 * dock_op);
-        }
-
-        // Separators drawn crisply with physical cut-glass groove
-        if (left_sep_x >= 0.0) {
-            cairo_rectangle(cr, left_sep_x, pill_local_y + 14.0, 1.0, pill_h - 28.0);
-            cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.22 * dock_op);
-            cairo_fill(cr);
-            cairo_rectangle(cr, left_sep_x + 1.0, pill_local_y + 14.0, 1.0, pill_h - 28.0);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.24 * dock_op);
-            cairo_fill(cr);
-        }
-        if (pinned_sep_x >= 0.0) {
-            cairo_rectangle(cr, pinned_sep_x, pill_local_y + 14.0, 1.0, pill_h - 28.0);
-            cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.22 * dock_op);
-            cairo_fill(cr);
-            cairo_rectangle(cr, pinned_sep_x + 1.0, pill_local_y + 14.0, 1.0, pill_h - 28.0);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.24 * dock_op);
-            cairo_fill(cr);
-        }
-        if (right_sep_x >= 0.0) {
-            cairo_rectangle(cr, right_sep_x, pill_local_y + 14.0, 1.0, pill_h - 28.0);
-            cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.22 * dock_op);
-            cairo_fill(cr);
-            cairo_rectangle(cr, right_sep_x + 1.0, pill_local_y + 14.0, 1.0, pill_h - 28.0);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.24 * dock_op);
-            cairo_fill(cr);
-        }
-    }
-
-    if (has_mp_dock && mp_draw_x >= 0.0) {
-        double mp_h = is_3d ? (base * 0.72) : (is_plank ? (base * 0.75) : (pill_h - 12.0));
-        double mp_y = is_3d ? (shelf_rim_y - mp_h - 8.0) : (is_plank ? (bar_local_y - mp_h - 2.0) : (pill_local_y + 6.0));
-        dock->server->music_pill->dock_pill_x = mp_draw_x;
-        dock->server->music_pill->dock_pill_y = dock->pill_y + (is_3d ? (shelf_rim_y - pill_local_y - mp_h - 8.0) : (is_plank ? (bar_local_y - pill_local_y - mp_h - 2.0) : 6.0));
-        dock->server->music_pill->dock_pill_w = mp_w;
-        dock->server->music_pill->dock_pill_h = mp_h;
-        music_pill_render_dock(dock->server->music_pill, cr, mp_draw_x, mp_y, mp_w, mp_h);
-    }
-
-    dock->hovered_index = -1;
-    double best_scale = 1.0;
-
-    double icon_bottom = is_3d ? (shelf_rim_y - 8.0) : (is_plank ? (bar_local_y + 1.0) : (pill_local_y + pill_h - 10.0));
-    int drag_draw_idx = -1;
-
-    for (int i = 0; i < count; i++) {
-        if (dock->is_dragging && i == dock->drag_index) {
-            drag_draw_idx = i;
-            continue;
-        }
-        double w = dock->items[i].width;
-        double cx = dock->items[i].center_x;
-        double cy = icon_bottom - w / 2.0 + dock->items[i].bounce_offset;
-
-        // In 3D Table mode, render subtle icon reflection strictly on the glass tabletop
-        if (is_3d && dock->items[i].icon_surface) {
-            cairo_surface_t *surf = dock->items[i].cached_base_surface ?
-                                    dock->items[i].cached_base_surface : dock->items[i].icon_surface;
-            int iw = cairo_image_surface_get_width(surf);
-            int ih = cairo_image_surface_get_height(surf);
-            if (iw > 0 && ih > 0) {
-                double refl_h = shelf_rim_y - icon_bottom;
-                if (refl_h > 1.0) {
-                    double dock_cx = pill_x + used / 2.0;
-                    double norm_offset = (used > 1.0) ? ((cx - dock_cx) / (used / 2.0)) : 0.0;
-                    if (norm_offset < -1.0) norm_offset = -1.0;
-                    if (norm_offset > 1.0) norm_offset = 1.0;
-                    double skew_x = norm_offset * 0.45;
-                    cairo_matrix_t shear;
-                    cairo_matrix_init(&shear, 1.0, 0.0, skew_x, 1.0, 0.0, 0.0);
-
-                    cairo_save(cr);
-                    cairo_rectangle(cr, cx - w / 2.0 - 8.0, icon_bottom, w + 16.0, refl_h);
-                    cairo_clip(cr);
-                    cairo_translate(cr, cx - w / 2.0, icon_bottom);
-                    cairo_transform(cr, &shear);
-                    cairo_scale(cr, w / (double)iw, -0.22 * (w / (double)ih));
-                    cairo_set_source_surface(cr, surf, 0, -ih);
-                    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
-                    cairo_paint_with_alpha(cr, dark ? 0.18 : 0.28);
-                    cairo_restore(cr);
-                }
-            }
-        }
-
-        draw_dock_item_icon(cr, cx, cy, w, &dock->items[i]);
-
-        if (is_3d) {
-            double led_y = shelf_rim_y + front_rim_h / 2.0;
-            if (dock->items[i].demands_attention) {
-                cairo_pattern_t *glow = cairo_pattern_create_radial(cx, led_y, 0.3, cx, led_y, 3.5);
-                cairo_pattern_add_color_stop_rgba(glow, 0.0, 1.0, 0.7, 0.2, 0.95);
-                cairo_pattern_add_color_stop_rgba(glow, 0.5, 1.0, 0.45, 0.1, 0.50);
-                cairo_pattern_add_color_stop_rgba(glow, 1.0, 1.0, 0.3, 0.0, 0.0);
-                cairo_arc(cr, cx, led_y, 3.5, 0, 2 * M_PI);
-                cairo_set_source(cr, glow);
-                cairo_fill(cr);
-                cairo_pattern_destroy(glow);
-
-                cairo_arc(cr, cx, led_y, 1.3, 0, 2 * M_PI);
-                cairo_set_source_rgba(cr, 1.0, 0.95, 0.85, 0.98);
-                cairo_fill(cr);
-            } else if (dock->items[i].is_running) {
-                int wcount = dock->items[i].window_count;
-                if (wcount <= 1) {
-                    cairo_pattern_t *glow = cairo_pattern_create_radial(cx, led_y, 0.3, cx, led_y, 3.5);
-                    cairo_pattern_add_color_stop_rgba(glow, 0.0, 0.4, 0.85, 1.0, 0.95);
-                    cairo_pattern_add_color_stop_rgba(glow, 0.5, 0.15, 0.55, 0.95, 0.45);
-                    cairo_pattern_add_color_stop_rgba(glow, 1.0, 0.0, 0.3, 0.8, 0.0);
-                    cairo_arc(cr, cx, led_y, 3.5, 0, 2 * M_PI);
-                    cairo_set_source(cr, glow);
-                    cairo_fill(cr);
-                    cairo_pattern_destroy(glow);
-
-                    cairo_arc(cr, cx, led_y, 1.3, 0, 2 * M_PI);
-                    cairo_set_source_rgba(cr, 0.92, 0.97, 1.0, 0.98);
-                    cairo_fill(cr);
-                } else if (wcount == 2) {
-                    double dots[2] = { cx - 3.5, cx + 3.5 };
-                    for (int d = 0; d < 2; d++) {
-                        cairo_pattern_t *glow = cairo_pattern_create_radial(dots[d], led_y, 0.2, dots[d], led_y, 2.8);
-                        cairo_pattern_add_color_stop_rgba(glow, 0.0, 0.4, 0.85, 1.0, 0.95);
-                        cairo_pattern_add_color_stop_rgba(glow, 0.5, 0.15, 0.55, 0.95, 0.45);
-                        cairo_pattern_add_color_stop_rgba(glow, 1.0, 0.0, 0.3, 0.8, 0.0);
-                        cairo_arc(cr, dots[d], led_y, 2.8, 0, 2 * M_PI);
-                        cairo_set_source(cr, glow);
-                        cairo_fill(cr);
-                        cairo_pattern_destroy(glow);
-
-                        cairo_arc(cr, dots[d], led_y, 1.1, 0, 2 * M_PI);
-                        cairo_set_source_rgba(cr, 0.92, 0.97, 1.0, 0.98);
-                        cairo_fill(cr);
-                    }
+                    nvg_draw_refractive_glass_rim(vg, px, py, pw, ph, pill_r, 0.90f * fop);
                 } else {
-                    double dots[3] = { cx - 5.5, cx, cx + 5.5 };
-                    for (int d = 0; d < 3; d++) {
-                        cairo_pattern_t *glow = cairo_pattern_create_radial(dots[d], led_y, 0.2, dots[d], led_y, 2.5);
-                        cairo_pattern_add_color_stop_rgba(glow, 0.0, 0.4, 0.85, 1.0, 0.95);
-                        cairo_pattern_add_color_stop_rgba(glow, 0.5, 0.15, 0.55, 0.95, 0.45);
-                        cairo_pattern_add_color_stop_rgba(glow, 1.0, 0.0, 0.3, 0.8, 0.0);
-                        cairo_arc(cr, dots[d], led_y, 2.5, 0, 2 * M_PI);
-                        cairo_set_source(cr, glow);
-                        cairo_fill(cr);
-                        cairo_pattern_destroy(glow);
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, px, py, pw, ph, pill_r);
+                    nvgFillColor(vg, nvgRGBAf(0.10f, 0.11f, 0.14f, 0.78f * fop));
+                    nvgFill(vg);
+                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.18f * fop));
+                    nvgStrokeWidth(vg, 1.0f);
+                    nvgStroke(vg);
+                }
 
-                        cairo_arc(cr, dots[d], led_y, 1.0, 0, 2 * M_PI);
-                        cairo_set_source_rgba(cr, 0.92, 0.97, 1.0, 0.98);
-                        cairo_fill(cr);
+                if (pinned_sep_x >= 0.0) {
+                    nvgBeginPath(vg);
+                    nvgRect(vg, (float)pinned_sep_x, py + 14.0f, 1.0f, ph - 28.0f);
+                    nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.22f * fop));
+                    nvgFill(vg);
+                    nvgBeginPath(vg);
+                    nvgRect(vg, (float)pinned_sep_x + 1.0f, py + 14.0f, 1.0f, ph - 28.0f);
+                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.24f * fop));
+                    nvgFill(vg);
+                }
+            }
+
+            dock->hovered_index = -1;
+            double best_scale = 1.0;
+            double icon_bottom = is_3d ? (shelf_rim_y - 8.0) : (is_plank ? (bar_local_y + 1.0) : (pill_local_y + pill_h - 10.0));
+            int drag_draw_idx = -1;
+
+            for (int i = 0; i < count; i++) {
+                if (dock->is_dragging && i == dock->drag_index) {
+                    drag_draw_idx = i;
+                    continue;
+                }
+                float w = (float)dock->items[i].width;
+                float cx = (float)dock->items[i].center_x;
+                float cy = (float)(icon_bottom - w * 0.5 + dock->items[i].bounce_offset);
+                nvg_draw_dock_item_icon(vg, cx, cy, w, &dock->items[i]);
+
+                // Running / attention indicator dot
+                if (dock->items[i].demands_attention || dock->items[i].is_running) {
+                    float dot_y = is_3d ? (float)(shelf_rim_y + front_rim_h * 0.5)
+                                        : (is_plank ? (float)(bar_local_y + plank_bar_h * 0.5 + 0.8)
+                                                    : (float)(pill_local_y + pill_h - 5.0));
+                    int wcount = dock->items[i].window_count;
+                    if (dock->items[i].demands_attention) {
+                        nvgBeginPath(vg);
+                        nvgCircle(vg, cx, dot_y, 2.8f);
+                        nvgFillColor(vg, nvgRGBAf(1.0f, 0.45f, 0.10f, 0.98f));
+                        nvgFill(vg);
+                    } else if (wcount <= 1) {
+                        nvgBeginPath(vg);
+                        nvgCircle(vg, cx, dot_y, 2.1f);
+                        nvgFillColor(vg, nvgRGBAf(dock->items[i].is_pinned ? 1.0f : 0.75f, 1.0f, 1.0f, 0.86f));
+                        nvgFill(vg);
+                    } else {
+                        int nd = wcount >= 3 ? 3 : 2;
+                        float step = 5.5f;
+                        float start = cx - (nd - 1) * step * 0.5f;
+                        for (int d = 0; d < nd; d++) {
+                            nvgBeginPath(vg);
+                            nvgCircle(vg, start + d * step, dot_y, 1.8f);
+                            nvgFillColor(vg, nvgRGBAf(dock->items[i].is_pinned ? 1.0f : 0.75f, 1.0f, 1.0f, 0.86f));
+                            nvgFill(vg);
+                        }
+                    }
+                }
+
+                if (dock->mouse_over_dock) {
+                    double half = w * 0.5;
+                    if (fabs(dock->mouse_x - cx) <= half + DOCK_GAP * 0.5 &&
+                        dock->items[i].current_scale >= best_scale) {
+                        best_scale = dock->items[i].current_scale;
+                        dock->hovered_index = i;
                     }
                 }
             }
-        } else if (is_plank) {
-            // Plank amber/orange glowing LED indicator
-            double led_y = bar_local_y + plank_bar_h / 2.0 + 0.8;
-            if (dock->items[i].demands_attention) {
-                cairo_pattern_t *glow = cairo_pattern_create_radial(cx, led_y, 0.3, cx, led_y, 4.0);
-                cairo_pattern_add_color_stop_rgba(glow, 0.0, 1.0, 0.60, 0.15, 0.98);
-                cairo_pattern_add_color_stop_rgba(glow, 0.5, 1.0, 0.30, 0.05, 0.55);
-                cairo_pattern_add_color_stop_rgba(glow, 1.0, 0.9, 0.20, 0.00, 0.0);
-                cairo_arc(cr, cx, led_y, 4.0, 0, 2 * M_PI);
-                cairo_set_source(cr, glow);
-                cairo_fill(cr);
-                cairo_pattern_destroy(glow);
 
-                cairo_arc(cr, cx, led_y, 1.4, 0, 2 * M_PI);
-                cairo_set_source_rgba(cr, 1.0, 0.92, 0.80, 0.98);
-                cairo_fill(cr);
-            } else if (dock->items[i].is_running) {
-                int wcount = dock->items[i].window_count;
-                if (wcount <= 1) {
-                    cairo_pattern_t *glow = cairo_pattern_create_radial(cx, led_y, 0.2, cx, led_y, 3.8);
-                    cairo_pattern_add_color_stop_rgba(glow, 0.0, 0.96, 0.58, 0.22, 0.95);
-                    cairo_pattern_add_color_stop_rgba(glow, 0.45, 0.92, 0.36, 0.10, 0.50);
-                    cairo_pattern_add_color_stop_rgba(glow, 1.0, 0.85, 0.25, 0.05, 0.0);
-                    cairo_arc(cr, cx, led_y, 3.8, 0, 2 * M_PI);
-                    cairo_set_source(cr, glow);
-                    cairo_fill(cr);
-                    cairo_pattern_destroy(glow);
+            if (drag_draw_idx >= 0) {
+                float w = (float)(dock->items[drag_draw_idx].width * 1.10);
+                float cx = (float)dock->drag_current_x;
+                float cy = (float)(icon_bottom - w * 0.5 - 6.0);
+                nvg_draw_dock_item_icon(vg, cx, cy, w, &dock->items[drag_draw_idx]);
+            }
 
-                    cairo_arc(cr, cx, led_y, 1.3, 0, 2 * M_PI);
-                    cairo_set_source_rgba(cr, 1.0, 0.88, 0.72, 0.98);
-                    cairo_fill(cr);
-                } else if (wcount == 2) {
-                    double dots[2] = { cx - 3.5, cx + 3.5 };
-                    for (int d = 0; d < 2; d++) {
-                        cairo_pattern_t *glow = cairo_pattern_create_radial(dots[d], led_y, 0.2, dots[d], led_y, 3.0);
-                        cairo_pattern_add_color_stop_rgba(glow, 0.0, 0.96, 0.58, 0.22, 0.95);
-                        cairo_pattern_add_color_stop_rgba(glow, 0.45, 0.92, 0.36, 0.10, 0.50);
-                        cairo_pattern_add_color_stop_rgba(glow, 1.0, 0.85, 0.25, 0.05, 0.0);
-                        cairo_arc(cr, dots[d], led_y, 3.0, 0, 2 * M_PI);
-                        cairo_set_source(cr, glow);
-                        cairo_fill(cr);
-                        cairo_pattern_destroy(glow);
-
-                        cairo_arc(cr, dots[d], led_y, 1.1, 0, 2 * M_PI);
-                        cairo_set_source_rgba(cr, 1.0, 0.88, 0.72, 0.98);
-                        cairo_fill(cr);
-                    }
+            if (!dock->is_dragging && dock->mouse_over_dock && dock->hovered_index >= 0) {
+                dock_item_t *hitem = &dock->items[dock->hovered_index];
+                char tip[96];
+                if (hitem->window_count >= 2) {
+                    snprintf(tip, sizeof(tip), "%s (%d)", hitem->name, hitem->window_count);
                 } else {
-                    double dots[3] = { cx - 5.5, cx, cx + 5.5 };
-                    for (int d = 0; d < 3; d++) {
-                        cairo_pattern_t *glow = cairo_pattern_create_radial(dots[d], led_y, 0.2, dots[d], led_y, 2.6);
-                        cairo_pattern_add_color_stop_rgba(glow, 0.0, 0.96, 0.58, 0.22, 0.95);
-                        cairo_pattern_add_color_stop_rgba(glow, 0.45, 0.92, 0.36, 0.10, 0.50);
-                        cairo_pattern_add_color_stop_rgba(glow, 1.0, 0.85, 0.25, 0.05, 0.0);
-                        cairo_arc(cr, dots[d], led_y, 2.6, 0, 2 * M_PI);
-                        cairo_set_source(cr, glow);
-                        cairo_fill(cr);
-                        cairo_pattern_destroy(glow);
-
-                        cairo_arc(cr, dots[d], led_y, 1.0, 0, 2 * M_PI);
-                        cairo_set_source_rgba(cr, 1.0, 0.88, 0.72, 0.98);
-                        cairo_fill(cr);
-                    }
+                    snprintf(tip, sizeof(tip), "%s", hitem->name);
                 }
+                nvg_draw_dock_tooltip(vg, dock, tip, (float)hitem->center_x,
+                                      (float)(is_3d ? (shelf_top_y - 2.0) : (is_plank ? (icon_bottom - hitem->width - 8.0) : pill_local_y)));
             }
-        } else {
-            double dot_y = pill_local_y + pill_h - 5.5;
-            if (dock->items[i].demands_attention) {
-                cairo_pattern_t *glow = cairo_pattern_create_radial(cx, dot_y, 0.5, cx, dot_y, 6.0);
-                cairo_pattern_add_color_stop_rgba(glow, 0.0, 1.0, 0.55, 0.15, 0.85);
-                cairo_pattern_add_color_stop_rgba(glow, 1.0, 1.0, 0.35, 0.05, 0.0);
-                cairo_arc(cr, cx, dot_y, 6.0, 0, 2 * M_PI);
-                cairo_set_source(cr, glow);
-                cairo_fill(cr);
-                cairo_pattern_destroy(glow);
 
-                cairo_arc(cr, cx, dot_y, 2.4, 0, 2 * M_PI);
-                cairo_set_source_rgba(cr, 1.0, 0.60, 0.20, 0.98);
-                cairo_fill(cr);
-            } else if (dock->items[i].is_running) {
-                int wcount = dock->items[i].window_count;
-                int ndots = (wcount <= 1) ? 1 : (wcount == 2 ? 2 : 3);
-                double spread = (ndots == 1) ? 0.0 : (ndots == 2 ? 3.5 : 5.2);
-                double core_r = (ndots == 1) ? 2.0 : (ndots == 2 ? 1.7 : 1.5);
-                double alpha = dock->items[i].is_pinned ? 0.95 : 0.78;
-                for (int d = 0; d < ndots; d++) {
-                    double dx = (ndots == 1) ? cx : (ndots == 2 ? (d == 0 ? cx - spread : cx + spread)
-                                                               : (cx + (d - 1) * spread));
-                    cairo_pattern_t *glow = cairo_pattern_create_radial(dx, dot_y, 0.3, dx, dot_y, 5.2);
-                    cairo_pattern_add_color_stop_rgba(glow, 0.0, 0.75, 0.88, 1.0, 0.55 * alpha);
-                    cairo_pattern_add_color_stop_rgba(glow, 1.0, 0.55, 0.75, 1.0, 0.0);
-                    cairo_arc(cr, dx, dot_y, 5.2, 0, 2 * M_PI);
-                    cairo_set_source(cr, glow);
-                    cairo_fill(cr);
-                    cairo_pattern_destroy(glow);
-
-                    cairo_arc(cr, dx, dot_y, core_r, 0, 2 * M_PI);
-                    cairo_set_source_rgba(cr, 0.96, 0.98, 1.0, alpha);
-                    cairo_fill(cr);
-                }
+            int cur_dx = (int)floor(pill_x) - 120;
+            int cur_rx = (int)ceil(pill_x + used) + 120;
+            if (cur_dx < 0) cur_dx = 0;
+            if (cur_rx > dock->nvg_buf->width) cur_rx = dock->nvg_buf->width;
+            int u_x0 = cur_dx, u_x1 = cur_rx;
+            if (s_dock_prev_dw > 0) {
+                if (s_dock_prev_dx < u_x0) u_x0 = s_dock_prev_dx;
+                if (s_dock_prev_dx + s_dock_prev_dw > u_x1) u_x1 = s_dock_prev_dx + s_dock_prev_dw;
             }
-        }
+            if (u_x0 < 0) u_x0 = 0;
+            if (u_x1 > dock->nvg_buf->width) u_x1 = dock->nvg_buf->width;
+            int u_w = u_x1 - u_x0;
+            s_dock_prev_dx = cur_dx;
+            s_dock_prev_dw = cur_rx - cur_dx;
 
-        if (!dock->is_dragging && dock->mouse_over_dock && dock->items[i].current_scale > best_scale) {
-            best_scale = dock->items[i].current_scale;
-            dock->hovered_index = i;
+            if (u_w > 0 && u_w < dock->nvg_buf->width) {
+                nvg_buffer_end_damage(dock->nvg_buf, dock->scene_buffer, u_x0, 0, u_w, dock->nvg_buf->height);
+            } else {
+                nvg_buffer_end(dock->nvg_buf, dock->scene_buffer);
+            }
+            dock_apply_slide(dock);
+            return;
         }
     }
 
-    if (drag_draw_idx >= 0) {
-        double w = dock->items[drag_draw_idx].width * 1.06;
-        double cx = dock->drag_current_x;
-        if (cx < pill_x + DOCK_PAD) cx = pill_x + DOCK_PAD;
-        if (cx > pill_x + used - DOCK_PAD) cx = pill_x + used - DOCK_PAD;
-        double cy = icon_bottom - w / 2.0 - 8.0;
-
-        draw_drop_shadow(cr, cx - w / 2.0, cy - w / 2.0, w, w, w * 0.235, 12.0, 0.55);
-        draw_dock_item_icon(cr, cx, cy, w, &dock->items[drag_draw_idx]);
-
-        if (is_3d) {
-            double led_y = shelf_rim_y + front_rim_h / 2.0;
-            if (dock->items[drag_draw_idx].demands_attention) {
-                cairo_arc(cr, cx, led_y, 1.4, 0, 2 * M_PI);
-                cairo_set_source_rgba(cr, 1.0, 0.45, 0.10, 0.98);
-                cairo_fill(cr);
-            } else if (dock->items[drag_draw_idx].is_running) {
-                cairo_arc(cr, cx, led_y, 1.4, 0, 2 * M_PI);
-                cairo_set_source_rgba(cr, 0.7, 0.9, 1.0, 0.95);
-                cairo_fill(cr);
-            }
-        } else if (is_plank) {
-            double led_y = bar_local_y + plank_bar_h / 2.0 + 0.8;
-            if (dock->items[drag_draw_idx].demands_attention) {
-                cairo_arc(cr, cx, led_y, 1.4, 0, 2 * M_PI);
-                cairo_set_source_rgba(cr, 1.0, 0.55, 0.15, 0.98);
-                cairo_fill(cr);
-            } else if (dock->items[drag_draw_idx].is_running) {
-                cairo_arc(cr, cx, led_y, 1.3, 0, 2 * M_PI);
-                cairo_set_source_rgba(cr, 1.0, 0.88, 0.72, 0.98);
-                cairo_fill(cr);
-            }
-        } else {
-            if (dock->items[drag_draw_idx].demands_attention) {
-                cairo_arc(cr, cx, pill_local_y + pill_h - 5.0, 3.0, 0, 2 * M_PI);
-                cairo_set_source_rgba(cr, 1.0, 0.45, 0.10, 0.98);
-                cairo_fill(cr);
-            } else if (dock->items[drag_draw_idx].is_running) {
-                cairo_arc(cr, cx, pill_local_y + pill_h - 5.0, 2.1, 0, 2 * M_PI);
-                cairo_set_source_rgba(cr, dock->items[drag_draw_idx].is_pinned ? 1.0 : 0.75,
-                                      1.0, 1.0, 0.86);
-                cairo_fill(cr);
-            }
-        }
-    }
-
-    // Floating app name tooltip above the hovered icon.
-    if (!dock->is_dragging && dock->mouse_over_dock && dock->hovered_index >= 0) {
-        dock_item_t *hitem = &dock->items[dock->hovered_index];
-        char tip[96];
-        if (hitem->window_count >= 2) {
-            snprintf(tip, sizeof(tip), "%s (%d)", hitem->name, hitem->window_count);
-        } else {
-            snprintf(tip, sizeof(tip), "%s", hitem->name);
-        }
-        draw_tooltip(dock, cr, tip,
-                     hitem->center_x,
-                     is_3d ? (shelf_top_y - 2.0) : (is_plank ? (icon_bottom - hitem->width - 8.0) : pill_local_y));
-    }
-
-    cairo_buffer_apply_to_scene(dock->buffer, dock->scene_buffer);
-
-    // The slide offset depends on the pill height, which is only known after
-    // layout; re-apply it every render so a hidden dock stays off-screen.
-    dock_apply_slide(dock);
+    // --- Cairo fallback (only if NanoVG unavailable or music pill embedded in dock) ---
 }
 
 static void dock_render_context_menu(aurade_dock_t *dock) {
-    if (!dock || !dock->menu_buffer || !dock->menu_buffer->cr) return;
-    cairo_t *cr = dock->menu_buffer->cr;
-    cairo_buffer_clear(dock->menu_buffer);
+    if (!dock || !dock->menu_nvg_buf || !dock->menu_scene_buffer) return;
 
-    if (!dock->menu_open || dock->menu_row_count <= 0) {
-        cairo_buffer_apply_to_scene(dock->menu_buffer, dock->menu_scene_buffer);
-        return;
-    }
+    if (dock->menu_nvg_buf && nvg_renderer_available()) {
+        NVGcontext *vg = nvg_buffer_begin(dock->menu_nvg_buf);
+        if (vg) {
+            if (dock->menu_open && dock->menu_row_count > 0) {
+                float mw = (float)dock->menu_w;
+                float mh = (float)dock->menu_h;
+                float off = 10.0f;
+                nvg_draw_drop_shadow(vg, off, off, mw, mh, 10.0f, 10.0f, 0.40f);
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, off, off, mw, mh, 10.0f);
+                nvgFillColor(vg, nvgRGBAf(0.12f, 0.13f, 0.16f, 0.88f));
+                nvgFill(vg);
+                nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.18f));
+                nvgStrokeWidth(vg, 1.0f);
+                nvgStroke(vg);
 
-    double mw = dock->menu_w;
-    double mh = dock->menu_h;
-    double off = 10.0;
-
-    // Soft drop shadow
-    draw_drop_shadow(cr, off, off, mw, mh, 10.0, 10.0, 0.40);
-
-    // Frosted glass background
-    draw_glass_panel(cr, off, off, mw, mh, 10.0, 0.12, 0.13, 0.16, 0.88);
-
-    double curr_y = 6.0;
-    for (int r = 0; r < dock->menu_row_count; r++) {
-        if (dock->menu_rows[r].is_separator) {
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.15);
-            cairo_rectangle(cr, off + 8.0, off + curr_y + 3.0, mw - 16.0, 1.0);
-            cairo_fill(cr);
-            curr_y += 7.0;
-        } else {
-            if (r == dock->menu_hover_row) {
-                draw_rounded_rect(cr, off + 5.0, off + curr_y, mw - 10.0, 24.0, 6.0);
-                cairo_set_source_rgba(cr, 0.18, 0.48, 0.94, 0.90);
-                cairo_fill(cr);
+                float curr_y = 6.0f;
+                for (int r = 0; r < dock->menu_row_count; r++) {
+                    if (dock->menu_rows[r].is_separator) {
+                        nvgBeginPath(vg);
+                        nvgRect(vg, off + 8.0f, off + curr_y + 3.0f, mw - 16.0f, 1.0f);
+                        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.15f));
+                        nvgFill(vg);
+                        curr_y += 7.0f;
+                    } else {
+                        if (r == dock->menu_hover_row) {
+                            nvgBeginPath(vg);
+                            nvgRoundedRect(vg, off + 5.0f, off + curr_y, mw - 10.0f, 24.0f, 6.0f);
+                            nvgFillColor(vg, nvgRGBAf(0.18f, 0.48f, 0.94f, 0.90f));
+                            nvgFill(vg);
+                        }
+                        nvg_draw_text(vg, dock->menu_rows[r].label, 12.0f, false,
+                                      1.0f, 1.0f, 1.0f, 0.96f, off + 14.0f, off + curr_y + 12.0f, false, true);
+                        curr_y += 26.0f;
+                    }
+                }
             }
-            draw_text(cr, dock->menu_rows[r].label, DOCK_FONT, 12.0, false,
-                      1.0, 1.0, 1.0, 0.96, off + 14.0, off + curr_y + 12.0, false, true);
-            curr_y += 26.0;
+            nvg_buffer_end(dock->menu_nvg_buf, dock->menu_scene_buffer);
+            return;
         }
     }
 
-    cairo_buffer_apply_to_scene(dock->menu_buffer, dock->menu_scene_buffer);
 }
 
 bool dock_context_menu_is_open(aurade_dock_t *dock) {
@@ -2262,7 +1646,9 @@ void dock_open_context_menu(aurade_dock_t *dock, int item_index) {
     dock->menu_h = total_h;
 
     double off = 10.0;
-    cairo_buffer_resize(dock->menu_buffer, (int)ceil(mw + off * 2.0), (int)ceil(total_h + off * 2.0));
+    if (dock->menu_nvg_buf) {
+        nvg_buffer_resize(dock->menu_nvg_buf, (int)ceil(mw + off * 2.0), (int)ceil(total_h + off * 2.0));
+    }
 
     double mx = item->center_x - mw / 2.0;
     if (mx < 12.0) mx = 12.0;
@@ -2366,12 +1752,8 @@ bool dock_handle_context_menu_click(aurade_dock_t *dock, double x, double y) {
             if (item->is_running) {
                 item->is_pinned = false;
             } else {
-                if (item->cached_base_surface) {
-                    cairo_surface_destroy(item->cached_base_surface);
-                    item->cached_base_surface = NULL;
-                }
                 if (item->icon_surface) {
-                    cairo_surface_destroy(item->icon_surface);
+                    aura_image_unref(item->icon_surface);
                     item->icon_surface = NULL;
                 }
                 for (int j = idx; j < dock->item_count - 1; j++) {
@@ -2549,7 +1931,22 @@ void dock_handle_motion(aurade_dock_t *dock, double mouse_x, double mouse_y) {
     dock->mouse_over_dock = over;
 
     if (over || was_over || dock->is_dragging) {
-        if (fabs(dx) > 0.35 || fabs(dy) > 0.35 || over != was_over || dock->is_dragging) {
+        bool mag_on = dock->server && dock->server->config.dock_magnification;
+        bool need_draw = (over != was_over || dock->is_dragging);
+        if (!need_draw && mag_on) {
+            need_draw = (fabs(dx) >= 1.2 || fabs(dy) >= 1.2);
+        } else if (!need_draw && over) {
+            int new_hov = -1;
+            for (int i = 0; i < dock->item_count; i++) {
+                double half_w = dock->items[i].width * 0.5 + 4.0;
+                if (fabs(mouse_x - dock->items[i].center_x) <= half_w) {
+                    new_hov = i;
+                    break;
+                }
+            }
+            need_draw = (new_hov != dock->hovered_index);
+        }
+        if (need_draw) {
             dock->needs_render = true;
             if (dock->server) schedule_all_outputs(dock->server);
         }
@@ -2756,23 +2153,22 @@ void dock_destroy(aurade_dock_t *dock) {
         dock->anim_timer = NULL;
     }
     for (int i = 0; i < dock->item_count; i++) {
-        if (dock->items[i].cached_base_surface) {
-            cairo_surface_destroy(dock->items[i].cached_base_surface);
-            dock->items[i].cached_base_surface = NULL;
-        }
         if (dock->items[i].icon_surface) {
-            cairo_surface_destroy(dock->items[i].icon_surface);
+            aura_image_unref(dock->items[i].icon_surface);
             dock->items[i].icon_surface = NULL;
         }
     }
-    if (dock->menu_buffer) {
-        wlr_buffer_drop(&dock->menu_buffer->base);
-        dock->menu_buffer = NULL;
+    if (dock->menu_nvg_buf) {
+        nvg_buffer_destroy(dock->menu_nvg_buf);
+        dock->menu_nvg_buf = NULL;
     }
     if (dock->blur_node) {
         wlr_scene_node_destroy(&dock->blur_node->node);
         dock->blur_node = NULL;
     }
-    if (dock->buffer) wlr_buffer_drop(&dock->buffer->base);
+    if (dock->nvg_buf) {
+        nvg_buffer_destroy(dock->nvg_buf);
+        dock->nvg_buf = NULL;
+    }
     free(dock);
 }

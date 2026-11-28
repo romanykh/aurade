@@ -2,7 +2,7 @@
 #define AURADE_WIDGETS_H
 
 #include "../server.h"
-#include "../render/cairo_buffer.h"
+#include "../render/nvg_buffer.h"
 #include <xkbcommon/xkbcommon.h>
 
 typedef struct aurade_widgets aurade_widgets_t;

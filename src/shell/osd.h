@@ -3,7 +3,7 @@
 
 #include <stdbool.h>
 #include "../server.h"
-#include "../render/cairo_buffer.h"
+#include "../render/nvg_buffer.h"
 
 typedef enum {
     OSD_TYPE_NONE = 0,
@@ -13,7 +13,7 @@ typedef enum {
 
 typedef struct aurade_osd {
     aurade_server_t *server;
-    cairo_buffer_t *buffer;
+    nvg_buffer_t *nvg_buf;
     struct wlr_scene_buffer *scene_buffer;
     struct wlr_scene_blur *blur_node;
     int screen_width, screen_height;

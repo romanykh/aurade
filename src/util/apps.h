@@ -2,7 +2,7 @@
 #define AURADE_APPS_H
 
 #include <stdbool.h>
-#include <cairo.h>
+#include "../render/nvg_buffer.h"
 
 #define MAX_APPS 512
 
@@ -11,7 +11,7 @@ typedef struct {
     char exec[256];
     char icon_name[128];
     char generic_name[128];
-    cairo_surface_t *icon_surface;
+    aura_image_t *icon_surface;
 } desktop_app_t;
 
 typedef struct {
@@ -57,8 +57,8 @@ bool app_launch_aura_connect(void);
 desktop_app_t *apps_find(desktop_apps_t *list, const char *name);
 
 /**
- * Load an icon surface by icon name or file path.
+ * Load an icon image by icon name or file path.
  */
-cairo_surface_t *apps_load_icon(const char *name);
+aura_image_t *apps_load_icon(const char *name);
 
 #endif // AURADE_APPS_H

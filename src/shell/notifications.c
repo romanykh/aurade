@@ -11,8 +11,6 @@
 #include <pthread.h>
 #include <time.h>
 #include <gio/gio.h>
-#include <cairo.h>
-#include <pango/pangocairo.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -79,60 +77,6 @@ static const char introspection_xml[] =
     "    </signal>\n"
     "  </interface>\n"
     "</node>";
-
-static void draw_telegram_paper_plane(cairo_t *cr, double cx, double cy, double size) {
-    double half = size / 2.0;
-    double corner = size * 0.235;
-
-    draw_drop_shadow(cr, cx - half, cy - half, size, size, corner, size * 0.10, 0.40);
-
-    // Telegram circular squircle in signature sky-blue
-    cairo_save(cr);
-    draw_rounded_rect(cr, cx - half, cy - half, size, size, corner);
-    cairo_pattern_t *pat = cairo_pattern_create_linear(cx, cy - half, cx, cy + half);
-    cairo_pattern_add_color_stop_rgb(pat, 0.0, 0.18, 0.70, 0.95);
-    cairo_pattern_add_color_stop_rgb(pat, 1.0, 0.11, 0.58, 0.88);
-    cairo_set_source(cr, pat);
-    cairo_fill_preserve(cr);
-    cairo_pattern_destroy(pat);
-
-    // Inner rim highlight
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.28);
-    cairo_set_line_width(cr, fmax(1.0, size * 0.02));
-    cairo_stroke(cr);
-    cairo_restore(cr);
-
-    // Crisp white folded paper airplane
-    cairo_save(cr);
-    cairo_translate(cr, cx - size * 0.02, cy + size * 0.02);
-    double s = size * 0.52;
-
-    // Main wing polygon
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.98);
-    cairo_move_to(cr, s * 0.48, -s * 0.44);    // Nose
-    cairo_line_to(cr, -s * 0.48, -s * 0.06);   // Left tip
-    cairo_line_to(cr, -s * 0.12, s * 0.16);    // Fold
-    cairo_line_to(cr, s * 0.48, -s * 0.44);
-    cairo_fill(cr);
-
-    // Right wing
-    cairo_set_source_rgba(cr, 0.92, 0.95, 0.99, 0.98);
-    cairo_move_to(cr, s * 0.48, -s * 0.44);
-    cairo_line_to(cr, -s * 0.12, s * 0.16);
-    cairo_line_to(cr, s * 0.08, s * 0.46);
-    cairo_line_to(cr, s * 0.48, -s * 0.44);
-    cairo_fill(cr);
-
-    // Under-wing fold shadow
-    cairo_set_source_rgba(cr, 0.72, 0.84, 0.95, 0.95);
-    cairo_move_to(cr, -s * 0.12, s * 0.16);
-    cairo_line_to(cr, -s * 0.02, s * 0.32);
-    cairo_line_to(cr, s * 0.08, s * 0.46);
-    cairo_close_path(cr);
-    cairo_fill(cr);
-
-    cairo_restore(cr);
-}
 
 static void emit_signal_closed(aurade_notifications_t *notif, uint32_t id, uint32_t reason) {
     if (!notif || !notif->dbus_connection) return;
@@ -341,31 +285,31 @@ static void *notifications_dbus_worker(void *arg) {
     return NULL;
 }
 
-static cairo_surface_t *resolve_notification_icon(aurade_notifications_t *notif,
+static aura_image_t *resolve_notification_icon(aurade_notifications_t *notif,
                                                   const char *app_name,
                                                   const char *app_icon) {
     // If a direct file path is given, load it directly
     if (app_icon && (app_icon[0] == '/' || strncmp(app_icon, "file://", 7) == 0)) {
         const char *path = (strncmp(app_icon, "file://", 7) == 0) ? app_icon + 7 : app_icon;
-        cairo_surface_t *s = apps_load_icon(path);
+        aura_image_t *s = apps_load_icon(path);
         if (s) return s;
     }
 
     // Check if it's Telegram (or Telegram icon specified)
     if ((app_name && strcasestr(app_name, "telegram")) ||
         (app_icon && strcasestr(app_icon, "telegram"))) {
-        cairo_surface_t *s = NULL;
+        aura_image_t *s = NULL;
         if (app_icon && *app_icon) s = apps_load_icon(app_icon);
         if (!s && notif->server && notif->server->apps) {
             desktop_app_t *app = apps_find(notif->server->apps, "telegram");
-            if (app && app->icon_surface) s = cairo_surface_reference(app->icon_surface);
+            if (app && app->icon_surface) s = aura_image_ref(app->icon_surface);
         }
         return s; // If null, draw_telegram_paper_plane will render vector fallback!
     }
 
     // Try direct icon name or path
     if (app_icon && *app_icon) {
-        cairo_surface_t *s = apps_load_icon(app_icon);
+        aura_image_t *s = apps_load_icon(app_icon);
         if (s) return s;
     }
 
@@ -373,7 +317,7 @@ static cairo_surface_t *resolve_notification_icon(aurade_notifications_t *notif,
     if (app_name && *app_name && notif->server && notif->server->apps) {
         desktop_app_t *app = apps_find(notif->server->apps, app_name);
         if (app && app->icon_surface) {
-            return cairo_surface_reference(app->icon_surface);
+            return aura_image_ref(app->icon_surface);
         }
     }
     return NULL;
@@ -401,37 +345,6 @@ static void nc_panel_rect(const aurade_notifications_t *notif, double *out_x, do
     if (out_y) *out_y = y;
     if (out_w) *out_w = w;
     if (out_h) *out_h = h;
-}
-
-static void nc_draw_liquid_glass_panel(cairo_t *cr, double x, double y, double w, double h,
-                                       double r, double opacity) {
-    cairo_save(cr);
-
-    draw_rounded_rect(cr, x, y, w, h, r);
-    cairo_pattern_t *bg = cairo_pattern_create_linear(x, y, x, y + h);
-    cairo_pattern_add_color_stop_rgba(bg, 0.0, 0.22, 0.20, 0.32, 0.52 * opacity);
-    cairo_pattern_add_color_stop_rgba(bg, 1.0, 0.10, 0.09, 0.18, 0.66 * opacity);
-    cairo_set_source(cr, bg);
-    cairo_fill(cr);
-    cairo_pattern_destroy(bg);
-
-    cairo_save(cr);
-    draw_rounded_rect(cr, x, y, w, h, r);
-    cairo_clip(cr);
-    double sheen_h = 120.0;
-    double gl = cairo_buffer_get_glass_light();
-    cairo_pattern_t *sheen = cairo_pattern_create_linear(x, y, x, y + sheen_h);
-    cairo_pattern_add_color_stop_rgba(sheen, 0.0, 1.0, 1.0, 1.0, 0.11 * opacity * gl);
-    cairo_pattern_add_color_stop_rgba(sheen, 0.6, 1.0, 1.0, 1.0, 0.03 * opacity * gl);
-    cairo_pattern_add_color_stop_rgba(sheen, 1.0, 1.0, 1.0, 1.0, 0.0);
-    cairo_rectangle(cr, x, y, w, sheen_h);
-    cairo_set_source(cr, sheen);
-    cairo_fill(cr);
-    cairo_pattern_destroy(sheen);
-    cairo_restore(cr);
-
-    draw_refractive_glass_rim(cr, x, y, w, h, r, 0.90 * opacity);
-    cairo_restore(cr);
 }
 
 static void nc_update_scene_nodes(aurade_notifications_t *notif) {
@@ -508,21 +421,96 @@ static int cal_days_in_month(int year, int month) {
     return d;
 }
 
-static void nc_draw_calendar_card(aurade_notifications_t *notif, cairo_t *cr, double w, double a) {
-    nc_cal_ensure_init(notif);
-    double cx = NC_CAL_X, cy = NC_CAL_Y, cw = w - 28.0, ch = NC_CAL_H;
+static void nvg_draw_wrapped_text(NVGcontext *vg, const char *text, float size,
+                                  float r, float g, float b, float a,
+                                  float x, float y, float max_w, int max_lines) {
+    if (!text || !*text || max_lines <= 0) return;
+    nvgFontFace(vg, "sans");
+    nvgFontSize(vg, size * 1.04f);
+    nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+    nvgFillColor(vg, nvgRGBAf(r, g, b, a));
+    float lineh = size * 1.32f;
+    NVGtextRow rows[4];
+    int cap = max_lines > 4 ? 4 : max_lines;
+    int nrows = nvgTextBreakLines(vg, text, NULL, max_w, rows, cap);
+    for (int i = 0; i < nrows; i++) {
+        if (i == cap - 1 && rows[i].next && *rows[i].next != '\0') {
+            char buf[256];
+            size_t len = (size_t)(rows[i].end - rows[i].start);
+            if (len >= sizeof(buf) - 4) len = sizeof(buf) - 4;
+            memcpy(buf, rows[i].start, len);
+            buf[len] = '\0';
+            nvg_draw_text_clamped(vg, buf, size, false, r, g, b, a, x, y + i * lineh + size * 0.5f, max_w);
+        } else {
+            nvgText(vg, x, y + i * lineh, rows[i].start, rows[i].end);
+        }
+    }
+}
 
-    // Subtle glass card container
-    draw_rounded_rect(cr, cx, cy, cw, ch, 16.0);
-    cairo_pattern_t *cbg = cairo_pattern_create_linear(cx, cy, cx, cy + ch);
-    cairo_pattern_add_color_stop_rgba(cbg, 0.0, 1.0, 1.0, 1.0, 0.09 * a);
-    cairo_pattern_add_color_stop_rgba(cbg, 1.0, 1.0, 1.0, 1.0, 0.04 * a);
-    cairo_set_source(cr, cbg);
-    cairo_fill_preserve(cr);
-    cairo_pattern_destroy(cbg);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14 * a);
-    cairo_set_line_width(cr, 1.0);
-    cairo_stroke(cr);
+static void nvg_draw_telegram_paper_plane(NVGcontext *vg, float cx, float cy, float size, float a) {
+    float r = size * 0.5f;
+    nvgSave(vg);
+    NVGpaint bg = nvgLinearGradient(vg, cx, cy - r, cx, cy + r,
+                                    nvgRGBAf(0.18f, 0.68f, 0.96f, a),
+                                    nvgRGBAf(0.10f, 0.52f, 0.86f, a));
+    nvgBeginPath(vg);
+    nvgCircle(vg, cx, cy, r);
+    nvgFillPaint(vg, bg);
+    nvgFill(vg);
+
+    nvgBeginPath(vg);
+    nvgMoveTo(vg, cx + r * 0.45f, cy - r * 0.36f);
+    nvgLineTo(vg, cx - r * 0.52f, cy + r * 0.02f);
+    nvgLineTo(vg, cx - r * 0.10f, cy + r * 0.16f);
+    nvgLineTo(vg, cx + r * 0.28f, cy + r * 0.42f);
+    nvgClosePath(vg);
+    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.96f * a));
+    nvgFill(vg);
+    nvgRestore(vg);
+}
+
+static void nvg_nc_draw_liquid_glass_panel(NVGcontext *vg, float x, float y, float w, float h,
+                                           float r, float opacity) {
+    nvgSave(vg);
+    NVGpaint bg = nvgLinearGradient(vg, x, y, x, y + h,
+                                    nvgRGBAf(0.22f, 0.20f, 0.32f, 0.52f * opacity),
+                                    nvgRGBAf(0.10f, 0.09f, 0.18f, 0.66f * opacity));
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, x, y, w, h, r);
+    nvgFillPaint(vg, bg);
+    nvgFill(vg);
+
+    float sheen_h = 120.0f;
+    float gl = (float)nvg_get_glass_light();
+    nvgSave(vg);
+    nvgIntersectScissor(vg, x, y, w, sheen_h);
+    NVGpaint sheen = nvgLinearGradient(vg, x, y, x, y + sheen_h,
+                                       nvgRGBAf(1.0f, 1.0f, 1.0f, 0.11f * opacity * gl),
+                                       nvgRGBAf(1.0f, 1.0f, 1.0f, 0.0f));
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, x, y, w, h, r);
+    nvgFillPaint(vg, sheen);
+    nvgFill(vg);
+    nvgRestore(vg);
+
+    nvg_draw_refractive_glass_rim(vg, x, y, w, h, r, 0.90f * opacity);
+    nvgRestore(vg);
+}
+
+static void nvg_nc_draw_calendar_card(aurade_notifications_t *notif, NVGcontext *vg, float w, float a) {
+    nc_cal_ensure_init(notif);
+    float cx = (float)NC_CAL_X, cy = (float)NC_CAL_Y, cw = w - 28.0f, ch = (float)NC_CAL_H;
+
+    NVGpaint cbg = nvgLinearGradient(vg, cx, cy, cx, cy + ch,
+                                     nvgRGBAf(1.0f, 1.0f, 1.0f, 0.09f * a),
+                                     nvgRGBAf(1.0f, 1.0f, 1.0f, 0.04f * a));
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, cx, cy, cw, ch, 16.0f);
+    nvgFillPaint(vg, cbg);
+    nvgFill(vg);
+    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f * a));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
 
     time_t now = time(NULL);
     struct tm today_tm;
@@ -540,63 +528,61 @@ static void nc_draw_calendar_card(aurade_notifications_t *notif, cairo_t *cr, do
     snprintf(title_buf, sizeof(title_buf), "%s %d",
              month_names[notif->cal_month % 12], notif->cal_year);
 
-    // Month/Year title (hoverable to jump back to Today)
-    double title_y = cy + 22.0;
+    float title_y = cy + 22.0f;
     if (notif->cal_hover_nav == 2 && !is_cur_month) {
-        draw_rounded_rect(cr, cx + 8.0, cy + 9.0, 152.0, 26.0, 8.0);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12 * a);
-        cairo_fill(cr);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, cx + 8.0f, cy + 9.0f, 152.0f, 26.0f, 8.0f);
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.12f * a));
+        nvgFill(vg);
     }
-    draw_text(cr, title_buf, NOTIF_FONT, 13.5, true,
-              1.0, 1.0, 1.0, 0.96 * a, cx + 16.0, title_y, false, true);
+    nvg_draw_text(vg, title_buf, 13.5f, true, 1.0f, 1.0f, 1.0f, 0.96f * a, cx + 16.0f, title_y, false, true);
     if (!is_cur_month) {
-        // Subtle blue dot indicating you can click title to return to Today
-        cairo_arc(cr, cx + 150.0, title_y, 3.0, 0, 2 * M_PI);
-        cairo_set_source_rgba(cr, 0.35, 0.62, 1.0, 0.90 * a);
-        cairo_fill(cr);
+        nvgBeginPath(vg);
+        nvgCircle(vg, cx + 150.0f, title_y, 3.0f);
+        nvgFillColor(vg, nvgRGBAf(0.35f, 0.62f, 1.0f, 0.90f * a));
+        nvgFill(vg);
     }
 
-    // Prev (<) and Next (>) navigation buttons
-    double prev_cx = cx + cw - 46.0, next_cx = cx + cw - 18.0, nav_cy = title_y;
+    float prev_cx = cx + cw - 46.0f, next_cx = cx + cw - 18.0f, nav_cy = title_y;
     for (int dir = -1; dir <= 1; dir += 2) {
-        double bx = (dir < 0) ? prev_cx : next_cx;
+        float bx = (dir < 0) ? prev_cx : next_cx;
         bool hov = (notif->cal_hover_nav == dir);
-        cairo_arc(cr, bx, nav_cy, 11.5, 0, 2 * M_PI);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (hov ? 0.22 : 0.08) * a);
-        cairo_fill(cr);
+        nvgBeginPath(vg);
+        nvgCircle(vg, bx, nav_cy, 11.5f);
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (hov ? 0.22f : 0.08f) * a));
+        nvgFill(vg);
 
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (hov ? 0.98 : 0.78) * a);
-        cairo_set_line_width(cr, 1.5);
-        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-        cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-        double s = (dir < 0) ? -1.0 : 1.0;
-        cairo_move_to(cr, bx - s * 2.0, nav_cy - 3.8);
-        cairo_line_to(cr, bx + s * 2.2, nav_cy);
-        cairo_line_to(cr, bx - s * 2.0, nav_cy + 3.8);
-        cairo_stroke(cr);
+        float s = (dir < 0) ? -1.0f : 1.0f;
+        nvgBeginPath(vg);
+        nvgMoveTo(vg, bx - s * 2.0f, nav_cy - 3.8f);
+        nvgLineTo(vg, bx + s * 2.2f, nav_cy);
+        nvgLineTo(vg, bx - s * 2.0f, nav_cy + 3.8f);
+        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (hov ? 0.98f : 0.78f) * a));
+        nvgStrokeWidth(vg, 1.5f);
+        nvgLineCap(vg, NVG_ROUND);
+        nvgLineJoin(vg, NVG_ROUND);
+        nvgStroke(vg);
     }
 
-    // Hairline divider inside calendar card
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.08 * a);
-    cairo_set_line_width(cr, 1.0);
-    cairo_move_to(cr, cx + 12.0, cy + 40.0);
-    cairo_line_to(cr, cx + cw - 12.0, cy + 40.0);
-    cairo_stroke(cr);
+    nvgBeginPath(vg);
+    nvgMoveTo(vg, cx + 12.0f, cy + 40.0f);
+    nvgLineTo(vg, cx + cw - 12.0f, cy + 40.0f);
+    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.08f * a));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
 
-    // Weekday headers (Monday-first)
     static const char *wdays[7] = { "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
-    double grid_x = cx + 10.0;
-    double cell_w = (cw - 20.0) / 7.0;
-    double wday_y = cy + 54.0;
+    float grid_x = cx + 10.0f;
+    float cell_w = (cw - 20.0f) / 7.0f;
+    float wday_y = cy + 54.0f;
     for (int c = 0; c < 7; c++) {
         bool wknd = (c >= 5);
-        draw_text(cr, wdays[c], NOTIF_FONT, 10.5, true,
-                  wknd ? 0.80 : 1.0, wknd ? 0.82 : 1.0, 1.0,
-                  (wknd ? 0.45 : 0.56) * a,
-                  grid_x + (c + 0.5) * cell_w, wday_y, true, true);
+        nvg_draw_text(vg, wdays[c], 10.5f, true,
+                      wknd ? 0.80f : 1.0f, wknd ? 0.82f : 1.0f, 1.0f,
+                      (wknd ? 0.45f : 0.56f) * a,
+                      grid_x + (c + 0.5f) * cell_w, wday_y, true, true);
     }
 
-    // First day of displayed month (Monday = 0 .. Sunday = 6)
     struct tm first_tm = {0};
     first_tm.tm_year = notif->cal_year - 1900;
     first_tm.tm_mon = notif->cal_month;
@@ -606,13 +592,13 @@ static void nc_draw_calendar_card(aurade_notifications_t *notif, cairo_t *cr, do
     int days_cur = cal_days_in_month(notif->cal_year, notif->cal_month);
     int days_prev = cal_days_in_month(notif->cal_year, notif->cal_month - 1);
 
-    double grid_y = cy + 74.0;
-    double row_h = 23.0;
+    float grid_y = cy + 74.0f;
+    float row_h = 23.0f;
     for (int cell = 0; cell < 42; cell++) {
         int r = cell / 7;
         int c = cell % 7;
-        double dcx = grid_x + (c + 0.5) * cell_w;
-        double dcy = grid_y + r * row_h;
+        float dcx = grid_x + (c + 0.5f) * cell_w;
+        float dcy = grid_y + r * row_h;
 
         int day_num;
         bool in_month = true;
@@ -631,258 +617,219 @@ static void nc_draw_calendar_card(aurade_notifications_t *notif, cairo_t *cr, do
         snprintf(dstr, sizeof(dstr), "%d", day_num);
 
         if (is_today) {
-            // Soft luminous glow behind Today pill
-            cairo_pattern_t *glow = cairo_pattern_create_radial(dcx, dcy, 2.0, dcx, dcy, 15.0);
-            cairo_pattern_add_color_stop_rgba(glow, 0.0, 0.30, 0.58, 1.0, 0.55 * a);
-            cairo_pattern_add_color_stop_rgba(glow, 1.0, 0.30, 0.58, 1.0, 0.0);
-            cairo_arc(cr, dcx, dcy, 15.0, 0, 2 * M_PI);
-            cairo_set_source(cr, glow);
-            cairo_fill(cr);
-            cairo_pattern_destroy(glow);
+            NVGpaint glow = nvgRadialGradient(vg, dcx, dcy, 2.0f, 15.0f,
+                                              nvgRGBAf(0.30f, 0.58f, 1.0f, 0.55f * a),
+                                              nvgRGBAf(0.30f, 0.58f, 1.0f, 0.0f));
+            nvgBeginPath(vg);
+            nvgCircle(vg, dcx, dcy, 15.0f);
+            nvgFillPaint(vg, glow);
+            nvgFill(vg);
 
-            cairo_arc(cr, dcx, dcy, 10.5, 0, 2 * M_PI);
-            cairo_set_source_rgba(cr, 0.28, 0.56, 1.0, 0.96 * a);
-            cairo_fill(cr);
+            nvgBeginPath(vg);
+            nvgCircle(vg, dcx, dcy, 10.5f);
+            nvgFillColor(vg, nvgRGBAf(0.28f, 0.56f, 1.0f, 0.96f * a));
+            nvgFill(vg);
 
-            draw_text(cr, dstr, NOTIF_FONT, 11.5, true,
-                      1.0, 1.0, 1.0, 1.0 * a, dcx, dcy, true, true);
+            nvg_draw_text(vg, dstr, 11.5f, true, 1.0f, 1.0f, 1.0f, a, dcx, dcy, true, true);
         } else {
             bool wknd = (c >= 5);
-            double alpha = in_month ? (wknd ? 0.68 : 0.90) : 0.24;
-            draw_text(cr, dstr, NOTIF_FONT, 11.2, false,
-                      1.0, 1.0, 1.0, alpha * a, dcx, dcy, true, true);
+            float alpha = in_month ? (wknd ? 0.68f : 0.90f) : 0.24f;
+            nvg_draw_text(vg, dstr, 11.2f, false, 1.0f, 1.0f, 1.0f, alpha * a, dcx, dcy, true, true);
         }
     }
 }
 
 static void notifications_nc_render(aurade_notifications_t *notif) {
-    if (!notif || !notif->nc_buffer || !notif->nc_buffer->cr) return;
-    cairo_t *cr = notif->nc_buffer->cr;
-    cairo_buffer_clear(notif->nc_buffer);
+    if (!notif) return;
 
     if (notif->nc_progress <= 0.002) {
         nc_update_scene_nodes(notif);
         return;
     }
 
-    double w = NOTIF_CENTER_W;
-    double h = notif->nc_panel_h > 0 ? (double)notif->nc_panel_h : 500.0;
-    double a = notif->nc_progress;
-    if (a > 1.0) a = 1.0;
-
-    glass_element_t gnc = notif->server ? notif->server->config.glass_notification_center : (glass_element_t){ 0.84, 1.0, true };
-    bool liquid = gnc.liquid_glass;
-    double op_scale = gnc.opacity / 0.84;
-
-    if (liquid) {
-        nc_draw_liquid_glass_panel(cr, 0.0, 0.0, w, h, 20.0, a * op_scale);
-    } else {
-        draw_glass_panel(cr, 0.0, 0.0, w, h, 20.0, 0.12, 0.13, 0.17, gnc.opacity * a);
-    }
-
-    if (notif->nc_show_calendar) {
-        nc_draw_calendar_card(notif, cr, w, a);
-    }
-
-    double y_off = nc_content_y_off(notif);
-
-    // Header
-    draw_text(cr, "Notifications", NOTIF_FONT, 15.0, true,
-              1.0, 1.0, 1.0, 0.95 * a, 18.0, y_off + 27.0, false, true);
-
-    if (notif->history_count > 0) {
-        double btn_w = 70.0, btn_h = 24.0;
-        double btn_x = w - btn_w - 16.0, btn_y = y_off + 15.0;
-        draw_rounded_rect(cr, btn_x, btn_y, btn_w, btn_h, 12.0);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (notif->nc_clear_hover ? 0.24 : 0.13) * a);
-        cairo_fill(cr);
-        draw_text(cr, "Clear All", NOTIF_FONT, 11.0, true,
-                  1.0, 1.0, 1.0, 0.90 * a,
-                  btn_x + btn_w / 2.0, btn_y + btn_h / 2.0, true, true);
-    }
-
-    // Subtle horizontal-fade divider
-    cairo_pattern_t *div_pat = cairo_pattern_create_linear(16.0, 0, w - 16.0, 0);
-    cairo_pattern_add_color_stop_rgba(div_pat, 0.0, 1.0, 1.0, 1.0, 0.0);
-    cairo_pattern_add_color_stop_rgba(div_pat, 0.15, 1.0, 1.0, 1.0, 0.14 * a);
-    cairo_pattern_add_color_stop_rgba(div_pat, 0.85, 1.0, 1.0, 1.0, 0.14 * a);
-    cairo_pattern_add_color_stop_rgba(div_pat, 1.0, 1.0, 1.0, 1.0, 0.0);
-    cairo_set_source(cr, div_pat);
-    cairo_set_line_width(cr, 1.0);
-    cairo_move_to(cr, 16.0, y_off + 50.0);
-    cairo_line_to(cr, w - 16.0, y_off + 50.0);
-    cairo_stroke(cr);
-    cairo_pattern_destroy(div_pat);
-
-    double list_top = y_off + 58.0;
-    double list_h = h - list_top - 14.0;
-
-    if (notif->history_count == 0) {
-        notif->nc_max_scroll = 0.0;
-        notif->nc_scroll_y = 0.0;
-
-        double ecx = w / 2.0;
-        double ecy = list_top + list_h * 0.42;
-        if (list_h >= 120.0) {
-            // Frosted circular bell badge
-            cairo_arc(cr, ecx, ecy - 22.0, 22.0, 0, 2 * M_PI);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.07 * a);
-            cairo_fill_preserve(cr);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.13 * a);
-            cairo_set_line_width(cr, 1.0);
-            cairo_stroke(cr);
-
-            // Minimal vector bell glyph
-            cairo_save(cr);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.46 * a);
-            cairo_set_line_width(cr, 1.6);
-            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-            cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-            double bx = ecx, by = ecy - 22.0;
-            cairo_arc(cr, bx, by - 2.0, 6.2, M_PI, 2 * M_PI);
-            cairo_line_to(cr, bx + 7.5, by + 5.2);
-            cairo_line_to(cr, bx - 7.5, by + 5.2);
-            cairo_close_path(cr);
-            cairo_stroke(cr);
-            cairo_arc(cr, bx, by + 7.6, 1.7, 0, M_PI);
-            cairo_stroke(cr);
-            cairo_restore(cr);
-
-            draw_text(cr, "No Notifications", NOTIF_FONT, 13.5, true,
-                      1.0, 1.0, 1.0, 0.62 * a, ecx, ecy + 16.0, true, true);
-            draw_text(cr, "You're all caught up", NOTIF_FONT, 11.0, false,
-                      1.0, 1.0, 1.0, 0.36 * a, ecx, ecy + 34.0, true, true);
-        } else {
-            draw_text(cr, "No Notifications", NOTIF_FONT, 13.0, false,
-                      1.0, 1.0, 1.0, 0.48 * a, ecx, ecy, true, true);
+    if (nvg_renderer_available() && notif->nc_nvg_buf && notif->nc_scene_buffer) {
+        int bw = (int)NOTIF_CENTER_W;
+        int bh = notif->nc_panel_h > 0 ? notif->nc_panel_h : 500;
+        if (notif->nc_nvg_buf->width != bw || notif->nc_nvg_buf->height != bh) {
+            nvg_buffer_resize(notif->nc_nvg_buf, bw, bh);
         }
+        NVGcontext *vg = nvg_buffer_begin(notif->nc_nvg_buf);
+        if (vg) {
+            float w = (float)bw;
+            float h = (float)bh;
+            float a = (float)(notif->nc_progress > 1.0 ? 1.0 : notif->nc_progress);
 
-        cairo_buffer_apply_to_scene(notif->nc_buffer, notif->nc_scene_buffer);
-        nc_update_scene_nodes(notif);
-        return;
-    }
+            glass_element_t gnc = notif->server ? notif->server->config.glass_notification_center : (glass_element_t){ 0.84, 1.0, true };
+            bool liquid = gnc.liquid_glass;
+            float op_scale = (float)(gnc.opacity / 0.84);
 
-    // Compute layout heights and max scroll
-    double cur_y = 0.0;
-    for (int i = 0; i < notif->history_count; i++) {
-        notif_history_item_t *hi = &notif->history[i];
-        double ch = hi->body[0] ? (strlen(hi->body) > 60 ? 92.0 : 80.0) : 70.0;
-        hi->card_y = cur_y;
-        hi->card_h = ch;
-        cur_y += ch + 10.0;
-    }
-    double total_h = cur_y > 0.0 ? cur_y - 10.0 : 0.0;
-    notif->nc_max_scroll = total_h > list_h ? (total_h - list_h) : 0.0;
-    if (notif->nc_scroll_y < 0.0) notif->nc_scroll_y = 0.0;
-    if (notif->nc_scroll_y > notif->nc_max_scroll) notif->nc_scroll_y = notif->nc_max_scroll;
-
-    cairo_save(cr);
-    cairo_rectangle(cr, 8.0, list_top, w - 16.0, list_h);
-    cairo_clip(cr);
-
-    for (int i = 0; i < notif->history_count; i++) {
-        notif_history_item_t *hi = &notif->history[i];
-        double cx = 14.0;
-        double cy = list_top + hi->card_y - notif->nc_scroll_y;
-        double cw = w - 28.0;
-        double ch = hi->card_h;
-
-        if (cy + ch < list_top || cy > list_top + list_h) continue;
-
-        // Card container
-        draw_rounded_rect(cr, cx, cy, cw, ch, 14.0);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (hi->hover ? 0.14 : 0.08) * a);
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12 * a);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-
-        // App icon
-        double icon_cx = cx + 20.0;
-        double icon_cy = cy + 16.0;
-        if (hi->icon_surface) {
-            int sw = cairo_image_surface_get_width(hi->icon_surface);
-            int sh = cairo_image_surface_get_height(hi->icon_surface);
-            if (sw > 0 && sh > 0) {
-                cairo_save(cr);
-                cairo_translate(cr, icon_cx - 9.0, icon_cy - 9.0);
-                cairo_scale(cr, 18.0 / sw, 18.0 / sh);
-                cairo_set_source_surface(cr, hi->icon_surface, 0, 0);
-                cairo_paint_with_alpha(cr, a);
-                cairo_restore(cr);
+            if (liquid) {
+                nvg_nc_draw_liquid_glass_panel(vg, 0.0f, 0.0f, w, h, 20.0f, a * op_scale);
+            } else {
+                nvg_draw_glass_panel(vg, 0.0f, 0.0f, w, h, 20.0f, 0.12f, 0.13f, 0.17f, (float)gnc.opacity * a);
             }
-        } else {
-            cairo_arc(cr, icon_cx, icon_cy, 8.0, 0, 2 * M_PI);
-            cairo_set_source_rgba(cr, 0.35, 0.65, 1.0, 0.85 * a);
-            cairo_fill(cr);
-        }
 
-        // App name + timestamp
-        draw_text(cr, hi->app_name, NOTIF_FONT, 10.5, true,
-                  1.0, 1.0, 1.0, 0.65 * a, cx + 34.0, icon_cy, false, true);
+            if (notif->nc_show_calendar) {
+                nvg_nc_draw_calendar_card(notif, vg, w, a);
+            }
 
-        if (hi->time_str[0]) {
-            draw_text(cr, hi->time_str, NOTIF_FONT, 10.0, false,
-                      1.0, 1.0, 1.0, 0.45 * a, cx + cw - 34.0, icon_cy, true, true);
-        }
+            float y_off = (float)nc_content_y_off(notif);
+            nvg_draw_text(vg, "Notifications", 15.0f, true, 1.0f, 1.0f, 1.0f, 0.95f * a, 18.0f, y_off + 27.0f, false, true);
 
-        // Close button (on hover)
-        if (hi->hover || hi->close_hover) {
-            double bx = cx + cw - 16.0;
-            double by = icon_cy;
-            cairo_arc(cr, bx, by, 8.5, 0, 2 * M_PI);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (hi->close_hover ? 0.28 : 0.14) * a);
-            cairo_fill(cr);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.90 * a);
-            cairo_set_line_width(cr, 1.3);
-            cairo_move_to(cr, bx - 3.0, by - 3.0);
-            cairo_line_to(cr, bx + 3.0, by + 3.0);
-            cairo_move_to(cr, bx + 3.0, by - 3.0);
-            cairo_line_to(cr, bx - 3.0, by + 3.0);
-            cairo_stroke(cr);
-        }
+            if (notif->history_count > 0) {
+                float btn_w = 70.0f, btn_h = 24.0f;
+                float btn_x = w - btn_w - 16.0f, btn_y = y_off + 15.0f;
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, btn_x, btn_y, btn_w, btn_h, 12.0f);
+                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (notif->nc_clear_hover ? 0.24f : 0.13f) * a));
+                nvgFill(vg);
+                nvg_draw_text(vg, "Clear All", 11.0f, true, 1.0f, 1.0f, 1.0f, 0.90f * a,
+                              btn_x + btn_w * 0.5f, btn_y + btn_h * 0.5f, true, true);
+            }
 
-        // Summary & body
-        PangoLayout *layout = pango_cairo_create_layout(cr);
-        PangoFontDescription *desc = pango_font_description_from_string(NOTIF_FONT " Bold 11");
-        pango_layout_set_font_description(layout, desc);
-        pango_layout_set_text(layout, hi->summary[0] ? hi->summary : hi->app_name, -1);
-        pango_layout_set_width(layout, (int)((cw - 32.0) * PANGO_SCALE));
-        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.96 * a);
-        cairo_move_to(cr, cx + 16.0, cy + 29.0);
-        pango_cairo_show_layout(cr, layout);
-        pango_font_description_free(desc);
-        g_object_unref(layout);
+            // Divider
+            nvgBeginPath(vg);
+            nvgMoveTo(vg, 24.0f, y_off + 50.0f);
+            nvgLineTo(vg, w - 24.0f, y_off + 50.0f);
+            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f * a));
+            nvgStrokeWidth(vg, 1.0f);
+            nvgStroke(vg);
 
-        if (hi->body[0]) {
-            PangoLayout *bl = pango_cairo_create_layout(cr);
-            PangoFontDescription *bdesc = pango_font_description_from_string(NOTIF_FONT " 10");
-            pango_layout_set_font_description(bl, bdesc);
-            pango_layout_set_text(bl, hi->body, -1);
-            pango_layout_set_width(bl, (int)((cw - 32.0) * PANGO_SCALE));
-            pango_layout_set_height(bl, (int)((ch - 50.0) * PANGO_SCALE));
-            pango_layout_set_wrap(bl, PANGO_WRAP_WORD_CHAR);
-            pango_layout_set_ellipsize(bl, PANGO_ELLIPSIZE_END);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.78 * a);
-            cairo_move_to(cr, cx + 16.0, cy + 48.0);
-            pango_cairo_show_layout(cr, bl);
-            pango_font_description_free(bdesc);
-            g_object_unref(bl);
+            float list_top = y_off + 58.0f;
+            float list_h = h - list_top - 14.0f;
+
+            if (notif->history_count == 0) {
+                notif->nc_max_scroll = 0.0;
+                notif->nc_scroll_y = 0.0;
+                float ecx = w * 0.5f;
+                float ecy = list_top + list_h * 0.42f;
+                if (list_h >= 120.0f) {
+                    nvgBeginPath(vg);
+                    nvgCircle(vg, ecx, ecy - 22.0f, 22.0f);
+                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.07f * a));
+                    nvgFill(vg);
+                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.13f * a));
+                    nvgStrokeWidth(vg, 1.0f);
+                    nvgStroke(vg);
+
+                    float bx = ecx, by = ecy - 22.0f;
+                    nvgBeginPath(vg);
+                    nvgArc(vg, bx, by - 2.0f, 6.2f, (float)M_PI, (float)(2.0 * M_PI), NVG_CW);
+                    nvgLineTo(vg, bx + 7.5f, by + 5.2f);
+                    nvgLineTo(vg, bx - 7.5f, by + 5.2f);
+                    nvgClosePath(vg);
+                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.46f * a));
+                    nvgStrokeWidth(vg, 1.6f);
+                    nvgLineCap(vg, NVG_ROUND);
+                    nvgLineJoin(vg, NVG_ROUND);
+                    nvgStroke(vg);
+
+                    nvgBeginPath(vg);
+                    nvgArc(vg, bx, by + 7.6f, 1.7f, 0.0f, (float)M_PI, NVG_CW);
+                    nvgStroke(vg);
+
+                    nvg_draw_text(vg, "No Notifications", 13.5f, true, 1.0f, 1.0f, 1.0f, 0.62f * a, ecx, ecy + 16.0f, true, true);
+                    nvg_draw_text(vg, "You're all caught up", 11.0f, false, 1.0f, 1.0f, 1.0f, 0.36f * a, ecx, ecy + 34.0f, true, true);
+                } else {
+                    nvg_draw_text(vg, "No Notifications", 13.0f, false, 1.0f, 1.0f, 1.0f, 0.48f * a, ecx, ecy, true, true);
+                }
+            } else {
+                double cur_y = 0.0;
+                for (int i = 0; i < notif->history_count; i++) {
+                    notif_history_item_t *hi = &notif->history[i];
+                    double ch = hi->body[0] ? (strlen(hi->body) > 60 ? 92.0 : 80.0) : 70.0;
+                    hi->card_y = cur_y;
+                    hi->card_h = ch;
+                    cur_y += ch + 10.0;
+                }
+                double total_h = cur_y > 0.0 ? cur_y - 10.0 : 0.0;
+                notif->nc_max_scroll = total_h > list_h ? (total_h - list_h) : 0.0;
+                if (notif->nc_scroll_y < 0.0) notif->nc_scroll_y = 0.0;
+                if (notif->nc_scroll_y > notif->nc_max_scroll) notif->nc_scroll_y = notif->nc_max_scroll;
+
+                nvgSave(vg);
+                nvgScissor(vg, 8.0f, list_top, w - 16.0f, list_h);
+
+                for (int i = 0; i < notif->history_count; i++) {
+                    notif_history_item_t *hi = &notif->history[i];
+                    float cx = 14.0f;
+                    float cy = list_top + (float)(hi->card_y - notif->nc_scroll_y);
+                    float cw = w - 28.0f;
+                    float ch = (float)hi->card_h;
+
+                    if (cy + ch < list_top || cy > list_top + list_h) continue;
+
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, cx, cy, cw, ch, 14.0f);
+                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (hi->hover ? 0.14f : 0.08f) * a));
+                    nvgFill(vg);
+                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.12f * a));
+                    nvgStrokeWidth(vg, 1.0f);
+                    nvgStroke(vg);
+
+                    float icon_cx = cx + 20.0f;
+                    float icon_cy = cy + 16.0f;
+                    int img = hi->icon_surface ? nvg_image_from_aura(vg, hi->icon_surface) : 0;
+                    if (img > 0) {
+                        NVGpaint ip = nvgImagePattern(vg, icon_cx - 9.0f, icon_cy - 9.0f, 18.0f, 18.0f, 0.0f, img, a);
+                        nvgBeginPath(vg);
+                        nvgRoundedRect(vg, icon_cx - 9.0f, icon_cy - 9.0f, 18.0f, 18.0f, 4.0f);
+                        nvgFillPaint(vg, ip);
+                        nvgFill(vg);
+                    } else {
+                        nvgBeginPath(vg);
+                        nvgCircle(vg, icon_cx, icon_cy, 8.0f);
+                        nvgFillColor(vg, nvgRGBAf(0.35f, 0.65f, 1.0f, 0.85f * a));
+                        nvgFill(vg);
+                    }
+
+                    nvg_draw_text_clamped(vg, hi->app_name, 10.5f, true, 1.0f, 1.0f, 1.0f, 0.65f * a,
+                                          cx + 34.0f, icon_cy, cw - 92.0f);
+                    if (hi->time_str[0]) {
+                        nvg_draw_text(vg, hi->time_str, 10.0f, false, 1.0f, 1.0f, 1.0f, 0.45f * a,
+                                      cx + cw - 34.0f, icon_cy, true, true);
+                    }
+
+                    if (hi->hover || hi->close_hover) {
+                        float bx = cx + cw - 16.0f;
+                        float by = icon_cy;
+                        nvgBeginPath(vg);
+                        nvgCircle(vg, bx, by, 8.5f);
+                        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (hi->close_hover ? 0.28f : 0.14f) * a));
+                        nvgFill(vg);
+                        nvgBeginPath(vg);
+                        nvgMoveTo(vg, bx - 3.0f, by - 3.0f);
+                        nvgLineTo(vg, bx + 3.0f, by + 3.0f);
+                        nvgMoveTo(vg, bx + 3.0f, by - 3.0f);
+                        nvgLineTo(vg, bx - 3.0f, by + 3.0f);
+                        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.90f * a));
+                        nvgStrokeWidth(vg, 1.3f);
+                        nvgStroke(vg);
+                    }
+
+                    nvg_draw_text_clamped(vg, hi->summary[0] ? hi->summary : hi->app_name,
+                                          11.5f, true, 1.0f, 1.0f, 1.0f, 0.96f * a,
+                                          cx + 16.0f, cy + 36.0f, cw - 32.0f);
+                    if (hi->body[0]) {
+                        nvg_draw_wrapped_text(vg, hi->body, 10.5f, 1.0f, 1.0f, 1.0f, 0.78f * a,
+                                              cx + 16.0f, cy + 48.0f, cw - 32.0f, 2);
+                    }
+                }
+                nvgRestore(vg);
+            }
+
+            nvg_buffer_end(notif->nc_nvg_buf, notif->nc_scene_buffer);
+            nc_update_scene_nodes(notif);
+            return;
         }
     }
-
-    cairo_restore(cr);
-
-    cairo_buffer_apply_to_scene(notif->nc_buffer, notif->nc_scene_buffer);
-    nc_update_scene_nodes(notif);
 }
 
 static void nc_history_push(aurade_notifications_t *notif, const notification_item_t *item) {
     if (!notif || !item) return;
     if (notif->history_count >= NOTIF_HISTORY_MAX) {
         if (notif->history[NOTIF_HISTORY_MAX - 1].icon_surface) {
-            cairo_surface_destroy(notif->history[NOTIF_HISTORY_MAX - 1].icon_surface);
+            aura_image_unref(notif->history[NOTIF_HISTORY_MAX - 1].icon_surface);
             notif->history[NOTIF_HISTORY_MAX - 1].icon_surface = NULL;
         }
         notif->history_count = NOTIF_HISTORY_MAX - 1;
@@ -900,7 +847,7 @@ static void nc_history_push(aurade_notifications_t *notif, const notification_it
     snprintf(hi->summary, sizeof(hi->summary), "%s", item->summary);
     snprintf(hi->body, sizeof(hi->body), "%s", item->body);
     if (item->icon_surface) {
-        hi->icon_surface = cairo_surface_reference(item->icon_surface);
+        hi->icon_surface = aura_image_ref(item->icon_surface);
     }
     time_t now = time(NULL);
     struct tm tm;
@@ -927,7 +874,7 @@ static void notifications_add(aurade_notifications_t *notif, const notif_cmd_t *
         if (notif->count >= NOTIF_MAX_VISIBLE) {
             emit_signal_closed(notif, notif->items[0].id, 1);
             if (notif->items[0].icon_surface) {
-                cairo_surface_destroy(notif->items[0].icon_surface);
+                aura_image_unref(notif->items[0].icon_surface);
                 notif->items[0].icon_surface = NULL;
             }
             for (int i = 0; i < notif->count - 1; i++) {
@@ -941,7 +888,7 @@ static void notifications_add(aurade_notifications_t *notif, const notif_cmd_t *
 
     notification_item_t *item = &notif->items[target_idx];
     if (item->icon_surface) {
-        cairo_surface_destroy(item->icon_surface);
+        aura_image_unref(item->icon_surface);
         item->icon_surface = NULL;
     }
 
@@ -1013,8 +960,10 @@ aurade_notifications_t *notifications_create(aurade_server_t *server) {
     notif->next_id = 1;
     notif->hovered_index = -1;
 
-    notif->buffer = cairo_buffer_create(NOTIF_BUFFER_W, NOTIF_BUFFER_H);
-    notif->scene_buffer = wlr_scene_buffer_create(server->overlay_tree, &notif->buffer->base);
+    if (nvg_renderer_available()) {
+        notif->nvg_buf = nvg_buffer_create(NOTIF_BUFFER_W, NOTIF_BUFFER_H);
+    }
+    notif->scene_buffer = wlr_scene_buffer_create(server->overlay_tree, NULL);
 
     int pos_x = notif->screen_width - NOTIF_BUFFER_W - 8;
     int pos_y = 36;
@@ -1030,8 +979,10 @@ aurade_notifications_t *notifications_create(aurade_server_t *server) {
     }
 
     notif->nc_panel_h = nc_compute_panel_h(notif->screen_height);
-    notif->nc_buffer = cairo_buffer_create((int)NOTIF_CENTER_W, notif->nc_panel_h);
-    notif->nc_scene_buffer = wlr_scene_buffer_create(server->overlay_tree, &notif->nc_buffer->base);
+    if (nvg_renderer_available()) {
+        notif->nc_nvg_buf = nvg_buffer_create((int)NOTIF_CENTER_W, notif->nc_panel_h);
+    }
+    notif->nc_scene_buffer = wlr_scene_buffer_create(server->overlay_tree, NULL);
     if (notif->nc_scene_buffer) {
         wlr_scene_node_set_enabled(&notif->nc_scene_buffer->node, false);
     }
@@ -1087,7 +1038,7 @@ void notifications_destroy(aurade_notifications_t *notif) {
 
     for (int i = 0; i < notif->count; i++) {
         if (notif->items[i].icon_surface) {
-            cairo_surface_destroy(notif->items[i].icon_surface);
+            aura_image_unref(notif->items[i].icon_surface);
             notif->items[i].icon_surface = NULL;
         }
     }
@@ -1101,7 +1052,7 @@ void notifications_destroy(aurade_notifications_t *notif) {
 
     for (int i = 0; i < notif->history_count; i++) {
         if (notif->history[i].icon_surface) {
-            cairo_surface_destroy(notif->history[i].icon_surface);
+            aura_image_unref(notif->history[i].icon_surface);
             notif->history[i].icon_surface = NULL;
         }
     }
@@ -1109,12 +1060,14 @@ void notifications_destroy(aurade_notifications_t *notif) {
         wlr_scene_node_destroy(&notif->nc_blur_node->node);
         notif->nc_blur_node = NULL;
     }
-    if (notif->nc_buffer) {
-        wlr_buffer_drop(&notif->nc_buffer->base);
+    if (notif->nc_nvg_buf) {
+        nvg_buffer_destroy(notif->nc_nvg_buf);
+        notif->nc_nvg_buf = NULL;
     }
 
-    if (notif->buffer) {
-        wlr_buffer_drop(&notif->buffer->base);
+    if (notif->nvg_buf) {
+        nvg_buffer_destroy(notif->nvg_buf);
+        notif->nvg_buf = NULL;
     }
     free(notif);
 }
@@ -1133,11 +1086,8 @@ void notifications_resize(aurade_notifications_t *notif, int width, int height) 
     int new_h = nc_compute_panel_h(height);
     if (new_h != notif->nc_panel_h && notif->nc_scene_buffer) {
         notif->nc_panel_h = new_h;
-        cairo_buffer_t *nb = cairo_buffer_create((int)NOTIF_CENTER_W, new_h);
-        if (nb) {
-            wlr_scene_buffer_set_buffer(notif->nc_scene_buffer, &nb->base);
-            if (notif->nc_buffer) wlr_buffer_drop(&notif->nc_buffer->base);
-            notif->nc_buffer = nb;
+        if (notif->nc_nvg_buf) {
+            nvg_buffer_resize(notif->nc_nvg_buf, (int)NOTIF_CENTER_W, new_h);
         }
     }
     if (notif->nc_progress > 0.002) {
@@ -1246,7 +1196,7 @@ void notifications_tick(aurade_notifications_t *notif, double dt) {
             if (item->slide_progress <= 0.0 || item->alpha <= 0.0) {
                 emit_signal_closed(notif, item->id, 1);
                 if (item->icon_surface) {
-                    cairo_surface_destroy(item->icon_surface);
+                    aura_image_unref(item->icon_surface);
                     item->icon_surface = NULL;
                 }
                 for (int j = i; j < notif->count - 1; j++) {
@@ -1284,9 +1234,7 @@ void notifications_tick(aurade_notifications_t *notif, double dt) {
 }
 
 void notifications_render(aurade_notifications_t *notif) {
-    if (!notif || !notif->buffer || !notif->buffer->cr) return;
-    cairo_t *cr = notif->buffer->cr;
-    cairo_buffer_clear(notif->buffer);
+    if (!notif) return;
 
     if (notif->count <= 0) {
         for (int i = 0; i < NOTIF_MAX_VISIBLE; i++) {
@@ -1297,195 +1245,159 @@ void notifications_render(aurade_notifications_t *notif) {
         if (notif->scene_buffer) {
             wlr_scene_node_set_enabled(&notif->scene_buffer->node, false);
         }
-        cairo_buffer_apply_to_scene(notif->buffer, notif->scene_buffer);
         return;
     }
 
-    int pos_x = notif->screen_width - NOTIF_BUFFER_W - 8;
-    int pos_y = 36;
-    glass_element_t gn = notif->server ? notif->server->config.glass_notifications : (glass_element_t){ 0.88, 1.0, true };
-    bool blur_enabled = (gn.blur > 0.01 || gn.liquid_glass);
+    if (nvg_renderer_available() && notif->nvg_buf && notif->scene_buffer) {
+        NVGcontext *vg = nvg_buffer_begin(notif->nvg_buf);
+        if (vg) {
+            int pos_x = notif->screen_width - NOTIF_BUFFER_W - 8;
+            int pos_y = 36;
+            glass_element_t gn = notif->server ? notif->server->config.glass_notifications : (glass_element_t){ 0.88, 1.0, true };
+            bool blur_enabled = (gn.blur > 0.01 || gn.liquid_glass);
 
-    double cur_y = 10.0;
-    for (int i = 0; i < notif->count; i++) {
-        notification_item_t *item = &notif->items[i];
+            double cur_y = 10.0;
+            for (int i = 0; i < notif->count; i++) {
+                notification_item_t *item = &notif->items[i];
 
-        double slide_off = (1.0 - item->slide_progress) * 360.0;
-        double cx = NOTIF_PAD_X + slide_off;
-        double cy = cur_y;
-        double cw = NOTIF_CARD_W;
+                double slide_off = (1.0 - item->slide_progress) * 360.0;
+                float cx = (float)(NOTIF_PAD_X + slide_off);
+                float cy = (float)cur_y;
+                float cw = (float)NOTIF_CARD_W;
+                double ch_d = 76.0;
+                if (item->body[0] != '\0') {
+                    ch_d = strlen(item->body) > 60 ? 94.0 : 82.0;
+                }
+                float ch = (float)ch_d;
+                item->card_y = cur_y;
+                item->card_h = ch_d;
 
-        // Determine height based on body text length
-        double ch = 76.0;
-        if (item->body[0] != '\0') {
-            ch = strlen(item->body) > 60 ? 94.0 : 82.0;
-        }
-        item->card_y = cy;
-        item->card_h = ch;
+                float a = (float)item->alpha;
+                if (a < 0.0f) a = 0.0f;
+                if (a > 1.0f) a = 1.0f;
 
-        double a = item->alpha;
-        if (a < 0.0) a = 0.0;
-        if (a > 1.0) a = 1.0;
+                if (i < NOTIF_MAX_VISIBLE && notif->blur_nodes[i]) {
+                    if (blur_enabled && a > 0.05f && item->slide_progress > 0.05) {
+                        int bx = pos_x + (int)lround(cx);
+                        int by = pos_y + (int)lround(cy);
+                        wlr_scene_blur_set_size(notif->blur_nodes[i], (int)lround(cw), (int)lround(ch));
+                        wlr_scene_blur_set_corner_radius(notif->blur_nodes[i], 16);
+                        wlr_scene_node_set_position(&notif->blur_nodes[i]->node, bx, by);
+                        wlr_scene_blur_set_alpha(notif->blur_nodes[i], a);
+                        wlr_scene_blur_set_liquid_glass(notif->blur_nodes[i], gn.liquid_glass);
+                        wlr_scene_blur_set_strength(notif->blur_nodes[i], (float)gn.blur);
+                        wlr_scene_node_set_enabled(&notif->blur_nodes[i]->node, true);
+                        wlr_scene_node_place_below(&notif->blur_nodes[i]->node, &notif->scene_buffer->node);
+                    } else {
+                        wlr_scene_node_set_enabled(&notif->blur_nodes[i]->node, false);
+                    }
+                }
 
-        if (i < NOTIF_MAX_VISIBLE && notif->blur_nodes[i]) {
-            if (blur_enabled && a > 0.05 && item->slide_progress > 0.05) {
-                int bx = pos_x + (int)lround(cx);
-                int by = pos_y + (int)lround(cy);
-                int bw = (int)lround(cw);
-                int bh = (int)lround(ch);
-                wlr_scene_blur_set_size(notif->blur_nodes[i], bw, bh);
-                wlr_scene_blur_set_corner_radius(notif->blur_nodes[i], 16);
-                wlr_scene_node_set_position(&notif->blur_nodes[i]->node, bx, by);
-                wlr_scene_blur_set_alpha(notif->blur_nodes[i], (float)a);
-                wlr_scene_blur_set_liquid_glass(notif->blur_nodes[i], gn.liquid_glass);
-                wlr_scene_blur_set_strength(notif->blur_nodes[i], (float)gn.blur);
-                wlr_scene_node_set_enabled(&notif->blur_nodes[i]->node, true);
-                wlr_scene_node_place_below(&notif->blur_nodes[i]->node, &notif->scene_buffer->node);
-            } else {
-                wlr_scene_node_set_enabled(&notif->blur_nodes[i]->node, false);
+                nvg_draw_drop_shadow(vg, cx, cy, cw, ch, 16.0f, 14.0f, 0.45f * a);
+                nvg_draw_glass_panel(vg, cx, cy, cw, ch, 16.0f, 0.12f, 0.13f, 0.17f, (float)gn.opacity * a);
+
+                float header_icon_cx = cx + 22.0f;
+                float header_icon_cy = cy + 17.0f;
+                float header_icon_size = 18.0f;
+
+                bool is_telegram = strcasestr(item->app_name, "telegram") != NULL ||
+                                   strcasestr(item->app_icon, "telegram") != NULL;
+                int img = item->icon_surface ? nvg_image_from_aura(vg, item->icon_surface) : 0;
+
+                if (is_telegram) {
+                    nvg_draw_telegram_paper_plane(vg, header_icon_cx, header_icon_cy, header_icon_size, a);
+                } else if (img > 0) {
+                    NVGpaint ip = nvgImagePattern(vg, header_icon_cx - header_icon_size * 0.5f,
+                                                  header_icon_cy - header_icon_size * 0.5f,
+                                                  header_icon_size, header_icon_size, 0.0f, img, a);
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, header_icon_cx - header_icon_size * 0.5f,
+                                   header_icon_cy - header_icon_size * 0.5f,
+                                   header_icon_size, header_icon_size, 4.0f);
+                    nvgFillPaint(vg, ip);
+                    nvgFill(vg);
+                } else {
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, header_icon_cx - header_icon_size * 0.5f,
+                                   header_icon_cy - header_icon_size * 0.5f,
+                                   header_icon_size, header_icon_size, 4.5f);
+                    nvgFillColor(vg, nvgRGBAf(0.32f, 0.48f, 0.86f, 0.90f * a));
+                    nvgFill(vg);
+                }
+
+                nvg_draw_text_clamped(vg, item->app_name, 11.5f, true, 0.88f, 0.90f, 0.95f, 0.92f * a,
+                                      cx + 38.0f, cy + 17.0f, cw - 102.0f);
+                nvg_draw_text(vg, "now", 10.5f, false, 0.65f, 0.68f, 0.75f, 0.75f * a,
+                              cx + cw - 36.0f, cy + 17.0f, true, true);
+
+                float close_x = cx + cw - 18.0f;
+                float close_y = cy + 17.0f;
+                if (item->close_hover) {
+                    nvgBeginPath(vg);
+                    nvgCircle(vg, close_x, close_y, 9.0f);
+                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.22f * a));
+                    nvgFill(vg);
+                }
+                nvgBeginPath(vg);
+                nvgMoveTo(vg, close_x - 3.2f, close_y - 3.2f);
+                nvgLineTo(vg, close_x + 3.2f, close_y + 3.2f);
+                nvgMoveTo(vg, close_x + 3.2f, close_y - 3.2f);
+                nvgLineTo(vg, close_x - 3.2f, close_y + 3.2f);
+                nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (item->close_hover ? 1.0f : 0.65f) * a));
+                nvgStrokeWidth(vg, 1.4f);
+                nvgLineCap(vg, NVG_ROUND);
+                nvgStroke(vg);
+
+                float avatar_cx = cx + 32.0f;
+                float avatar_cy = cy + 48.0f;
+                float avatar_sz = 34.0f;
+
+                if (img > 0) {
+                    NVGpaint ip = nvgImagePattern(vg, avatar_cx - avatar_sz * 0.5f,
+                                                  avatar_cy - avatar_sz * 0.5f,
+                                                  avatar_sz, avatar_sz, 0.0f, img, a);
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, avatar_cx - avatar_sz * 0.5f,
+                                   avatar_cy - avatar_sz * 0.5f,
+                                   avatar_sz, avatar_sz, 8.0f);
+                    nvgFillPaint(vg, ip);
+                    nvgFill(vg);
+                } else if (is_telegram) {
+                    nvg_draw_telegram_paper_plane(vg, avatar_cx, avatar_cy, avatar_sz, a);
+                } else {
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, avatar_cx - avatar_sz * 0.5f,
+                                   avatar_cy - avatar_sz * 0.5f,
+                                   avatar_sz, avatar_sz, 8.0f);
+                    nvgFillColor(vg, nvgRGBAf(0.22f, 0.24f, 0.32f, 0.95f * a));
+                    nvgFill(vg);
+                    char initial[2] = { item->summary[0] ? item->summary[0] : (item->app_name[0] ? item->app_name[0] : 'N'), '\0' };
+                    nvg_draw_text(vg, initial, 15.0f, true, 1.0f, 1.0f, 1.0f, 0.95f * a, avatar_cx, avatar_cy, true, true);
+                }
+
+                float text_x = cx + 58.0f;
+                nvg_draw_text_clamped(vg, item->summary[0] ? item->summary : item->app_name,
+                                      13.0f, true, 1.0f, 1.0f, 1.0f, 0.98f * a,
+                                      text_x, cy + 39.0f, cw - 72.0f);
+                if (item->body[0] != '\0') {
+                    nvg_draw_wrapped_text(vg, item->body, 11.5f, 0.88f, 0.90f, 0.94f, 0.88f * a,
+                                          text_x, cy + 49.0f, cw - 72.0f, 2);
+                }
+
+                cur_y += ch_d + NOTIF_GAP;
+                if (cur_y > NOTIF_BUFFER_H - 90.0) break;
             }
-        }
 
-        cairo_save(cr);
-
-        // Multi-layered soft drop shadow
-        draw_drop_shadow(cr, cx, cy, cw, ch, 16.0, 14.0, 0.45 * a);
-
-        // Frosted glass panel with specular top rim
-        draw_glass_panel(cr, cx, cy, cw, ch, 16.0, 0.12, 0.13, 0.17, gn.opacity * a);
-
-        // --- Header row: Small App Icon + App Name + Timestamp + Close button ---
-        double header_icon_cx = cx + 22.0;
-        double header_icon_cy = cy + 17.0;
-        double header_icon_size = 18.0;
-
-        bool is_telegram = strcasestr(item->app_name, "telegram") != NULL ||
-                           strcasestr(item->app_icon, "telegram") != NULL;
-
-        if (is_telegram) {
-            draw_telegram_paper_plane(cr, header_icon_cx, header_icon_cy, header_icon_size);
-        } else if (item->icon_surface) {
-            int iw = cairo_image_surface_get_width(item->icon_surface);
-            int ih = cairo_image_surface_get_height(item->icon_surface);
-            if (iw > 0 && ih > 0) {
-                cairo_save(cr);
-                draw_rounded_rect(cr, header_icon_cx - header_icon_size / 2.0,
-                                  header_icon_cy - header_icon_size / 2.0,
-                                  header_icon_size, header_icon_size, 4.0);
-                cairo_clip(cr);
-                cairo_translate(cr, header_icon_cx - header_icon_size / 2.0,
-                                header_icon_cy - header_icon_size / 2.0);
-                cairo_scale(cr, header_icon_size / iw, header_icon_size / ih);
-                cairo_set_source_surface(cr, item->icon_surface, 0, 0);
-                cairo_paint_with_alpha(cr, a);
-                cairo_restore(cr);
+            for (int i = notif->count; i < NOTIF_MAX_VISIBLE; i++) {
+                if (notif->blur_nodes[i]) {
+                    wlr_scene_node_set_enabled(&notif->blur_nodes[i]->node, false);
+                }
             }
-        } else {
-            // Generic squircle app badge
-            draw_rounded_rect(cr, header_icon_cx - header_icon_size / 2.0,
-                              header_icon_cy - header_icon_size / 2.0,
-                              header_icon_size, header_icon_size, 4.5);
-            cairo_set_source_rgba(cr, 0.32, 0.48, 0.86, 0.90 * a);
-            cairo_fill(cr);
-        }
 
-        // App Name (Header)
-        draw_text(cr, item->app_name, NOTIF_FONT, 11.5, true,
-                  0.88, 0.90, 0.95, 0.92 * a,
-                  cx + 38.0, cy + 17.0, false, true);
-
-        // "now" relative time
-        draw_text(cr, "now", NOTIF_FONT, 10.5, false,
-                  0.65, 0.68, 0.75, 0.75 * a,
-                  cx + cw - 36.0, cy + 17.0, true, true);
-
-        // Close button '✕'
-        double close_x = cx + cw - 18.0;
-        double close_y = cy + 17.0;
-        if (item->close_hover) {
-            cairo_arc(cr, close_x, close_y, 9.0, 0, 2 * M_PI);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22 * a);
-            cairo_fill(cr);
-        }
-        draw_text(cr, "✕", NOTIF_FONT, 9.0, true,
-                  1.0, 1.0, 1.0, (item->close_hover ? 1.0 : 0.65) * a,
-                  close_x, close_y, true, true);
-
-        // --- Content Row: Avatar/Large Icon + Summary + Body ---
-        double avatar_cx = cx + 32.0;
-        double avatar_cy = cy + 48.0;
-        double avatar_sz = 34.0;
-
-        if (item->icon_surface) {
-            int iw = cairo_image_surface_get_width(item->icon_surface);
-            int ih = cairo_image_surface_get_height(item->icon_surface);
-            if (iw > 0 && ih > 0) {
-                cairo_save(cr);
-                draw_rounded_rect(cr, avatar_cx - avatar_sz / 2.0,
-                                  avatar_cy - avatar_sz / 2.0,
-                                  avatar_sz, avatar_sz, 8.0);
-                cairo_clip(cr);
-                cairo_translate(cr, avatar_cx - avatar_sz / 2.0,
-                                avatar_cy - avatar_sz / 2.0);
-                cairo_scale(cr, avatar_sz / iw, avatar_sz / ih);
-                cairo_set_source_surface(cr, item->icon_surface, 0, 0);
-                cairo_paint_with_alpha(cr, a);
-                cairo_restore(cr);
-            }
-        } else if (is_telegram) {
-            draw_telegram_paper_plane(cr, avatar_cx, avatar_cy, avatar_sz);
-        } else {
-            draw_rounded_rect(cr, avatar_cx - avatar_sz / 2.0,
-                              avatar_cy - avatar_sz / 2.0,
-                              avatar_sz, avatar_sz, 8.0);
-            cairo_set_source_rgba(cr, 0.22, 0.24, 0.32, 0.95 * a);
-            cairo_fill(cr);
-            char initial[2] = { item->summary[0] ? item->summary[0] : (item->app_name[0] ? item->app_name[0] : 'N'), '\0' };
-            draw_text(cr, initial, NOTIF_FONT, 15.0, true,
-                      1.0, 1.0, 1.0, 0.95 * a, avatar_cx, avatar_cy, true, true);
-        }
-
-        // Summary (Title / Sender)
-        double text_x = cx + 58.0;
-        draw_text(cr, item->summary[0] ? item->summary : item->app_name,
-                  NOTIF_FONT, 13.0, true,
-                  1.0, 1.0, 1.0, 0.98 * a,
-                  text_x, cy + 39.0, false, true);
-
-        // Body message text
-        if (item->body[0] != '\0') {
-            PangoLayout *layout = pango_cairo_create_layout(cr);
-            PangoFontDescription *desc = pango_font_description_new();
-            pango_font_description_set_family(desc, NOTIF_FONT);
-            pango_font_description_set_absolute_size(desc, 11.5 * PANGO_SCALE);
-            pango_font_description_set_weight(desc, PANGO_WEIGHT_NORMAL);
-            pango_layout_set_font_description(layout, desc);
-            pango_layout_set_width(layout, (cw - 72.0) * PANGO_SCALE);
-            pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-            pango_layout_set_height(layout, 38 * PANGO_SCALE);
-            pango_layout_set_text(layout, item->body, -1);
-
-            cairo_set_source_rgba(cr, 0.88, 0.90, 0.94, 0.88 * a);
-            cairo_move_to(cr, text_x, cy + 49.0);
-            pango_cairo_show_layout(cr, layout);
-
-            pango_font_description_free(desc);
-            g_object_unref(layout);
-        }
-
-        cairo_restore(cr);
-
-        cur_y += ch + NOTIF_GAP;
-        if (cur_y > NOTIF_BUFFER_H - 90.0) break;
-    }
-
-    for (int i = notif->count; i < NOTIF_MAX_VISIBLE; i++) {
-        if (notif->blur_nodes[i]) {
-            wlr_scene_node_set_enabled(&notif->blur_nodes[i]->node, false);
+            nvg_buffer_end(notif->nvg_buf, notif->scene_buffer);
+            return;
         }
     }
-
-    cairo_buffer_apply_to_scene(notif->buffer, notif->scene_buffer);
 }
 
 bool notifications_pointer_owns(aurade_notifications_t *notif, double x, double y) {
@@ -1701,7 +1613,7 @@ static bool nc_handle_click(aurade_notifications_t *notif, double mouse_x, doubl
         if (lx >= btn_x && lx <= btn_x + btn_w && ly >= btn_y && ly <= btn_y + btn_h) {
             for (int i = 0; i < notif->history_count; i++) {
                 if (notif->history[i].icon_surface) {
-                    cairo_surface_destroy(notif->history[i].icon_surface);
+                    aura_image_unref(notif->history[i].icon_surface);
                     notif->history[i].icon_surface = NULL;
                 }
             }
@@ -1729,7 +1641,7 @@ static bool nc_handle_click(aurade_notifications_t *notif, double mouse_x, doubl
                 double by = cy + 16.0;
                 if (hypot(lx - bx, ly - by) <= 14.0) {
                     if (hi->icon_surface) {
-                        cairo_surface_destroy(hi->icon_surface);
+                        aura_image_unref(hi->icon_surface);
                         hi->icon_surface = NULL;
                     }
                     for (int j = i; j < notif->history_count - 1; j++) {

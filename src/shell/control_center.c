@@ -109,8 +109,8 @@ static cc_color_t cc_fade(cc_color_t c, double k) {
     return c;
 }
 
-static void cc_set(cairo_t *cr, cc_color_t c) {
-    cairo_set_source_rgba(cr, c.r, c.g, c.b, c.a);
+static inline NVGcolor cc_nvg(cc_color_t c) {
+    return nvgRGBAf((float)c.r, (float)c.g, (float)c.b, (float)c.a);
 }
 
 /* "#RRGGBB" (or "#RGB") -> components in [0,1]. */
@@ -406,673 +406,6 @@ static inline bool cc_sub_hit(double x, double y, cc_sub_rect_t r) {
     return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
 }
 
-static void draw_circle(cairo_t *cr, double cx, double cy, double r) {
-    cairo_new_path(cr);
-    cairo_arc(cr, cx, cy, r, 0, 2.0 * M_PI);
-}
-
-static void cc_card(cairo_t *cr, cc_rect_t r, cc_color_t fill, cc_color_t border) {
-    draw_rounded_rect(cr, r.x, r.y, r.w, r.h, CC_CARD_RADIUS);
-
-    // 1. Crystal-clear translucent glass body fill
-    cairo_pattern_t *g = cairo_pattern_create_linear(r.x, r.y, r.x, r.y + r.h);
-    double top_a = fill.a * 0.85;
-    double bot_a = fill.a * 1.05;
-    if (bot_a > 1.0) bot_a = 1.0;
-    double tr = fill.r * 1.12 > 1.0 ? 1.0 : fill.r * 1.12;
-    double tg = fill.g * 1.12 > 1.0 ? 1.0 : fill.g * 1.12;
-    double tb = fill.b * 1.16 > 1.0 ? 1.0 : fill.b * 1.16;
-    cairo_pattern_add_color_stop_rgba(g, 0.0, tr, tg, tb, top_a);
-    cairo_pattern_add_color_stop_rgba(g, 1.0, fill.r * 0.90, fill.g * 0.90, fill.b * 0.92, bot_a);
-    cairo_set_source(cr, g);
-    cairo_fill(cr);
-    cairo_pattern_destroy(g);
-
-    // 2. Caustic surface sheen across top 35% of card
-    if (r.h > 10.0) {
-        cairo_save(cr);
-        draw_rounded_rect(cr, r.x, r.y, r.w, r.h, CC_CARD_RADIUS);
-        cairo_clip(cr);
-        double sheen_h = r.h * 0.35;
-        if (sheen_h > 36.0) sheen_h = 36.0;
-        cairo_pattern_t *sheen = cairo_pattern_create_linear(r.x, r.y, r.x, r.y + sheen_h);
-        cairo_pattern_add_color_stop_rgba(sheen, 0.0, 1.0, 1.0, 1.0, 0.16 * border.a);
-        cairo_pattern_add_color_stop_rgba(sheen, 0.60, 1.0, 1.0, 1.0, 0.04 * border.a);
-        cairo_pattern_add_color_stop_rgba(sheen, 1.0, 1.0, 1.0, 1.0, 0.0);
-        cairo_rectangle(cr, r.x, r.y, r.w, sheen_h);
-        cairo_set_source(cr, sheen);
-        cairo_fill(cr);
-        cairo_pattern_destroy(sheen);
-        cairo_restore(cr);
-    }
-
-    // 3. Liquid Glass Refractive Edge Cushion ("заломлення світла по сторонах")
-    double edge_a = border.a * 2.2;
-    if (edge_a > 1.0) edge_a = 1.0;
-    if (edge_a < 0.28) edge_a = 0.28;
-    draw_refractive_glass_rim(cr, r.x, r.y, r.w, r.h, CC_CARD_RADIUS, edge_a);
-}
-
-static void __attribute__((unused)) cc_card_gradient(cairo_t *cr, cc_rect_t r, cc_color_t top, cc_color_t bottom) {
-    draw_rounded_rect(cr, r.x, r.y, r.w, r.h, CC_CARD_RADIUS);
-    cairo_pattern_t *g = cairo_pattern_create_linear(r.x, r.y, r.x, r.y + r.h);
-    cairo_pattern_add_color_stop_rgba(g, 0.0, top.r, top.g, top.b, top.a);
-    cairo_pattern_add_color_stop_rgba(g, 1.0, bottom.r, bottom.g, bottom.b, bottom.a);
-    cairo_set_source(cr, g);
-    cairo_fill(cr);
-    cairo_pattern_destroy(g);
-}
-
-static void cc_text_at(cairo_t *cr, const char *text, double size, bool bold,
-                       cc_color_t color, double x, double y, bool center_x,
-                       bool center_y) {
-    if (!text || !*text) return;
-    draw_text(cr, text, CC_FONT, size, bold, color.r, color.g, color.b, color.a,
-              x, y, center_x, center_y);
-}
-
-static double cc_text_w(cairo_t *cr, const char *text, double size, bool bold) {
-    return text_width(cr, text, CC_FONT, size, bold);
-}
-
-/* Single-line text truncated with a typographic ellipsis. */
-static void cc_text_fit(cairo_t *cr, const char *text, double size, bool bold,
-                        cc_color_t color, double x, double y, double max_w) {
-    if (!text || !*text) return;
-    if (cc_text_w(cr, text, size, bold) <= max_w) {
-        cc_text_at(cr, text, size, bold, color, x, y, false, true);
-        return;
-    }
-
-    char buf[256];
-    snprintf(buf, sizeof(buf), "%s", text);
-    size_t len = strlen(buf);
-    while (len > 0) {
-        do {
-            len--;
-        } while (len > 0 && ((unsigned char)buf[len] & 0xC0) == 0x80);
-        buf[len] = '\0';
-
-        char candidate[260];
-        snprintf(candidate, sizeof(candidate), "%s…", buf);
-        if (cc_text_w(cr, candidate, size, bold) <= max_w) {
-            cc_text_at(cr, candidate, size, bold, color, x, y, false, true);
-            return;
-        }
-    }
-}
-
-static void cc_icon(cairo_t *cr, cc_icon_kind_t kind, double cx, double cy, double size,
-                    cc_color_t color) {
-    cairo_new_path(cr);
-    draw_icon_tint(color.r, color.g, color.b);
-    switch (kind) {
-        case CC_ICON_WIFI:            draw_wifi_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_BLUETOOTH:       draw_bluetooth_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_HOTSPOT:         draw_hotspot_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_MOON:            draw_moon_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_DND:             draw_half_circle_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_SUN:             draw_sun_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_SPEAKER:         draw_speaker_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_AURA_CONNECT:    draw_aura_connect_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_SCREEN_KEYBOARD: draw_screen_keyboard_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_DISPLAY_BADGE:   draw_display_badge_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_AIRPLAY_AUDIO:  draw_airplay_audio_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_USER_PROFILE:   draw_user_profile_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_ACCESSIBILITY:  draw_accessibility_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_GEAR:           draw_gear_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_SLIDERS:        draw_sliders_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_NOTE:           draw_music_note_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_PLAY:           draw_play_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_PAUSE:          draw_pause_icon(cr, cx, cy, size, color.a); break;
-        case CC_ICON_PREV:           draw_skip_icon(cr, cx, cy, size, -1, color.a); break;
-        case CC_ICON_NEXT:           draw_skip_icon(cr, cx, cy, size, 1, color.a); break;
-    }
-    draw_icon_tint(1.0, 1.0, 1.0);
-    cairo_new_path(cr);
-}
-
-// ---------------------------------------------------------------------------
-// Panel chrome
-// ---------------------------------------------------------------------------
-
-static void cc_draw_panel(cairo_t *cr, double w, double h, const cc_theme_t *t,
-                          const aurade_control_center_t *cc) {
-    (void)cc;
-    cairo_save(cr);
-
-    // 1. Refractive gradient panel fill (crystal clear liquid glass)
-    draw_rounded_rect(cr, 0.0, 0.0, w, h, CC_RADIUS);
-    cairo_pattern_t *g = cairo_pattern_create_linear(0, 0, 0, h);
-    cairo_pattern_add_color_stop_rgba(g, 0.0, t->panel_top.r, t->panel_top.g,
-                                      t->panel_top.b, t->panel_top.a);
-    cairo_pattern_add_color_stop_rgba(g, 1.0, t->panel_bottom.r, t->panel_bottom.g,
-                                      t->panel_bottom.b, t->panel_bottom.a);
-    cairo_set_source(cr, g);
-    cairo_fill(cr);
-    cairo_pattern_destroy(g);
-
-    // 2. Caustic surface sheen across top 35% of panel
-    cairo_save(cr);
-    draw_rounded_rect(cr, 0.0, 0.0, w, h, CC_RADIUS);
-    cairo_clip(cr);
-    double sheen_h = h * 0.35;
-    if (sheen_h > 90.0) sheen_h = 90.0;
-    cairo_pattern_t *sheen = cairo_pattern_create_linear(0, 0, 0, sheen_h);
-    cairo_pattern_add_color_stop_rgba(sheen, 0.0, 1.0, 1.0, 1.0, (t->dark ? 0.14 : 0.28) * 0.20);
-    cairo_pattern_add_color_stop_rgba(sheen, 0.60, 1.0, 1.0, 1.0, (t->dark ? 0.04 : 0.08) * 0.20);
-    cairo_pattern_add_color_stop_rgba(sheen, 1.0, 1.0, 1.0, 1.0, 0.0);
-    cairo_rectangle(cr, 0, 0, w, sheen_h);
-    cairo_set_source(cr, sheen);
-    cairo_fill(cr);
-    cairo_pattern_destroy(sheen);
-    cairo_restore(cr);
-
-    // 3. Liquid Glass Refractive Edge Cushion ("заломлення світла по сторонах")
-    draw_refractive_glass_rim(cr, 0.0, 0.0, w, h, CC_RADIUS, t->dark ? 0.55 : 0.85);
-
-    cairo_restore(cr);
-}
-
-// ---------------------------------------------------------------------------
-// Modules
-// ---------------------------------------------------------------------------
-
-static const char *cc_wifi_status(const aurade_control_center_t *cc) {
-    if (!cc->wifi_available) return "Unavailable";
-    if (!cc->wifi_enabled) return "Off";
-    if (cc->wifi_connecting && cc->connecting_ssid[0]) return "Connecting…";
-    if (cc->wifi_ssid[0]) return cc->wifi_ssid;
-    return "Not Connected";
-}
-
-static const char *cc_bluetooth_status(const aurade_control_center_t *cc) {
-    if (!cc->bluetooth_available) return "Unavailable";
-    if (!cc->bluetooth_enabled) return "Off";
-    if (cc->bt_connecting) return cc->bt_disconnecting ? "Disconnecting…" : "Connecting…";
-    if (cc->bluetooth_device[0]) return cc->bluetooth_device;
-    return "On";
-}
-
-static const char *cc_hotspot_status(const aurade_control_center_t *cc) {
-    if (!cc->hotspot_available) return "Unavailable";
-    if (cc->hotspot_enabled) return "On";
-    return "Off";
-}
-
-static void cc_draw_spinner(cairo_t *cr, double cx, double cy, double r,
-                            double phase, cc_color_t col) {
-    cairo_save(cr);
-    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-    cairo_set_line_width(cr, 1.6);
-    const int spokes = 8;
-    for (int i = 0; i < spokes; i++) {
-        double angle = (2.0 * M_PI * i) / spokes + phase;
-        double fade = (double)((i + 1)) / (double)spokes;
-        double alpha = col.a * (0.18 + 0.82 * fade * fade);
-        cairo_set_source_rgba(cr, col.r, col.g, col.b, alpha);
-        double r0 = r * 0.44;
-        double r1 = r * 0.96;
-        cairo_move_to(cr, cx + cos(angle) * r0, cy + sin(angle) * r0);
-        cairo_line_to(cr, cx + cos(angle) * r1, cy + sin(angle) * r1);
-        cairo_stroke(cr);
-    }
-    cairo_restore(cr);
-}
-
-static void cc_draw_chevron(cairo_t *cr, double cx, double cy, cc_color_t color) {
-    cairo_save(cr);
-    cc_set(cr, color);
-    cairo_set_line_width(cr, 1.5);
-    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-    cairo_move_to(cr, cx - 2.5, cy - 4.5);
-    cairo_line_to(cr, cx + 2.0, cy);
-    cairo_line_to(cr, cx - 2.5, cy + 4.5);
-    cairo_stroke(cr);
-    cairo_restore(cr);
-}
-
-static void cc_draw_connectivity_item(cairo_t *cr, cc_rect_t row, cc_rect_t badge,
-                                      const cc_theme_t *t, cc_icon_kind_t icon,
-                                      const char *title, const char *status,
-                                      bool enabled, bool available, bool busy, double spinner_phase,
-                                      bool row_hover, bool badge_hover, bool pressed) {
-    (void)badge_hover;
-    if (row_hover || pressed) {
-        cairo_save(cr);
-        draw_rounded_rect(cr, row.x + 3.0, row.y + 2.0, row.w - 6.0, row.h - 4.0, 10.0);
-        cc_set(cr, pressed ? t->card_pressed : t->card_hover);
-        cairo_fill(cr);
-        cairo_restore(cr);
-    }
-
-    // Badge circle
-    draw_circle(cr, badge.x + badge.w / 2.0, badge.y + badge.h / 2.0, badge.w / 2.0);
-    if (!available) {
-        cc_set(cr, cc_fade(t->badge_off, 0.55));
-    } else if (enabled) {
-        cc_set(cr, t->accent_blue);
-    } else {
-        cc_set(cr, t->badge_off);
-    }
-    cairo_fill(cr);
-
-    if (enabled) {
-        cairo_new_path(cr);
-        cairo_arc(cr, badge.x + badge.w / 2.0, badge.y + badge.h / 2.0, badge.w / 2.0 - 0.5, 0, 2.0 * M_PI);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.35);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-    } else {
-        draw_refractive_glass_rim(cr, badge.x, badge.y, badge.w, badge.h, badge.w / 2.0, 0.38);
-    }
-
-    // Badge glyph
-    cc_color_t glyph;
-    if (!available) {
-        glyph = cc_fade(t->text_faint, 0.8);
-    } else if (enabled) {
-        glyph = cc_rgba(1.0, 1.0, 1.0, 1.0);
-    } else {
-        glyph = t->badge_off_glyph;
-    }
-    cc_icon(cr, icon, badge.x + badge.w / 2.0, badge.y + badge.h / 2.0, 15.0, glyph);
-
-    // Text labels
-    double tx = badge.x + badge.w + 10.0;
-    double max_w = row.x + row.w - tx - 18.0;
-    cc_color_t title_color = available ? t->text : cc_fade(t->text, 0.45);
-    cc_color_t status_color = busy ? cc_rgba(0.82, 0.85, 0.90, 0.94) : (available ? t->text_dim : cc_fade(t->text_dim, 0.55));
-
-    cc_text_fit(cr, title, 12.0, true, title_color, tx, row.y + row.h / 2.0 - 7.0, max_w);
-    cc_text_fit(cr, status, 10.0, false, status_color, tx, row.y + row.h / 2.0 + 8.0, max_w);
-
-    // Spinner when connecting/disconnecting, otherwise chevron disclosure indicator
-    if (busy) {
-        cc_draw_spinner(cr, row.x + row.w - 13.0, row.y + row.h / 2.0, 6.0, spinner_phase, cc_rgba(0.82, 0.85, 0.90, 0.94));
-    } else {
-        cc_draw_chevron(cr, row.x + row.w - 12.0, row.y + row.h / 2.0, cc_fade(t->text_dim, 0.7));
-    }
-}
-
-static void cc_draw_connectivity(cairo_t *cr, const cc_layout_t *L, const cc_theme_t *t,
-                                 const aurade_control_center_t *cc) {
-    cc_rect_t r = L->conn;
-    cc_card(cr, r, t->card, t->card_border);
-
-    // Wi-Fi
-    cc_draw_connectivity_item(cr, L->wifi_row, L->wifi_badge, t, CC_ICON_WIFI,
-                              "Wi-Fi", cc_wifi_status(cc),
-                              cc->wifi_enabled, cc->wifi_available,
-                              cc->wifi_connecting, cc->spinner_phase,
-                              cc->hover == CC_MODULE_WIFI,
-                              cc->hover == CC_MODULE_WIFI_TOGGLE,
-                              cc->pressed == CC_MODULE_WIFI || cc->pressed == CC_MODULE_WIFI_TOGGLE);
-
-    // Bluetooth
-    cc_draw_connectivity_item(cr, L->bt_row, L->bt_badge, t, CC_ICON_BLUETOOTH,
-                              "Bluetooth", cc_bluetooth_status(cc),
-                              cc->bluetooth_enabled, cc->bluetooth_available,
-                              cc->bt_connecting, cc->spinner_phase,
-                              cc->hover == CC_MODULE_BLUETOOTH,
-                              cc->hover == CC_MODULE_BLUETOOTH_TOGGLE,
-                              cc->pressed == CC_MODULE_BLUETOOTH || cc->pressed == CC_MODULE_BLUETOOTH_TOGGLE);
-
-    // Hotspot
-    cc_draw_connectivity_item(cr, L->hotspot_row, L->hotspot_badge, t, CC_ICON_HOTSPOT,
-                              "Hotspot", cc_hotspot_status(cc),
-                              cc->hotspot_enabled, cc->hotspot_available,
-                              false, cc->spinner_phase,
-                              cc->hover == CC_MODULE_HOTSPOT,
-                              cc->hover == CC_MODULE_HOTSPOT,
-                              cc->pressed == CC_MODULE_HOTSPOT);
-
-    // Dividers
-    cairo_set_line_width(cr, 1.0);
-    cc_set(cr, t->divider);
-    cairo_move_to(cr, r.x + 12.0, L->bt_row.y);
-    cairo_line_to(cr, r.x + r.w - 12.0, L->bt_row.y);
-    cairo_stroke(cr);
-
-    cairo_move_to(cr, r.x + 12.0, L->hotspot_row.y);
-    cairo_line_to(cr, r.x + r.w - 12.0, L->hotspot_row.y);
-    cairo_stroke(cr);
-}
-
-static void cc_draw_focus(cairo_t *cr, const cc_layout_t *L, const cc_theme_t *t,
-                          const aurade_control_center_t *cc) {
-    cc_rect_t r = L->focus;
-    bool on = cc->dnd_enabled && cc->dnd_available;
-    bool hovered = cc->hover == CC_MODULE_FOCUS;
-    bool pressed = cc->pressed == CC_MODULE_FOCUS;
-
-    cc_card(cr, r, hovered ? t->card_hover : (pressed ? t->card_pressed : t->card), t->card_border);
-
-    // Badge circle
-    cc_rect_t b = L->focus_badge;
-    draw_circle(cr, b.x + b.w / 2.0, b.y + b.h / 2.0, b.w / 2.0);
-    if (on) {
-        cc_set(cr, t->accent_blue);
-    } else {
-        cc_set(cr, t->badge_off);
-    }
-    cairo_fill(cr);
-
-    if (on) {
-        cairo_new_path(cr);
-        cairo_arc(cr, b.x + b.w / 2.0, b.y + b.h / 2.0, b.w / 2.0 - 0.5, 0, 2.0 * M_PI);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.35);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-    } else {
-        draw_refractive_glass_rim(cr, b.x, b.y, b.w, b.h, b.w / 2.0, 0.38);
-    }
-
-    // Badge glyph
-    cc_color_t glyph = on ? cc_rgba(1.0, 1.0, 1.0, 1.0) : t->badge_off_glyph;
-    cc_icon(cr, CC_ICON_MOON, b.x + b.w / 2.0, b.y + b.h / 2.0, 15.0, glyph);
-
-    // Text labels
-    double tx = b.x + b.w + 10.0;
-    double max_w = r.x + r.w - tx - 12.0;
-    cc_text_fit(cr, "Do Not Disturb", 12.0, true, t->text, tx, r.y + r.h / 2.0 - 7.0, max_w);
-    cc_text_fit(cr, on ? "On" : "Off", 10.0, false, t->text_dim, tx, r.y + r.h / 2.0 + 8.0, max_w);
-}
-
-static void cc_draw_action_tiles(cairo_t *cr, const cc_layout_t *L, const cc_theme_t *t,
-                                 const aurade_control_center_t *cc) {
-    // 1. Aura Connect tile (dummy)
-    cc_rect_t act = L->aura_connect_tile;
-    bool ac_hov = cc->hover == CC_MODULE_AURA_CONNECT;
-    bool ac_pre = cc->pressed == CC_MODULE_AURA_CONNECT;
-    cc_card(cr, act, ac_hov ? t->card_hover : (ac_pre ? t->card_pressed : t->card), t->card_border);
-
-    // Circular badge on top
-    cc_rect_t ac_b = L->aura_connect_badge;
-    draw_circle(cr, ac_b.x + ac_b.w / 2.0, ac_b.y + ac_b.h / 2.0, ac_b.w / 2.0);
-    if (cc->aura_connect_enabled) {
-        cc_set(cr, t->accent_blue);
-    } else {
-        cc_set(cr, t->badge_off);
-    }
-    cairo_fill(cr);
-
-    if (cc->aura_connect_enabled) {
-        cairo_new_path(cr);
-        cairo_arc(cr, ac_b.x + ac_b.w / 2.0, ac_b.y + ac_b.h / 2.0, ac_b.w / 2.0 - 0.5, 0, 2.0 * M_PI);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.35);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-    } else {
-        draw_refractive_glass_rim(cr, ac_b.x, ac_b.y, ac_b.w, ac_b.h, ac_b.w / 2.0, 0.38);
-    }
-
-    cc_color_t ac_glyph = cc->aura_connect_enabled ? cc_rgba(1.0, 1.0, 1.0, 1.0) : t->badge_off_glyph;
-    cc_icon(cr, CC_ICON_AURA_CONNECT, ac_b.x + ac_b.w / 2.0, ac_b.y + ac_b.h / 2.0, 16.0, ac_glyph);
-
-    // Label below
-    cc_text_at(cr, "Aura", 10.0, true, t->text, act.x + act.w / 2.0, act.y + 56.0, true, true);
-    cc_text_at(cr, "Connect", 10.0, true, t->text, act.x + act.w / 2.0, act.y + 70.0, true, true);
-
-    // 2. Screen Keyboard tile (dummy)
-    cc_rect_t skt = L->screen_kbd_tile;
-    bool sk_hov = cc->hover == CC_MODULE_SCREEN_KEYBOARD;
-    bool sk_pre = cc->pressed == CC_MODULE_SCREEN_KEYBOARD;
-    cc_card(cr, skt, sk_hov ? t->card_hover : (sk_pre ? t->card_pressed : t->card), t->card_border);
-
-    // Circular badge on top
-    cc_rect_t sk_b = L->screen_kbd_badge;
-    draw_circle(cr, sk_b.x + sk_b.w / 2.0, sk_b.y + sk_b.h / 2.0, sk_b.w / 2.0);
-    if (cc->screen_keyboard_enabled) {
-        cc_set(cr, t->accent_blue);
-    } else {
-        cc_set(cr, t->badge_off);
-    }
-    cairo_fill(cr);
-
-    if (cc->screen_keyboard_enabled) {
-        cairo_new_path(cr);
-        cairo_arc(cr, sk_b.x + sk_b.w / 2.0, sk_b.y + sk_b.h / 2.0, sk_b.w / 2.0 - 0.5, 0, 2.0 * M_PI);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.35);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-    } else {
-        draw_refractive_glass_rim(cr, sk_b.x, sk_b.y, sk_b.w, sk_b.h, sk_b.w / 2.0, 0.38);
-    }
-
-    cc_color_t sk_glyph = cc->screen_keyboard_enabled ? cc_rgba(1.0, 1.0, 1.0, 1.0) : t->badge_off_glyph;
-    cc_icon(cr, CC_ICON_SCREEN_KEYBOARD, sk_b.x + sk_b.w / 2.0, sk_b.y + sk_b.h / 2.0, 16.0, sk_glyph);
-
-    // Label below
-    cc_text_at(cr, "Screen", 10.0, true, t->text, skt.x + skt.w / 2.0, skt.y + 56.0, true, true);
-    cc_text_at(cr, "Keyboard", 10.0, true, t->text, skt.x + skt.w / 2.0, skt.y + 70.0, true, true);
-}
-
-static void cc_draw_slider_card(cairo_t *cr, cc_rect_t r, cc_rect_t tr, cc_rect_t det,
-                                const cc_theme_t *t, cc_icon_kind_t slider_icon,
-                                cc_icon_kind_t detail_icon, const char *title,
-                                double value, bool muted, bool available,
-                                bool slider_hov, bool slider_pre,
-                                bool det_hov, bool det_pre) {
-    (void)slider_hov;
-    (void)slider_pre;
-    cc_card(cr, r, t->card, t->card_border);
-
-    // Title at top left
-    cc_text_at(cr, title, 12.0, true, t->text, r.x + 14.0, r.y + 14.0, false, true);
-
-    if (value < 0.0) value = 0.0;
-    if (value > 1.0) value = 1.0;
-
-    // Track capsule
-    double cap_r = tr.h / 2.0;
-    draw_rounded_rect(cr, tr.x, tr.y, tr.w, tr.h, cap_r);
-    cc_set(cr, t->track);
-    cairo_fill(cr);
-
-    // Draggable thumb knob coordinates
-    double knob_cx = tr.x + cap_r + (tr.w - tr.h) * value;
-    double knob_cy = tr.y + cap_r;
-    double knob_r = cap_r - 1.5;
-
-    // Fill up to knob center
-    if (available && value > 0.001) {
-        cairo_save(cr);
-        draw_rounded_rect(cr, tr.x, tr.y, tr.w, tr.h, cap_r);
-        cairo_clip(cr);
-        cairo_rectangle(cr, tr.x, tr.y, knob_cx - tr.x, tr.h);
-        cc_set(cr, muted ? t->fill_muted : t->fill);
-        cairo_fill(cr);
-        cairo_restore(cr);
-    }
-
-    // Liquid Glass Refractive Edge Cushion on the track capsule
-    draw_refractive_glass_rim(cr, tr.x, tr.y, tr.w, tr.h, cap_r, t->dark ? 0.38 : 0.50);
-
-    // Draggable thumb knob with soft drop shadow
-    if (available) {
-        // Drop shadow
-        cairo_save(cr);
-        cairo_arc(cr, knob_cx, knob_cy + 1.0, knob_r, 0, 2.0 * M_PI);
-        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.16);
-        cairo_fill(cr);
-
-        // Knob circle
-        cairo_arc(cr, knob_cx, knob_cy, knob_r, 0, 2.0 * M_PI);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
-        cairo_fill_preserve(cr);
-        cairo_set_line_width(cr, 0.8);
-        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.08);
-        cairo_stroke(cr);
-        cairo_restore(cr);
-    }
-
-    // Inner icon inside capsule on left
-    double icon_cx = tr.x + 14.0;
-    double fill_right = knob_cx;
-    bool icon_over_fill = available && (fill_right > icon_cx + 9.0) && !muted;
-    cc_color_t icon_color;
-    if (!available) {
-        icon_color = cc_fade(t->text_faint, 0.8);
-    } else if (muted) {
-        icon_color = cc_fade(t->text_dim, 0.6);
-    } else if (icon_over_fill) {
-        icon_color = t->fill_text;
-    } else {
-        icon_color = t->badge_off_glyph;
-    }
-    cc_icon(cr, slider_icon, icon_cx, tr.y + cap_r, 16.0, icon_color);
-
-    // Detail button on right
-    draw_rounded_rect(cr, det.x, det.y, det.w, det.h, 7.0);
-    if (det_hov || det_pre) {
-        cc_set(cr, det_pre ? t->card_pressed : t->card_hover);
-        cairo_fill_preserve(cr);
-    } else {
-        cc_set(cr, t->badge_off);
-        cairo_fill_preserve(cr);
-    }
-    cairo_set_line_width(cr, 1.0);
-    cc_set(cr, t->card_border);
-    cairo_stroke(cr);
-
-    cc_icon(cr, detail_icon, det.x + det.w / 2.0, det.y + det.h / 2.0, 15.0,
-            det_hov ? t->text : t->badge_off_glyph);
-}
-
-static void cc_draw_media_button(cairo_t *cr, cc_rect_t r, const cc_theme_t *t,
-                                 cc_icon_kind_t icon, bool hovered, bool pressed,
-                                 double icon_size) {
-    if (hovered || pressed) {
-        cairo_arc(cr, r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0, 0, 2 * M_PI);
-        cc_set(cr, pressed ? t->card_pressed : t->overlay);
-        cairo_fill(cr);
-    }
-    cc_icon(cr, icon, r.x + r.w / 2.0, r.y + r.h / 2.0, icon_size,
-            cc_fade(t->text, hovered ? 1.0 : 0.88));
-}
-
-static void cc_draw_album_art(cairo_t *cr, cc_rect_t r, const char *seed) {
-    unsigned hash = 2166136261u;
-    for (const char *p = seed; p && *p; p++) {
-        hash = (hash ^ (unsigned char)*p) * 16777619u;
-    }
-    static const double pairs[5][6] = {
-        {0.99, 0.45, 0.42, 0.58, 0.24, 0.72},
-        {0.30, 0.62, 0.99, 0.12, 0.30, 0.62},
-        {0.99, 0.72, 0.30, 0.86, 0.32, 0.36},
-        {0.45, 0.86, 0.66, 0.13, 0.52, 0.55},
-        {0.72, 0.52, 0.98, 0.32, 0.22, 0.62},
-    };
-    const double *p = pairs[hash % 5];
-
-    cairo_save(cr);
-    draw_rounded_rect(cr, r.x, r.y, r.w, r.h, 9.0);
-    cairo_clip(cr);
-    cairo_pattern_t *g = cairo_pattern_create_linear(r.x, r.y, r.x + r.w, r.y + r.h);
-    cairo_pattern_add_color_stop_rgb(g, 0.0, p[0], p[1], p[2]);
-    cairo_pattern_add_color_stop_rgb(g, 1.0, p[3], p[4], p[5]);
-    cairo_set_source(cr, g);
-    cairo_fill(cr);
-    cairo_pattern_destroy(g);
-
-    cairo_pattern_t *sheen = cairo_pattern_create_radial(
-        r.x + r.w * 0.25, r.y + r.h * 0.2, 2, r.x + r.w * 0.25, r.y + r.h * 0.2, r.w);
-    cairo_pattern_add_color_stop_rgba(sheen, 0.0, 1.0, 1.0, 1.0, 0.28);
-    cairo_pattern_add_color_stop_rgba(sheen, 1.0, 1.0, 1.0, 1.0, 0.0);
-    cairo_set_source(cr, sheen);
-    cairo_paint(cr);
-    cairo_pattern_destroy(sheen);
-    cairo_restore(cr);
-
-    cc_icon(cr, CC_ICON_NOTE, r.x + r.w / 2.0, r.y + r.h / 2.0, 18.0,
-            cc_rgba(1.0, 1.0, 1.0, 0.95));
-}
-
-static void cc_draw_now_playing(cairo_t *cr, const cc_layout_t *L, const cc_theme_t *t,
-                                const aurade_control_center_t *cc) {
-    cc_rect_t r = L->np;
-    cc_card(cr, r, t->card, t->card_border);
-
-    cc_rect_t art = {r.x + 12.0, r.y + (r.h - 44.0) / 2.0, 44.0, 44.0};
-    cc_draw_album_art(cr, art, cc->np_title[0] ? cc->np_title : "AuraDE");
-
-    double tx = art.x + art.w + 10.0;
-    double title_max = L->np_prev.x - tx - 8.0;
-    if (title_max < 40.0) title_max = 40.0;
-
-    cc_text_fit(cr, cc->np_title[0] ? cc->np_title : "Nothing Playing", 12.0, true,
-                t->text, tx, r.y + r.h / 2.0 - 7.0, title_max);
-    cc_text_fit(cr, cc->np_artist[0] ? cc->np_artist : (cc->np_playing ? "" : "Paused"),
-                10.0, false, t->text_dim, tx, r.y + r.h / 2.0 + 8.0, title_max);
-
-    cc_draw_media_button(cr, L->np_prev, t, CC_ICON_PREV,
-                         cc->hover == CC_MODULE_PREV, cc->pressed == CC_MODULE_PREV, 13.0);
-    cc_draw_media_button(cr, L->np_play, t, cc->np_playing ? CC_ICON_PAUSE : CC_ICON_PLAY,
-                         cc->hover == CC_MODULE_PLAY, cc->pressed == CC_MODULE_PLAY, 15.0);
-    cc_draw_media_button(cr, L->np_next, t, CC_ICON_NEXT,
-                         cc->hover == CC_MODULE_NEXT, cc->pressed == CC_MODULE_NEXT, 13.0);
-}
-
-static void cc_draw_footer(cairo_t *cr, const cc_layout_t *L, const cc_theme_t *t,
-                           const aurade_control_center_t *cc) {
-    cairo_new_path(cr);
-
-    // Battery on left
-    cc_rect_t bat = L->footer_battery;
-    double bat_w = 22.0;
-    double bat_h = 11.0;
-    double bat_x = bat.x + 2.0;
-    double bat_y = bat.y + (bat.h - bat_h) / 2.0;
-
-    double level = cc->battery_available ? (cc->battery_percent / 100.0) : 1.0;
-    bool charging = cc->battery_available && cc->battery_charging;
-    cairo_new_path(cr);
-    draw_battery_icon(cr, bat_x, bat_y, bat_w, bat_h, level, t->text.a, charging);
-    cairo_new_path(cr);
-
-    char bat_str[32];
-    if (cc->battery_available) {
-        if (charging) {
-            snprintf(bat_str, sizeof(bat_str), "⚡ %d%%", cc->battery_percent);
-        } else {
-            snprintf(bat_str, sizeof(bat_str), "%d%%", cc->battery_percent);
-        }
-    } else {
-        snprintf(bat_str, sizeof(bat_str), "100%%");
-    }
-    cc_text_at(cr, bat_str, 11.5, true, t->text, bat_x + bat_w + 8.0, bat.y + bat.h / 2.0, false, true);
-    cairo_new_path(cr);
-
-    // Quick action buttons on right: User, Accessibility, Settings
-    cc_rect_t u_btn = L->footer_user;
-    if (cc->hover == CC_MODULE_USER) {
-        draw_circle(cr, u_btn.x + u_btn.w / 2.0, u_btn.y + u_btn.h / 2.0, u_btn.w / 2.0);
-        cc_set(cr, t->card_hover);
-        cairo_fill(cr);
-    }
-    cc_icon(cr, CC_ICON_USER_PROFILE, u_btn.x + u_btn.w / 2.0, u_btn.y + u_btn.h / 2.0, 14.0, t->text);
-    cairo_new_path(cr);
-
-    cc_rect_t a_btn = L->footer_accessibility;
-    if (cc->hover == CC_MODULE_ACCESSIBILITY) {
-        draw_circle(cr, a_btn.x + a_btn.w / 2.0, a_btn.y + a_btn.h / 2.0, a_btn.w / 2.0);
-        cc_set(cr, t->card_hover);
-        cairo_fill(cr);
-    }
-    cc_icon(cr, CC_ICON_ACCESSIBILITY, a_btn.x + a_btn.w / 2.0, a_btn.y + a_btn.h / 2.0, 14.0, t->text);
-    cairo_new_path(cr);
-
-    cc_rect_t s_btn = L->footer_settings;
-    if (cc->hover == CC_MODULE_SETTINGS) {
-        draw_circle(cr, s_btn.x + s_btn.w / 2.0, s_btn.y + s_btn.h / 2.0, s_btn.w / 2.0);
-        cc_set(cr, t->card_hover);
-        cairo_fill(cr);
-    }
-    cc_icon(cr, CC_ICON_GEAR, s_btn.x + s_btn.w / 2.0, s_btn.y + s_btn.h / 2.0, 14.0, t->text);
-    cairo_new_path(cr);
-}
 
 // ---------------------------------------------------------------------------
 // System state probes
@@ -2695,9 +2028,11 @@ aurade_control_center_t *control_center_create(aurade_server_t *server) {
     cc->bt_toggle_pos = cc->bluetooth_enabled ? 1.0 : 0.0;
     cc->anim_panel_h = cc_layout(cc).panel_h;
 
-    cc->buffer = cairo_buffer_create(control_center_width(cc),
-                                     (int)lround(CC_MAX_PANEL_H + 2.0 * CC_SHADOW_PAD));
-    cc->scene_buffer = wlr_scene_buffer_create(server->overlay_tree, &cc->buffer->base);
+    if (nvg_renderer_available()) {
+        cc->nvg_buf = nvg_buffer_create(control_center_width(cc),
+                                        (int)lround(CC_MAX_PANEL_H + 2.0 * CC_SHADOW_PAD));
+    }
+    cc->scene_buffer = wlr_scene_buffer_create(server->overlay_tree, NULL);
     wlr_scene_node_set_enabled(&cc->scene_buffer->node, false);
 
     cc->blur_node = wlr_scene_blur_create(server->overlay_tree, (int)CC_WIDTH, (int)CC_MAX_PANEL_H);
@@ -2819,7 +2154,6 @@ void control_center_end(aurade_control_center_t *cc, bool opened) {
     cc->progress = opened ? cc->progress : 0.0;
 
     if (!opened) {
-        // Keep background refresh running every 3.5s so state is always instant on open
         cc_schedule_refresh(cc, 3500);
         if (cc->np_timer) wl_event_source_timer_update(cc->np_timer, 0);
         cc->hover = CC_MODULE_NONE;
@@ -2848,219 +2182,579 @@ void control_center_end(aurade_control_center_t *cc, bool opened) {
     }
 }
 
-static void cc_draw_checkmark(cairo_t *cr, double cx, double cy, double size, cc_color_t col) {
-    cairo_save(cr);
-    cc_set(cr, col);
-    cairo_set_line_width(cr, 1.8);
-    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-    cairo_move_to(cr, cx - size * 0.4, cy);
-    cairo_line_to(cr, cx - size * 0.1, cy + size * 0.35);
-    cairo_line_to(cr, cx + size * 0.45, cy - size * 0.35);
-    cairo_stroke(cr);
-    cairo_restore(cr);
+// ---------------------------------------------------------------------------
+// GPU NanoVG Renderer for Control Center (exact visual parity)
+// ---------------------------------------------------------------------------
+
+static inline NVGcolor nvg_cc_col(cc_color_t c) {
+    return nvgRGBAf((float)c.r, (float)c.g, (float)c.b, (float)c.a);
 }
 
-static void cc_draw_lock_icon(cairo_t *cr, double cx, double cy, double size, cc_color_t col) {
-    cairo_save(cr);
-    cc_set(cr, col);
-    double bw = size * 0.75, bh = size * 0.55;
-    draw_rounded_rect(cr, cx - bw / 2.0, cy - bh / 2.0 + 2.0, bw, bh, 2.0);
-    cairo_fill(cr);
-    cairo_set_line_width(cr, 1.3);
-    cairo_arc(cr, cx, cy - bh / 2.0 + 2.0, size * 0.24, M_PI, 0);
-    cairo_stroke(cr);
-    cairo_restore(cr);
+static void nvg_cc_card(NVGcontext *vg, cc_rect_t r, cc_color_t fill, cc_color_t border) {
+    float x = (float)r.x, y = (float)r.y, w = (float)r.w, h = (float)r.h, rad = (float)CC_CARD_RADIUS;
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, x, y, w, h, rad);
+    nvgFillColor(vg, nvg_cc_col(fill));
+    nvgFill(vg);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, rad - 0.5f);
+    nvgStrokeColor(vg, nvg_cc_col(border));
+    nvgStrokeWidth(vg, 0.8f);
+    nvgStroke(vg);
 }
 
-static void cc_draw_toggle_switch(cairo_t *cr, double x, double y, double w, double h,
-                                  double pos, bool hover) {
-    cairo_save(cr);
-    if (pos < 0.0) pos = 0.0;
-    if (pos > 1.0) pos = 1.0;
-    double r = h / 2.0;
-    draw_rounded_rect(cr, x, y, w, h, r);
-    double tr_r = 0.45 * (1.0 - pos) + 0.0 * pos;
-    double tr_g = 0.45 * (1.0 - pos) + 0.48 * pos;
-    double tr_b = 0.48 * (1.0 - pos) + 1.0 * pos;
-    double tr_a = (hover ? 0.75 : 0.60) * (1.0 - pos) + (hover ? 1.0 : 0.94) * pos;
-    cairo_set_source_rgba(cr, tr_r, tr_g, tr_b, tr_a);
-    cairo_fill(cr);
-
-    double knob_r = r - 2.0;
-    double knob_cx = (x + r) + pos * (w - 2.0 * r);
-    double knob_cy = y + r;
-    cairo_arc(cr, knob_cx, knob_cy, knob_r, 0, 2.0 * M_PI);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
-    cairo_fill(cr);
-    cairo_restore(cr);
-}
-
-static void cc_draw_back_button(cairo_t *cr, double x, double y, double w, double h,
-                                bool hover, const cc_theme_t *t) {
-    cairo_save(cr);
-    draw_rounded_rect(cr, x, y, w, h, h / 2.0);
-    if (hover) {
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18);
-    } else {
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.08);
+static void nvg_cc_icon(NVGcontext *vg, cc_icon_kind_t kind, float cx, float cy, float size, cc_color_t c) {
+    NVGcolor col = nvg_cc_col(c);
+    switch (kind) {
+        case CC_ICON_WIFI:            nvg_draw_wifi_icon(vg, cx, cy, size, col); break;
+        case CC_ICON_BLUETOOTH:       nvg_draw_bluetooth_icon(vg, cx, cy, size, col); break;
+        case CC_ICON_HOTSPOT:         nvg_draw_hotspot_icon(vg, cx, cy, size, col); break;
+        case CC_ICON_MOON:            nvg_draw_moon_icon(vg, cx, cy, size, col); break;
+        case CC_ICON_DND:             nvg_draw_half_circle_icon(vg, cx, cy, size, col); break;
+        case CC_ICON_SUN:             nvg_draw_sun_icon(vg, cx, cy, size, col); break;
+        case CC_ICON_SPEAKER:         nvg_draw_speaker_icon(vg, cx, cy, size, col); break;
+        case CC_ICON_AURA_CONNECT:    nvg_draw_aura_connect_icon(vg, cx, cy, size, col); break;
+        case CC_ICON_SCREEN_KEYBOARD: nvg_draw_screen_keyboard_icon(vg, cx, cy, size, col); break;
+        case CC_ICON_DISPLAY_BADGE:   nvg_draw_display_badge_icon(vg, cx, cy, size, col); break;
+        case CC_ICON_AIRPLAY_AUDIO:   nvg_draw_airplay_audio_icon(vg, cx, cy, size, col); break;
+        case CC_ICON_USER_PROFILE:    nvg_draw_user_profile_icon(vg, cx, cy, size, col); break;
+        case CC_ICON_ACCESSIBILITY:   nvg_draw_accessibility_icon(vg, cx, cy, size, col); break;
+        case CC_ICON_GEAR:            nvg_draw_gear_icon(vg, cx, cy, size, col); break;
+        case CC_ICON_SLIDERS:         nvg_draw_sliders_icon(vg, cx, cy, size, col); break;
+        case CC_ICON_NOTE:            nvg_draw_music_note_icon(vg, cx, cy, size, col); break;
+        case CC_ICON_PREV: {
+            float sz = size * 0.45f;
+            nvgFillColor(vg, col);
+            nvgBeginPath(vg);
+            nvgRect(vg, cx - sz * 0.85f, cy - sz * 0.7f, sz * 0.28f, sz * 1.4f);
+            nvgFill(vg);
+            nvgBeginPath(vg);
+            nvgMoveTo(vg, cx + sz * 0.8f, cy - sz * 0.7f);
+            nvgLineTo(vg, cx - sz * 0.35f, cy);
+            nvgLineTo(vg, cx + sz * 0.8f, cy + sz * 0.7f);
+            nvgClosePath(vg);
+            nvgFill(vg);
+            break;
+        }
+        case CC_ICON_PLAY: {
+            float sz = size * 0.48f;
+            nvgFillColor(vg, col);
+            nvgBeginPath(vg);
+            nvgMoveTo(vg, cx - sz * 0.55f, cy - sz * 0.72f);
+            nvgLineTo(vg, cx + sz * 0.75f, cy);
+            nvgLineTo(vg, cx - sz * 0.55f, cy + sz * 0.72f);
+            nvgClosePath(vg);
+            nvgFill(vg);
+            break;
+        }
+        case CC_ICON_PAUSE: {
+            float sz = size * 0.45f;
+            nvgFillColor(vg, col);
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, cx - sz * 0.65f, cy - sz * 0.7f, sz * 0.44f, sz * 1.4f, 1.5f);
+            nvgRoundedRect(vg, cx + sz * 0.21f, cy - sz * 0.7f, sz * 0.44f, sz * 1.4f, 1.5f);
+            nvgFill(vg);
+            break;
+        }
+        case CC_ICON_NEXT: {
+            float sz = size * 0.45f;
+            nvgFillColor(vg, col);
+            nvgBeginPath(vg);
+            nvgMoveTo(vg, cx - sz * 0.8f, cy - sz * 0.7f);
+            nvgLineTo(vg, cx + sz * 0.35f, cy);
+            nvgLineTo(vg, cx - sz * 0.8f, cy + sz * 0.7f);
+            nvgClosePath(vg);
+            nvgFill(vg);
+            nvgBeginPath(vg);
+            nvgRect(vg, cx + sz * 0.55f, cy - sz * 0.7f, sz * 0.28f, sz * 1.4f);
+            nvgFill(vg);
+            break;
+        }
+        default: break;
     }
-    cairo_fill(cr);
-
-    double cx = x + 12.0;
-    double cy = y + h / 2.0;
-    cairo_set_line_width(cr, 1.8);
-    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.90);
-    cairo_move_to(cr, cx + 2.0, cy - 4.5);
-    cairo_line_to(cr, cx - 2.5, cy);
-    cairo_line_to(cr, cx + 2.0, cy + 4.5);
-    cairo_stroke(cr);
-
-    cc_text_at(cr, "Back", 11.5, true, t->text, cx + 8.0, cy, false, true);
-    cairo_restore(cr);
 }
 
-static void cc_draw_scan_button(cairo_t *cr, cc_sub_rect_t r, bool scanning,
-                                bool hover, double spinner_phase, const cc_theme_t *t) {
-    cairo_save(cr);
-    draw_rounded_rect(cr, r.x, r.y, r.w, r.h, r.h / 2.0);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, hover ? 0.18 : 0.08);
-    cairo_fill(cr);
+static void nvg_cc_spinner(NVGcontext *vg, float cx, float cy, float r, double phase, cc_color_t col) {
+    nvgSave(vg);
+    nvgLineCap(vg, NVG_ROUND);
+    nvgStrokeWidth(vg, 1.6f);
+    for (int i = 0; i < 8; i++) {
+        float ang = (float)((2.0 * M_PI * i) / 8.0 + phase);
+        float fade = (float)(i + 1) / 8.0f;
+        float a = (float)col.a * (0.18f + 0.82f * fade * fade);
+        nvgBeginPath(vg);
+        nvgMoveTo(vg, cx + cosf(ang) * r * 0.44f, cy + sinf(ang) * r * 0.44f);
+        nvgLineTo(vg, cx + cosf(ang) * r * 0.96f, cy + sinf(ang) * r * 0.96f);
+        nvgStrokeColor(vg, nvgRGBAf((float)col.r, (float)col.g, (float)col.b, a));
+        nvgStroke(vg);
+    }
+    nvgRestore(vg);
+}
 
-    double cx = r.x + r.w / 2.0;
-    double cy = r.y + r.h / 2.0;
+static void nvg_cc_checkmark(NVGcontext *vg, float cx, float cy, float size, cc_color_t col) {
+    float s = size * 0.45f;
+    nvgSave(vg);
+    nvgStrokeColor(vg, nvg_cc_col(col));
+    nvgStrokeWidth(vg, 1.8f);
+    nvgLineCap(vg, NVG_ROUND);
+    nvgLineJoin(vg, NVG_ROUND);
+    nvgBeginPath(vg);
+    nvgMoveTo(vg, cx - s * 0.85f, cy);
+    nvgLineTo(vg, cx - s * 0.20f, cy + s * 0.65f);
+    nvgLineTo(vg, cx + s * 0.90f, cy - s * 0.60f);
+    nvgStroke(vg);
+    nvgRestore(vg);
+}
+
+static void nvg_cc_toggle_switch(NVGcontext *vg, float x, float y, float w, float h, double pos, bool hovered) {
+    float p = (float)(pos < 0.0 ? 0.0 : (pos > 1.0 ? 1.0 : pos));
+    float r = h * 0.5f;
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, x, y, w, h, r);
+    float cr = (1.0f - p) * 0.35f + p * 0.16f;
+    float cg = (1.0f - p) * 0.37f + p * 0.52f;
+    float cb = (1.0f - p) * 0.42f + p * 0.98f;
+    float ca = (1.0f - p) * (hovered ? 0.55f : 0.45f) + p * (hovered ? 1.0f : 0.92f);
+    nvgFillColor(vg, nvgRGBAf(cr, cg, cb, ca));
+    nvgFill(vg);
+    float kr = r - 2.0f;
+    float kx = x + r + p * (w - h);
+    nvgBeginPath(vg);
+    nvgCircle(vg, kx, y + r, kr);
+    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.98f));
+    nvgFill(vg);
+}
+
+static void nvg_cc_back_button(NVGcontext *vg, float x, float y, float w, float h, bool hovered, const cc_theme_t *t) {
+    if (hovered) {
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, x, y, w, h, 8.0f);
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.12f));
+        nvgFill(vg);
+    }
+    nvg_draw_back_chevron_icon(vg, x + 10.0f, y + h * 0.5f, nvg_cc_col(t->text));
+    nvg_draw_text(vg, "Back", 12.0f, false, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                  x + 20.0f, y + h * 0.5f, false, true);
+}
+
+static void nvg_cc_scan_button(NVGcontext *vg, cc_sub_rect_t r, bool scanning, bool hovered, double phase, const cc_theme_t *t) {
+    float cx = (float)(r.x + r.w * 0.5), cy = (float)(r.y + r.h * 0.5);
+    if (hovered) {
+        nvgBeginPath(vg);
+        nvgCircle(vg, cx, cy, (float)(r.w * 0.5));
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f));
+        nvgFill(vg);
+    }
     if (scanning) {
-        cc_draw_spinner(cr, cx, cy, 6.5, spinner_phase, t->accent);
+        nvg_cc_spinner(vg, cx, cy, 6.5f, phase, t->text);
     } else {
-        // Draw circular refresh arrow icon
-        cc_set(cr, t->text_dim);
-        cairo_set_line_width(cr, 1.5);
-        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-        cairo_arc(cr, cx, cy, 5.2, -0.3 * M_PI, 1.35 * M_PI);
-        cairo_stroke(cr);
-        double ax = cx + 5.2 * cos(-0.3 * M_PI);
-        double ay = cy + 5.2 * sin(-0.3 * M_PI);
-        cairo_move_to(cr, ax - 3.0, ay - 1.0);
-        cairo_line_to(cr, ax + 0.5, ay + 1.5);
-        cairo_line_to(cr, ax + 2.2, ay - 2.2);
-        cairo_stroke(cr);
+        nvgSave(vg);
+        nvgStrokeColor(vg, nvg_cc_col(t->text));
+        nvgStrokeWidth(vg, 1.5f);
+        nvgLineCap(vg, NVG_ROUND);
+        nvgBeginPath(vg);
+        nvgArc(vg, cx, cy, 5.5f, 0.4f, (float)(2.0 * M_PI - 0.5), NVG_CW);
+        nvgStroke(vg);
+        nvgRestore(vg);
     }
-    cairo_restore(cr);
 }
 
-static void cc_draw_wifi_page(cairo_t *cr, const cc_layout_t *L, const cc_theme_t *t,
-                              aurade_control_center_t *cc) {
-    (void)L;
-    double cur_y = CC_PAD;
+static void nvg_cc_panel(NVGcontext *vg, float w, float h, const cc_theme_t *t) {
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, 0.0f, 0.0f, w, h, (float)CC_RADIUS);
+    nvgFillPaint(vg, nvgLinearGradient(vg, 0, 0, 0, h, nvg_cc_col(t->panel_top), nvg_cc_col(t->panel_bottom)));
+    nvgFill(vg);
 
-    cc->sub_back_rect = (cc_sub_rect_t){CC_PAD, cur_y, 64.0, 26.0};
-    cc_draw_back_button(cr, cc->sub_back_rect.x, cc->sub_back_rect.y,
-                        cc->sub_back_rect.w, cc->sub_back_rect.h,
-                        cc->sub_hover_back, t);
+    float sheen_h = h * 0.35f;
+    if (sheen_h > 90.0f) sheen_h = 90.0f;
+    nvgSave(vg);
+    nvgScissor(vg, 0.0f, 0.0f, w, sheen_h);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, 0.0f, 0.0f, w, h, (float)CC_RADIUS);
+    nvgFillPaint(vg, nvgLinearGradient(vg, 0, 0, 0, sheen_h,
+                                       nvgRGBAf(1.0f, 1.0f, 1.0f, (t->dark ? 0.14f : 0.28f) * 0.20f),
+                                       nvgRGBAf(1.0f, 1.0f, 1.0f, 0.0f)));
+    nvgFill(vg);
+    nvgRestore(vg);
 
-    cc_text_at(cr, "Wi-Fi", 14.0, true, t->text, CC_WIDTH / 2.0, cur_y + 13.0, true, true);
+    nvg_draw_refractive_glass_rim(vg, 0.0f, 0.0f, w, h, (float)CC_RADIUS, t->dark ? 0.55f : 0.85f);
+}
 
-    cc->sub_scan_rect = (cc_sub_rect_t){CC_WIDTH - CC_PAD - 70.0, cur_y + 1.0, 24.0, 24.0};
-    if (cc->wifi_enabled) {
-        cc_draw_scan_button(cr, cc->sub_scan_rect, cc->wifi_scanning,
-                            cc->sub_hover_scan, cc->spinner_phase, t);
+static void nvg_cc_draw_badge(NVGcontext *vg, cc_rect_t b, const cc_theme_t *t, bool on, bool available,
+                              cc_icon_kind_t icon, float icon_sz) {
+    float cx = (float)(b.x + b.w * 0.5), cy = (float)(b.y + b.h * 0.5), rad = (float)(b.w * 0.5);
+    nvgBeginPath(vg);
+    nvgCircle(vg, cx, cy, rad);
+    if (!available) nvgFillColor(vg, nvg_cc_col(cc_fade(t->badge_off, 0.55)));
+    else if (on) nvgFillColor(vg, nvg_cc_col(t->accent_blue));
+    else nvgFillColor(vg, nvg_cc_col(t->badge_off));
+    nvgFill(vg);
+
+    if (on && available) {
+        nvgBeginPath(vg);
+        nvgCircle(vg, cx, cy, rad - 0.5f);
+        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.35f));
+        nvgStrokeWidth(vg, 1.0f);
+        nvgStroke(vg);
+    } else {
+        nvg_draw_refractive_glass_rim(vg, (float)b.x, (float)b.y, (float)b.w, (float)b.h, rad, 0.38f);
     }
 
+    cc_color_t glyph = !available ? cc_fade(t->text_faint, 0.8)
+                       : (on ? cc_rgba(1.0, 1.0, 1.0, 1.0) : t->badge_off_glyph);
+    nvg_cc_icon(vg, icon, cx, cy, icon_sz, glyph);
+}
+
+static void nvg_cc_draw_conn_item(NVGcontext *vg, cc_rect_t row, cc_rect_t badge, const cc_theme_t *t,
+                                  cc_icon_kind_t icon, const char *title, const char *status,
+                                  bool enabled, bool available, bool busy, double spinner_phase,
+                                  bool row_hover, bool pressed) {
+    if (row_hover || pressed) {
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, (float)row.x + 3.0f, (float)row.y + 2.0f, (float)row.w - 6.0f, (float)row.h - 4.0f, 10.0f);
+        nvgFillColor(vg, nvg_cc_col(pressed ? t->card_pressed : t->card_hover));
+        nvgFill(vg);
+    }
+    nvg_cc_draw_badge(vg, badge, t, enabled, available, icon, 15.0f);
+
+    float tx = (float)(badge.x + badge.w + 10.0);
+    float max_w = (float)(row.x + row.w - tx - 18.0);
+    cc_color_t tc = available ? t->text : cc_fade(t->text, 0.45);
+    cc_color_t sc = busy ? cc_rgba(0.82, 0.85, 0.90, 0.94)
+                         : (available ? t->text_dim : cc_fade(t->text_dim, 0.55));
+    nvg_draw_text_clamped(vg, title, 12.0f, true, (float)tc.r, (float)tc.g, (float)tc.b, (float)tc.a,
+                          tx, (float)(row.y + row.h * 0.5 - 7.0), max_w);
+    nvg_draw_text_clamped(vg, status, 10.0f, false, (float)sc.r, (float)sc.g, (float)sc.b, (float)sc.a,
+                          tx, (float)(row.y + row.h * 0.5 + 8.0), max_w);
+
+    if (busy) {
+        nvg_cc_spinner(vg, (float)(row.x + row.w - 13.0), (float)(row.y + row.h * 0.5), 6.0f,
+                       spinner_phase, cc_rgba(0.82, 0.85, 0.90, 0.94));
+    } else {
+        nvg_draw_chevron_icon(vg, (float)(row.x + row.w - 12.0), (float)(row.y + row.h * 0.5),
+                              nvg_cc_col(cc_fade(t->text_dim, 0.7)));
+    }
+}
+
+static void nvg_cc_draw_slider_card(NVGcontext *vg, cc_rect_t r, cc_rect_t tr, cc_rect_t det,
+                                    const cc_theme_t *t, cc_icon_kind_t slider_icon,
+                                    cc_icon_kind_t detail_icon, const char *title,
+                                    double value, bool muted, bool available,
+                                    bool det_hov, bool det_pre) {
+    nvg_cc_card(vg, r, t->card, t->card_border);
+    nvg_draw_text(vg, title, 12.0f, true, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                  (float)r.x + 14.0f, (float)r.y + 14.0f, false, true);
+
+    if (value < 0.0) value = 0.0;
+    if (value > 1.0) value = 1.0;
+
+    float tx = (float)tr.x, ty = (float)tr.y, tw = (float)tr.w, th = (float)tr.h;
+    float cap_r = th * 0.5f;
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, tx, ty, tw, th, cap_r);
+    nvgFillColor(vg, nvg_cc_col(t->track));
+    nvgFill(vg);
+
+    float knob_cx = tx + cap_r + (tw - th) * (float)value;
+    float knob_cy = ty + cap_r;
+    float knob_r = cap_r - 1.5f;
+
+    if (available && value > 0.001) {
+        nvgSave(vg);
+        nvgScissor(vg, tx, ty, knob_cx - tx, th);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, tx, ty, tw, th, cap_r);
+        nvgFillColor(vg, nvg_cc_col(muted ? t->fill_muted : t->fill));
+        nvgFill(vg);
+        nvgRestore(vg);
+    }
+
+    nvg_draw_refractive_glass_rim(vg, tx, ty, tw, th, cap_r, t->dark ? 0.38f : 0.50f);
+
+    if (available) {
+        nvgBeginPath(vg);
+        nvgCircle(vg, knob_cx, knob_cy + 1.0f, knob_r);
+        nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.16f));
+        nvgFill(vg);
+
+        nvgBeginPath(vg);
+        nvgCircle(vg, knob_cx, knob_cy, knob_r);
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 1.0f));
+        nvgFill(vg);
+        nvgStrokeColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.08f));
+        nvgStrokeWidth(vg, 0.8f);
+        nvgStroke(vg);
+    }
+
+    float icon_cx = tx + 14.0f;
+    bool over_fill = available && (knob_cx > icon_cx + 9.0f) && !muted;
+    cc_color_t ic = !available ? cc_fade(t->text_faint, 0.8)
+                    : (muted ? cc_fade(t->text_dim, 0.6)
+                             : (over_fill ? t->fill_text : t->badge_off_glyph));
+    nvg_cc_icon(vg, slider_icon, icon_cx, knob_cy, 16.0f, ic);
+
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, (float)det.x, (float)det.y, (float)det.w, (float)det.h, 7.0f);
+    nvgFillColor(vg, nvg_cc_col((det_hov || det_pre) ? (det_pre ? t->card_pressed : t->card_hover) : t->badge_off));
+    nvgFill(vg);
+    nvgStrokeColor(vg, nvg_cc_col(t->card_border));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
+    nvg_cc_icon(vg, detail_icon, (float)(det.x + det.w * 0.5), (float)(det.y + det.h * 0.5), 15.0f,
+                det_hov ? t->text : t->badge_off_glyph);
+}
+
+static const char *cc_wifi_status(const aurade_control_center_t *cc) {
+    if (!cc->wifi_available) return "Unavailable";
+    if (!cc->wifi_enabled) return "Off";
+    if (cc->wifi_connecting && cc->connecting_ssid[0]) return "Connecting…";
+    if (cc->wifi_ssid[0]) return cc->wifi_ssid;
+    return "Not Connected";
+}
+
+static const char *cc_bluetooth_status(const aurade_control_center_t *cc) {
+    if (!cc->bluetooth_available) return "Unavailable";
+    if (!cc->bluetooth_enabled) return "Off";
+    if (cc->bt_connecting) return cc->bt_disconnecting ? "Disconnecting…" : "Connecting…";
+    if (cc->bluetooth_device[0]) return cc->bluetooth_device;
+    return "On";
+}
+
+static const char *cc_hotspot_status(const aurade_control_center_t *cc) {
+    if (!cc->hotspot_available) return "Unavailable";
+    if (cc->hotspot_enabled) return "On";
+    return "Off";
+}
+
+static void nvg_cc_draw_main(NVGcontext *vg, const cc_layout_t *L, const cc_theme_t *t,
+                             const aurade_control_center_t *cc) {
+    // Connectivity card
+    nvg_cc_card(vg, L->conn, t->card, t->card_border);
+    nvg_cc_draw_conn_item(vg, L->wifi_row, L->wifi_badge, t, CC_ICON_WIFI, "Wi-Fi", cc_wifi_status(cc),
+                          cc->wifi_enabled, cc->wifi_available, cc->wifi_connecting, cc->spinner_phase,
+                          cc->hover == CC_MODULE_WIFI || cc->hover == CC_MODULE_WIFI_TOGGLE,
+                          cc->pressed == CC_MODULE_WIFI || cc->pressed == CC_MODULE_WIFI_TOGGLE);
+    {
+        float dx = (float)(L->conn.x + 14.0), dw = (float)(L->conn.w - 28.0);
+        float y1 = (float)(L->wifi_row.y + L->wifi_row.h);
+        float y2 = (float)(L->bt_row.y + L->bt_row.h);
+        NVGcolor div_col = t->dark ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.08f) : nvgRGBAf(0.0f, 0.0f, 0.0f, 0.08f);
+        nvgBeginPath(vg);
+        nvgRect(vg, dx, floorf(y1) + 0.5f, dw, 1.0f);
+        nvgRect(vg, dx, floorf(y2) + 0.5f, dw, 1.0f);
+        nvgFillColor(vg, div_col);
+        nvgFill(vg);
+    }
+    nvg_cc_draw_conn_item(vg, L->bt_row, L->bt_badge, t, CC_ICON_BLUETOOTH, "Bluetooth", cc_bluetooth_status(cc),
+                          cc->bluetooth_enabled, cc->bluetooth_available, cc->bt_connecting, cc->spinner_phase,
+                          cc->hover == CC_MODULE_BLUETOOTH || cc->hover == CC_MODULE_BLUETOOTH_TOGGLE,
+                          cc->pressed == CC_MODULE_BLUETOOTH || cc->pressed == CC_MODULE_BLUETOOTH_TOGGLE);
+    nvg_cc_draw_conn_item(vg, L->hotspot_row, L->hotspot_badge, t, CC_ICON_HOTSPOT, "Hotspot", cc_hotspot_status(cc),
+                          cc->hotspot_enabled, cc->hotspot_available, false, 0.0,
+                          cc->hover == CC_MODULE_HOTSPOT, cc->pressed == CC_MODULE_HOTSPOT);
+
+    // Focus / Do Not Disturb
+    bool dnd_on = cc->dnd_enabled && cc->dnd_available;
+    nvg_cc_card(vg, L->focus,
+                cc->hover == CC_MODULE_FOCUS ? t->card_hover : (cc->pressed == CC_MODULE_FOCUS ? t->card_pressed : t->card),
+                t->card_border);
+    nvg_cc_draw_badge(vg, L->focus_badge, t, dnd_on, true, CC_ICON_MOON, 15.0f);
+    float ftx = (float)(L->focus_badge.x + L->focus_badge.w + 10.0);
+    float fmw = (float)(L->focus.x + L->focus.w - ftx - 12.0);
+    nvg_draw_text_clamped(vg, "Do Not Disturb", 12.0f, true, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                          ftx, (float)(L->focus.y + L->focus.h * 0.5 - 7.0), fmw);
+    nvg_draw_text_clamped(vg, dnd_on ? "On" : "Off", 10.0f, false, (float)t->text_dim.r, (float)t->text_dim.g, (float)t->text_dim.b, (float)t->text_dim.a,
+                          ftx, (float)(L->focus.y + L->focus.h * 0.5 + 8.0), fmw);
+
+    // Action tiles: Aura Connect & Screen Keyboard
+    cc_rect_t act = L->aura_connect_tile;
+    nvg_cc_card(vg, act,
+                cc->hover == CC_MODULE_AURA_CONNECT ? t->card_hover : (cc->pressed == CC_MODULE_AURA_CONNECT ? t->card_pressed : t->card),
+                t->card_border);
+    nvg_cc_draw_badge(vg, L->aura_connect_badge, t, cc->aura_connect_enabled, true, CC_ICON_AURA_CONNECT, 16.0f);
+    nvg_draw_text(vg, "Aura", 10.0f, true, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                  (float)(act.x + act.w * 0.5), (float)(act.y + 56.0), true, true);
+    nvg_draw_text(vg, "Connect", 10.0f, true, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                  (float)(act.x + act.w * 0.5), (float)(act.y + 70.0), true, true);
+
+    cc_rect_t skt = L->screen_kbd_tile;
+    nvg_cc_card(vg, skt,
+                cc->hover == CC_MODULE_SCREEN_KEYBOARD ? t->card_hover : (cc->pressed == CC_MODULE_SCREEN_KEYBOARD ? t->card_pressed : t->card),
+                t->card_border);
+    nvg_cc_draw_badge(vg, L->screen_kbd_badge, t, cc->screen_keyboard_enabled, true, CC_ICON_SCREEN_KEYBOARD, 16.0f);
+    nvg_draw_text(vg, "Screen", 10.0f, true, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                  (float)(skt.x + skt.w * 0.5), (float)(skt.y + 56.0), true, true);
+    nvg_draw_text(vg, "Keyboard", 10.0f, true, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                  (float)(skt.x + skt.w * 0.5), (float)(skt.y + 70.0), true, true);
+
+    // Display & Sound sliders
+    nvg_cc_draw_slider_card(vg, L->display, L->display_track, L->display_detail, t,
+                            CC_ICON_SUN, CC_ICON_DISPLAY_BADGE, "Display",
+                            cc->brightness, false, cc->brightness_available,
+                            cc->hover == CC_MODULE_DISPLAY_DETAIL, cc->pressed == CC_MODULE_DISPLAY_DETAIL);
+    nvg_cc_draw_slider_card(vg, L->sound, L->sound_track, L->sound_detail, t,
+                            CC_ICON_SPEAKER, CC_ICON_AIRPLAY_AUDIO, "Sound",
+                            cc->volume, cc->volume_muted, cc->volume_available,
+                            cc->hover == CC_MODULE_SOUND_DETAIL, cc->pressed == CC_MODULE_SOUND_DETAIL);
+
+    // Now Playing
+    if (L->show_now_playing) {
+        cc_rect_t np = L->np;
+        nvg_cc_card(vg, np, t->card, t->card_border);
+        cc_rect_t art = {np.x + 12.0, np.y + (np.h - 44.0) * 0.5, 44.0, 44.0};
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, (float)art.x, (float)art.y, (float)art.w, (float)art.h, 9.0f);
+        nvgFillPaint(vg, nvgLinearGradient(vg, (float)art.x, (float)art.y, (float)(art.x + art.w), (float)(art.y + art.h),
+                                           nvgRGBAf(0.30f, 0.62f, 0.99f, 1.0f), nvgRGBAf(0.58f, 0.24f, 0.72f, 1.0f)));
+        nvgFill(vg);
+        nvg_cc_icon(vg, CC_ICON_NOTE, (float)(art.x + art.w * 0.5), (float)(art.y + art.h * 0.5), 18.0f, cc_rgba(1.0, 1.0, 1.0, 0.95));
+
+        float tx = (float)(art.x + art.w + 10.0);
+        float tmax = (float)(L->np_prev.x - tx - 8.0);
+        if (tmax < 40.0f) tmax = 40.0f;
+        nvg_draw_text_clamped(vg, cc->np_title[0] ? cc->np_title : "Nothing Playing", 12.0f, true,
+                              (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                              tx, (float)(np.y + np.h * 0.5 - 7.0), tmax);
+        nvg_draw_text_clamped(vg, cc->np_artist[0] ? cc->np_artist : (cc->np_playing ? "" : "Paused"), 10.0f, false,
+                              (float)t->text_dim.r, (float)t->text_dim.g, (float)t->text_dim.b, (float)t->text_dim.a,
+                              tx, (float)(np.y + np.h * 0.5 + 8.0), tmax);
+
+        cc_rect_t mbtns[3] = { L->np_prev, L->np_play, L->np_next };
+        cc_icon_kind_t micons[3] = { CC_ICON_PREV, cc->np_playing ? CC_ICON_PAUSE : CC_ICON_PLAY, CC_ICON_NEXT };
+        cc_module_t mmods[3] = { CC_MODULE_PREV, CC_MODULE_PLAY, CC_MODULE_NEXT };
+        float msizes[3] = { 13.0f, 15.0f, 13.0f };
+        for (int i = 0; i < 3; i++) {
+            bool h = cc->hover == mmods[i], pr = cc->pressed == mmods[i];
+            if (h || pr) {
+                nvgBeginPath(vg);
+                nvgCircle(vg, (float)(mbtns[i].x + mbtns[i].w * 0.5), (float)(mbtns[i].y + mbtns[i].h * 0.5), (float)(mbtns[i].w * 0.5));
+                nvgFillColor(vg, nvg_cc_col(pr ? t->card_pressed : t->overlay));
+                nvgFill(vg);
+            }
+            nvg_cc_icon(vg, micons[i], (float)(mbtns[i].x + mbtns[i].w * 0.5), (float)(mbtns[i].y + mbtns[i].h * 0.5),
+                        msizes[i], cc_fade(t->text, h ? 1.0 : 0.88));
+        }
+    }
+
+    // Footer
+    cc_rect_t bat = L->footer_battery;
+    float bat_w = 22.0f, bat_h = 11.0f;
+    float bat_x = (float)bat.x + 2.0f, bat_y = (float)(bat.y + (bat.h - bat_h) * 0.5);
+    int pct = cc->battery_available ? cc->battery_percent : 100;
+    bool chg = cc->battery_available && cc->battery_charging;
+    nvg_draw_battery_icon(vg, bat_x, bat_y, bat_w, bat_h, pct, chg, nvg_cc_col(t->text));
+
+    char bat_str[32];
+    if (cc->battery_available && chg) snprintf(bat_str, sizeof(bat_str), "⚡ %d%%", pct);
+    else snprintf(bat_str, sizeof(bat_str), "%d%%", pct);
+    nvg_draw_text(vg, bat_str, 11.5f, true, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                  bat_x + bat_w + 8.0f, (float)(bat.y + bat.h * 0.5), false, true);
+
+    cc_rect_t fbtns[3] = { L->footer_user, L->footer_accessibility, L->footer_settings };
+    cc_module_t fmods[3] = { CC_MODULE_USER, CC_MODULE_ACCESSIBILITY, CC_MODULE_SETTINGS };
+    cc_icon_kind_t ficons[3] = { CC_ICON_USER_PROFILE, CC_ICON_ACCESSIBILITY, CC_ICON_GEAR };
+    for (int i = 0; i < 3; i++) {
+        if (cc->hover == fmods[i]) {
+            nvgBeginPath(vg);
+            nvgCircle(vg, (float)(fbtns[i].x + fbtns[i].w * 0.5), (float)(fbtns[i].y + fbtns[i].h * 0.5), (float)(fbtns[i].w * 0.5));
+            nvgFillColor(vg, nvg_cc_col(t->card_hover));
+            nvgFill(vg);
+        }
+        nvg_cc_icon(vg, ficons[i], (float)(fbtns[i].x + fbtns[i].w * 0.5), (float)(fbtns[i].y + fbtns[i].h * 0.5), 14.0f, t->text);
+    }
+}
+
+static void nvg_cc_draw_wifi_page(NVGcontext *vg, const cc_theme_t *t, aurade_control_center_t *cc) {
+    double cur_y = CC_PAD;
+    cc->sub_back_rect = (cc_sub_rect_t){CC_PAD, cur_y, 64.0, 26.0};
+    nvg_cc_back_button(vg, (float)cc->sub_back_rect.x, (float)cc->sub_back_rect.y,
+                       (float)cc->sub_back_rect.w, (float)cc->sub_back_rect.h, cc->sub_hover_back, t);
+    nvg_draw_text(vg, "Wi-Fi", 14.0f, true, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                  (float)(CC_WIDTH * 0.5), (float)(cur_y + 13.0), true, true);
+    cc->sub_scan_rect = (cc_sub_rect_t){CC_WIDTH - CC_PAD - 70.0, cur_y + 1.0, 24.0, 24.0};
+    if (cc->wifi_enabled) nvg_cc_scan_button(vg, cc->sub_scan_rect, cc->wifi_scanning, cc->sub_hover_scan, cc->spinner_phase, t);
     cc->sub_toggle_rect = (cc_sub_rect_t){CC_WIDTH - CC_PAD - 38.0, cur_y + 2.0, 38.0, 22.0};
-    cc_draw_toggle_switch(cr, cc->sub_toggle_rect.x, cc->sub_toggle_rect.y,
-                          cc->sub_toggle_rect.w, cc->sub_toggle_rect.h,
-                          cc->wifi_toggle_pos, cc->sub_hover_toggle);
+    nvg_cc_toggle_switch(vg, (float)cc->sub_toggle_rect.x, (float)cc->sub_toggle_rect.y,
+                         (float)cc->sub_toggle_rect.w, (float)cc->sub_toggle_rect.h, cc->wifi_toggle_pos, cc->sub_hover_toggle);
     cur_y += 38.0;
 
     if (!cc->wifi_enabled) {
         cc_rect_t off_card = {CC_PAD, cur_y, CC_CONTENT_W, 64.0};
-        cc_card(cr, off_card, t->card, t->card_border);
-        cc_text_at(cr, "Wi-Fi is turned off", 12.5, false, t->text_dim,
-                   CC_WIDTH / 2.0, cur_y + 32.0, true, true);
+        nvg_cc_card(vg, off_card, t->card, t->card_border);
+        nvg_draw_text(vg, "Wi-Fi is turned off", 12.5f, false, (float)t->text_dim.r, (float)t->text_dim.g, (float)t->text_dim.b, (float)t->text_dim.a,
+                      (float)(CC_WIDTH * 0.5), (float)(cur_y + 32.0), true, true);
         return;
     }
 
     if (cc->password_prompt_open) {
         double pw_card_h = 116.0;
         cc_rect_t pw_card = {CC_PAD, cur_y, CC_CONTENT_W, pw_card_h};
-        cc_card(cr, pw_card, t->card_pressed, t->card_border);
-
+        nvg_cc_card(vg, pw_card, t->card_pressed, t->card_border);
         char prompt_title[96];
         snprintf(prompt_title, sizeof(prompt_title), "Enter password for \"%s\"", cc->selected_ssid);
-        cc_text_fit(cr, prompt_title, 11.5, true, t->text, CC_PAD + 14.0, cur_y + 16.0, CC_CONTENT_W - 28.0);
+        nvg_draw_text_clamped(vg, prompt_title, 11.5f, true, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                              (float)(CC_PAD + 14.0), (float)(cur_y + 16.0), (float)(CC_CONTENT_W - 28.0));
 
         cc->pw_input_rect = (cc_sub_rect_t){CC_PAD + 12.0, cur_y + 30.0, CC_CONTENT_W - 24.0, 32.0};
-        draw_rounded_rect(cr, cc->pw_input_rect.x, cc->pw_input_rect.y,
-                          cc->pw_input_rect.w, cc->pw_input_rect.h, 8.0);
-        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.35);
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 0.0, 0.48, 1.0, 0.85);
-        cairo_set_line_width(cr, 1.5);
-        cairo_stroke(cr);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, (float)cc->pw_input_rect.x, (float)cc->pw_input_rect.y, (float)cc->pw_input_rect.w, (float)cc->pw_input_rect.h, 8.0f);
+        nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.35f));
+        nvgFill(vg);
+        nvgStrokeColor(vg, nvgRGBAf(0.0f, 0.48f, 1.0f, 0.85f));
+        nvgStrokeWidth(vg, 1.5f);
+        nvgStroke(vg);
 
         if (cc->wifi_password[0] == '\0') {
-            cc_text_at(cr, "Password", 12.0, false, cc_fade(t->text, 0.35),
-                       cc->pw_input_rect.x + 10.0, cc->pw_input_rect.y + 16.0, false, true);
+            nvg_draw_text(vg, "Password", 12.0f, false, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)(t->text.a * 0.35),
+                          (float)(cc->pw_input_rect.x + 10.0), (float)(cc->pw_input_rect.y + 16.0), false, true);
         } else {
-            size_t pass_len = strlen(cc->wifi_password);
+            size_t plen = strlen(cc->wifi_password);
             char bullets[128] = {0};
-            for (size_t b = 0; b < pass_len && b < 40; b++) {
-                strcat(bullets, "•");
-            }
-            cc_text_at(cr, bullets, 15.0, true, t->text,
-                       cc->pw_input_rect.x + 10.0, cc->pw_input_rect.y + 16.0, false, true);
-            double bw = cc_text_w(cr, bullets, 15.0, true);
-            cairo_set_source_rgba(cr, 0.0, 0.48, 1.0, 0.95);
-            cairo_set_line_width(cr, 1.8);
-            cairo_move_to(cr, cc->pw_input_rect.x + 10.0 + bw + 2.0, cc->pw_input_rect.y + 8.0);
-            cairo_line_to(cr, cc->pw_input_rect.x + 10.0 + bw + 2.0, cc->pw_input_rect.y + 24.0);
-            cairo_stroke(cr);
+            for (size_t b = 0; b < plen && b < 40; b++) strcat(bullets, "•");
+            nvg_draw_text(vg, bullets, 15.0f, true, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                          (float)(cc->pw_input_rect.x + 10.0), (float)(cc->pw_input_rect.y + 16.0), false, true);
+            float bw = nvg_text_width(vg, bullets, 15.0f, true);
+            nvgBeginPath(vg);
+            nvgMoveTo(vg, (float)(cc->pw_input_rect.x + 10.0) + bw + 2.0f, (float)(cc->pw_input_rect.y + 8.0));
+            nvgLineTo(vg, (float)(cc->pw_input_rect.x + 10.0) + bw + 2.0f, (float)(cc->pw_input_rect.y + 24.0));
+            nvgStrokeColor(vg, nvgRGBAf(0.0f, 0.48f, 1.0f, 0.95f));
+            nvgStrokeWidth(vg, 1.8f);
+            nvgStroke(vg);
         }
 
-        if (cc->wifi_status_msg[0] != '\0') {
-            bool is_err = (strstr(cc->wifi_status_msg, "fail") != NULL ||
-                           strstr(cc->wifi_status_msg, "Incorrect") != NULL ||
-                           strstr(cc->wifi_status_msg, "required") != NULL);
-            cc_color_t status_col = is_err ? cc_rgba(1.0, 0.40, 0.40, 0.95) : cc_rgba(0.82, 0.85, 0.90, 0.94);
-            cc_text_fit(cr, cc->wifi_status_msg, 10.5, false, status_col,
-                        CC_PAD + 14.0, cur_y + 86.0, CC_CONTENT_W - 148.0);
+        if (cc->wifi_status_msg[0]) {
+            bool is_err = strstr(cc->wifi_status_msg, "fail") || strstr(cc->wifi_status_msg, "Incorrect") || strstr(cc->wifi_status_msg, "required");
+            cc_color_t sc = is_err ? cc_rgba(1.0, 0.40, 0.40, 0.95) : cc_rgba(0.82, 0.85, 0.90, 0.94);
+            nvg_draw_text_clamped(vg, cc->wifi_status_msg, 10.5f, false, (float)sc.r, (float)sc.g, (float)sc.b, (float)sc.a,
+                                  (float)(CC_PAD + 14.0), (float)(cur_y + 86.0), (float)(CC_CONTENT_W - 148.0));
         }
 
         cc->pw_cancel_rect = (cc_sub_rect_t){CC_PAD + CC_CONTENT_W - 138.0, cur_y + 72.0, 62.0, 26.0};
-        draw_rounded_rect(cr, cc->pw_cancel_rect.x, cc->pw_cancel_rect.y,
-                          cc->pw_cancel_rect.w, cc->pw_cancel_rect.h, 7.0);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, cc->sub_hover_cancel ? 0.20 : 0.10);
-        cairo_fill(cr);
-        cc_text_at(cr, "Cancel", 11.5, false, t->text,
-                   cc->pw_cancel_rect.x + cc->pw_cancel_rect.w / 2.0,
-                   cc->pw_cancel_rect.y + cc->pw_cancel_rect.h / 2.0, true, true);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, (float)cc->pw_cancel_rect.x, (float)cc->pw_cancel_rect.y, (float)cc->pw_cancel_rect.w, (float)cc->pw_cancel_rect.h, 7.0f);
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, cc->sub_hover_cancel ? 0.20f : 0.10f));
+        nvgFill(vg);
+        nvg_draw_text(vg, "Cancel", 11.5f, false, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                      (float)(cc->pw_cancel_rect.x + cc->pw_cancel_rect.w * 0.5), (float)(cc->pw_cancel_rect.y + cc->pw_cancel_rect.h * 0.5), true, true);
 
         cc->pw_connect_rect = (cc_sub_rect_t){CC_PAD + CC_CONTENT_W - 68.0, cur_y + 72.0, 58.0, 26.0};
-        draw_rounded_rect(cr, cc->pw_connect_rect.x, cc->pw_connect_rect.y,
-                          cc->pw_connect_rect.w, cc->pw_connect_rect.h, 7.0);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, (float)cc->pw_connect_rect.x, (float)cc->pw_connect_rect.y, (float)cc->pw_connect_rect.w, (float)cc->pw_connect_rect.h, 7.0f);
+        nvgFillColor(vg, nvgRGBAf(0.0f, 0.48f, 1.0f, cc->wifi_connecting ? 0.55f : (cc->sub_hover_connect ? 1.0f : 0.90f)));
+        nvgFill(vg);
         if (cc->wifi_connecting) {
-            cairo_set_source_rgba(cr, 0.0, 0.48, 1.0, 0.55);
+            nvg_cc_spinner(vg, (float)(cc->pw_connect_rect.x + cc->pw_connect_rect.w * 0.5),
+                           (float)(cc->pw_connect_rect.y + cc->pw_connect_rect.h * 0.5), 6.5f, cc->spinner_phase, cc_rgba(1.0, 1.0, 1.0, 0.95));
         } else {
-            cairo_set_source_rgba(cr, 0.0, 0.48, 1.0, cc->sub_hover_connect ? 1.0 : 0.90);
+            nvg_draw_text(vg, "Join", 11.5f, true, 1.0f, 1.0f, 1.0f, 1.0f,
+                          (float)(cc->pw_connect_rect.x + cc->pw_connect_rect.w * 0.5), (float)(cc->pw_connect_rect.y + cc->pw_connect_rect.h * 0.5), true, true);
         }
-        cairo_fill(cr);
-        if (cc->wifi_connecting) {
-            cc_draw_spinner(cr, cc->pw_connect_rect.x + cc->pw_connect_rect.w / 2.0,
-                            cc->pw_connect_rect.y + cc->pw_connect_rect.h / 2.0,
-                            6.5, cc->spinner_phase, cc_rgba(1.0, 1.0, 1.0, 0.95));
-        } else {
-            cc_text_at(cr, "Join", 11.5, true, cc_rgba(1.0, 1.0, 1.0, 1.0),
-                       cc->pw_connect_rect.x + cc->pw_connect_rect.w / 2.0,
-                       cc->pw_connect_rect.y + cc->pw_connect_rect.h / 2.0, true, true);
-        }
-
         cur_y += pw_card_h + 10.0;
     }
 
-    cc_text_at(cr, cc->wifi_items[0].active ? "CONNECTED & AVAILABLE NETWORKS" : "AVAILABLE NETWORKS",
-               10.0, true, t->text_faint, CC_PAD + 4.0, cur_y + 8.0, false, true);
+    nvg_draw_text(vg, cc->wifi_items[0].active ? "CONNECTED & AVAILABLE NETWORKS" : "AVAILABLE NETWORKS",
+                  10.0f, true, (float)t->text_faint.r, (float)t->text_faint.g, (float)t->text_faint.b, (float)t->text_faint.a,
+                  (float)(CC_PAD + 4.0), (float)(cur_y + 8.0), false, true);
     cur_y += 20.0;
 
     int max_show = cc->password_prompt_open ? 5 : 8;
@@ -3068,221 +2762,171 @@ static void cc_draw_wifi_page(cairo_t *cr, const cc_layout_t *L, const cc_theme_
         double rh = 38.0;
         cc->wifi_items[i].y = cur_y;
         cc->wifi_items[i].h = rh;
-
         bool active = cc->wifi_items[i].active;
-        bool is_connecting = (cc->wifi_connecting &&
-                              strcmp(cc->connecting_ssid, cc->wifi_items[i].ssid) == 0);
-        double hov_a = cc->row_hover_alpha[i];
-        if (cc->sub_hover_row == i && hov_a < 0.25) hov_a = 0.25;
+        bool is_conn = (cc->wifi_connecting && strcmp(cc->connecting_ssid, cc->wifi_items[i].ssid) == 0);
+        float hov_a = (float)cc->row_hover_alpha[i];
+        if (cc->sub_hover_row == i && hov_a < 0.25f) hov_a = 0.25f;
 
-        if (hov_a > 0.01 || active || is_connecting) {
-            draw_rounded_rect(cr, CC_PAD, cur_y + 1.0, CC_CONTENT_W, rh - 2.0, 10.0);
-            if (active) {
-                cairo_set_source_rgba(cr, 0.0, 0.48, 1.0, 0.14 + 0.08 * hov_a);
-            } else {
-                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.13 * hov_a);
-            }
-            cairo_fill(cr);
+        if (hov_a > 0.01f || active || is_conn) {
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, (float)CC_PAD, (float)(cur_y + 1.0), (float)CC_CONTENT_W, (float)(rh - 2.0), 10.0f);
+            nvgFillColor(vg, active ? nvgRGBAf(0.0f, 0.48f, 1.0f, 0.14f + 0.08f * hov_a)
+                                    : nvgRGBAf(1.0f, 1.0f, 1.0f, 0.13f * hov_a));
+            nvgFill(vg);
         }
 
-        // Circular icon badge (Control Center style)
-        double bcx = CC_PAD + 18.0;
-        double bcy = cur_y + rh / 2.0;
-        draw_circle(cr, bcx, bcy, 12.5);
-        if (active || is_connecting) {
-            cc_set(cr, t->accent_blue);
-        } else {
-            cc_set(cr, t->badge_off);
+        float bcx = (float)(CC_PAD + 18.0), bcy = (float)(cur_y + rh * 0.5);
+        nvgBeginPath(vg);
+        nvgCircle(vg, bcx, bcy, 12.5f);
+        nvgFillColor(vg, nvg_cc_col((active || is_conn) ? t->accent_blue : t->badge_off));
+        nvgFill(vg);
+        nvg_draw_wifi_icon(vg, bcx, bcy, 13.0f, nvgRGBAf(1.0f, 1.0f, 1.0f, (active || is_conn) ? 1.0f : 0.88f));
+
+        nvg_draw_text_clamped(vg, cc->wifi_items[i].ssid, 12.2f, active || is_conn,
+                              (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                              (float)(CC_PAD + 38.0), (float)(cur_y + (active || is_conn ? 13.0 : rh * 0.5)),
+                              (float)(CC_CONTENT_W - 108.0));
+        if (is_conn || active) {
+            nvg_draw_text(vg, is_conn ? "Connecting…" : "Connected", 9.8f, false, 0.82f, 0.85f, 0.90f, 0.94f,
+                          (float)(CC_PAD + 38.0), (float)(cur_y + 27.0), false, true);
         }
-        cairo_fill(cr);
-        draw_wifi_icon(cr, bcx, bcy, 13.0, (active || is_connecting) ? 1.0 : 0.88);
-
-        cc_color_t name_color = active ? t->text : t->text;
-        cc_text_fit(cr, cc->wifi_items[i].ssid, 12.2, active || is_connecting,
-                    name_color, CC_PAD + 38.0, cur_y + (active || is_connecting ? 13.0 : rh / 2.0),
-                    CC_CONTENT_W - 108.0);
-
-        if (is_connecting) {
-            cc_text_at(cr, "Connecting…", 9.8, false, cc_rgba(0.82, 0.85, 0.90, 0.94),
-                       CC_PAD + 38.0, cur_y + 27.0, false, true);
+        if (is_conn) {
+            nvg_cc_spinner(vg, (float)(CC_PAD + CC_CONTENT_W - 18.0), bcy, 7.0f, cc->spinner_phase, cc_rgba(0.82, 0.85, 0.90, 0.94));
         } else if (active) {
-            cc_text_at(cr, "Connected", 9.8, false, cc_rgba(0.82, 0.85, 0.90, 0.94),
-                       CC_PAD + 38.0, cur_y + 27.0, false, true);
+            if (cc->wifi_items[i].secure) nvg_draw_lock_icon(vg, (float)(CC_PAD + CC_CONTENT_W - 36.0), bcy, 11.5f, nvg_cc_col(t->text_dim));
+            nvg_cc_checkmark(vg, (float)(CC_PAD + CC_CONTENT_W - 16.0), bcy, 12.0f, cc_rgba(0.82, 0.85, 0.90, 0.94));
+        } else if (hov_a > 0.05f) {
+            float pw = 44.0f, ph = 22.0f;
+            float px = (float)(CC_PAD + CC_CONTENT_W - pw - 8.0), py = bcy - ph * 0.5f;
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, px, py, pw, ph, ph * 0.5f);
+            nvgFillColor(vg, nvgRGBAf(0.0f, 0.48f, 1.0f, 0.85f * hov_a));
+            nvgFill(vg);
+            nvg_draw_text(vg, "Join", 10.5f, true, 1.0f, 1.0f, 1.0f, hov_a, px + pw * 0.5f, bcy, true, true);
+            if (cc->wifi_items[i].secure) nvg_draw_lock_icon(vg, px - 12.0f, bcy, 11.5f, nvg_cc_col(t->text_dim));
+        } else if (cc->wifi_items[i].secure) {
+            nvg_draw_lock_icon(vg, (float)(CC_PAD + CC_CONTENT_W - 18.0), bcy, 11.5f, nvg_cc_col(t->text_dim));
         }
-
-        if (is_connecting) {
-            cc_draw_spinner(cr, CC_PAD + CC_CONTENT_W - 18.0, bcy, 7.0, cc->spinner_phase, cc_rgba(0.82, 0.85, 0.90, 0.94));
-        } else if (active) {
-            if (cc->wifi_items[i].secure) {
-                cc_draw_lock_icon(cr, CC_PAD + CC_CONTENT_W - 36.0, bcy, 11.5, t->text_dim);
-            }
-            cc_draw_checkmark(cr, CC_PAD + CC_CONTENT_W - 16.0, bcy, 12.0, cc_rgba(0.82, 0.85, 0.90, 0.94));
-        } else {
-            if (hov_a > 0.05) {
-                double pill_w = 44.0, pill_h = 22.0;
-                double px = CC_PAD + CC_CONTENT_W - pill_w - 8.0;
-                double py = bcy - pill_h / 2.0;
-                draw_rounded_rect(cr, px, py, pill_w, pill_h, pill_h / 2.0);
-                cairo_set_source_rgba(cr, 0.0, 0.48, 1.0, 0.85 * hov_a);
-                cairo_fill(cr);
-                cc_text_at(cr, "Join", 10.5, true, cc_rgba(1.0, 1.0, 1.0, hov_a),
-                           px + pill_w / 2.0, bcy, true, true);
-                if (cc->wifi_items[i].secure) {
-                    cc_draw_lock_icon(cr, px - 12.0, bcy, 11.5, t->text_dim);
-                }
-            } else if (cc->wifi_items[i].secure) {
-                cc_draw_lock_icon(cr, CC_PAD + CC_CONTENT_W - 18.0, bcy, 11.5, t->text_dim);
-            }
-        }
-
         cur_y += rh;
     }
 
     if (cc->wifi_count == 0) {
         if (cc->wifi_scanning) {
-            cc_draw_spinner(cr, CC_WIDTH / 2.0 - 56.0, cur_y + 18.0, 6.5, cc->spinner_phase, cc_rgba(0.82, 0.85, 0.90, 0.94));
-            cc_text_at(cr, "Scanning for networks…", 12.0, false, t->text_dim,
-                       CC_WIDTH / 2.0 + 8.0, cur_y + 18.0, true, true);
+            nvg_cc_spinner(vg, (float)(CC_WIDTH * 0.5 - 56.0), (float)(cur_y + 18.0), 6.5f, cc->spinner_phase, cc_rgba(0.82, 0.85, 0.90, 0.94));
+            nvg_draw_text(vg, "Scanning for networks…", 12.0f, false, (float)t->text_dim.r, (float)t->text_dim.g, (float)t->text_dim.b, (float)t->text_dim.a,
+                          (float)(CC_WIDTH * 0.5 + 8.0), (float)(cur_y + 18.0), true, true);
         } else {
-            cc_text_at(cr, "No Wi-Fi Networks Found", 12.0, false, t->text_dim,
-                       CC_WIDTH / 2.0, cur_y + 18.0, true, true);
+            nvg_draw_text(vg, "No Wi-Fi Networks Found", 12.0f, false, (float)t->text_dim.r, (float)t->text_dim.g, (float)t->text_dim.b, (float)t->text_dim.a,
+                          (float)(CC_WIDTH * 0.5), (float)(cur_y + 18.0), true, true);
         }
         cur_y += 38.0;
     }
 
     cur_y += 6.0;
     cc->sub_settings_rect = (cc_sub_rect_t){CC_PAD, cur_y, CC_CONTENT_W, 32.0};
-    draw_rounded_rect(cr, cc->sub_settings_rect.x, cc->sub_settings_rect.y,
-                      cc->sub_settings_rect.w, cc->sub_settings_rect.h, 8.0);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, cc->sub_hover_settings ? 0.16 : 0.08);
-    cairo_fill(cr);
-    cc_text_at(cr, "Wi-Fi Settings…", 11.5, false, t->text,
-               cc->sub_settings_rect.x + 12.0,
-               cc->sub_settings_rect.y + cc->sub_settings_rect.h / 2.0, false, true);
-    cc_draw_chevron(cr, cc->sub_settings_rect.x + cc->sub_settings_rect.w - 14.0,
-                    cc->sub_settings_rect.y + cc->sub_settings_rect.h / 2.0, t->text_dim);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, (float)cc->sub_settings_rect.x, (float)cc->sub_settings_rect.y, (float)cc->sub_settings_rect.w, (float)cc->sub_settings_rect.h, 8.0f);
+    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, cc->sub_hover_settings ? 0.16f : 0.08f));
+    nvgFill(vg);
+    nvg_draw_text(vg, "Wi-Fi Settings…", 11.5f, false, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                  (float)(cc->sub_settings_rect.x + 12.0), (float)(cc->sub_settings_rect.y + cc->sub_settings_rect.h * 0.5), false, true);
+    nvg_draw_chevron_icon(vg, (float)(cc->sub_settings_rect.x + cc->sub_settings_rect.w - 14.0),
+                          (float)(cc->sub_settings_rect.y + cc->sub_settings_rect.h * 0.5), nvg_cc_col(t->text_dim));
 }
 
-static void cc_draw_bluetooth_page(cairo_t *cr, const cc_layout_t *L, const cc_theme_t *t,
-                                   aurade_control_center_t *cc) {
-    (void)L;
+static void nvg_cc_draw_bluetooth_page(NVGcontext *vg, const cc_theme_t *t, aurade_control_center_t *cc) {
     double cur_y = CC_PAD;
-
     cc->sub_back_rect = (cc_sub_rect_t){CC_PAD, cur_y, 64.0, 26.0};
-    cc_draw_back_button(cr, cc->sub_back_rect.x, cc->sub_back_rect.y,
-                        cc->sub_back_rect.w, cc->sub_back_rect.h,
-                        cc->sub_hover_back, t);
-
-    cc_text_at(cr, "Bluetooth", 14.0, true, t->text, CC_WIDTH / 2.0, cur_y + 13.0, true, true);
-
+    nvg_cc_back_button(vg, (float)cc->sub_back_rect.x, (float)cc->sub_back_rect.y,
+                       (float)cc->sub_back_rect.w, (float)cc->sub_back_rect.h, cc->sub_hover_back, t);
+    nvg_draw_text(vg, "Bluetooth", 14.0f, true, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                  (float)(CC_WIDTH * 0.5), (float)(cur_y + 13.0), true, true);
     cc->sub_scan_rect = (cc_sub_rect_t){CC_WIDTH - CC_PAD - 70.0, cur_y + 1.0, 24.0, 24.0};
-    if (cc->bluetooth_enabled) {
-        cc_draw_scan_button(cr, cc->sub_scan_rect, cc->bt_scanning,
-                            cc->sub_hover_scan, cc->spinner_phase, t);
-    }
-
+    if (cc->bluetooth_enabled) nvg_cc_scan_button(vg, cc->sub_scan_rect, cc->bt_scanning, cc->sub_hover_scan, cc->spinner_phase, t);
     cc->sub_toggle_rect = (cc_sub_rect_t){CC_WIDTH - CC_PAD - 38.0, cur_y + 2.0, 38.0, 22.0};
-    cc_draw_toggle_switch(cr, cc->sub_toggle_rect.x, cc->sub_toggle_rect.y,
-                          cc->sub_toggle_rect.w, cc->sub_toggle_rect.h,
-                          cc->bt_toggle_pos, cc->sub_hover_toggle);
+    nvg_cc_toggle_switch(vg, (float)cc->sub_toggle_rect.x, (float)cc->sub_toggle_rect.y,
+                         (float)cc->sub_toggle_rect.w, (float)cc->sub_toggle_rect.h, cc->bt_toggle_pos, cc->sub_hover_toggle);
     cur_y += 38.0;
 
     if (!cc->bluetooth_enabled) {
         cc_rect_t off_card = {CC_PAD, cur_y, CC_CONTENT_W, 64.0};
-        cc_card(cr, off_card, t->card, t->card_border);
-        cc_text_at(cr, "Bluetooth is turned off", 12.5, false, t->text_dim,
-                   CC_WIDTH / 2.0, cur_y + 32.0, true, true);
+        nvg_cc_card(vg, off_card, t->card, t->card_border);
+        nvg_draw_text(vg, "Bluetooth is turned off", 12.5f, false, (float)t->text_dim.r, (float)t->text_dim.g, (float)t->text_dim.b, (float)t->text_dim.a,
+                      (float)(CC_WIDTH * 0.5), (float)(cur_y + 32.0), true, true);
         return;
     }
 
     if (cc->bt_status_msg[0]) {
-        bool is_err = (strstr(cc->bt_status_msg, "fail") != NULL ||
-                       strstr(cc->bt_status_msg, "Failed") != NULL);
-        cc_color_t scol = is_err ? cc_rgba(1.0, 0.42, 0.42, 0.95) : cc_rgba(0.82, 0.85, 0.90, 0.94);
-        cc_text_fit(cr, cc->bt_status_msg, 10.5, false, scol,
-                    CC_PAD + 4.0, cur_y + 10.0, CC_CONTENT_W - 8.0);
+        bool is_err = strstr(cc->bt_status_msg, "fail") || strstr(cc->bt_status_msg, "Failed");
+        cc_color_t sc = is_err ? cc_rgba(1.0, 0.42, 0.42, 0.95) : cc_rgba(0.82, 0.85, 0.90, 0.94);
+        nvg_draw_text_clamped(vg, cc->bt_status_msg, 10.5f, false, (float)sc.r, (float)sc.g, (float)sc.b, (float)sc.a,
+                              (float)(CC_PAD + 4.0), (float)(cur_y + 10.0), (float)(CC_CONTENT_W - 8.0));
         cur_y += 24.0;
     }
 
-    cc_text_at(cr, cc->bt_scanning ? "DEVICES (SCANNING…)" : "DEVICES",
-               10.0, true, t->text_faint, CC_PAD + 4.0, cur_y + 8.0, false, true);
+    nvg_draw_text(vg, cc->bt_scanning ? "DEVICES (SCANNING…)" : "DEVICES",
+                  10.0f, true, (float)t->text_faint.r, (float)t->text_faint.g, (float)t->text_faint.b, (float)t->text_faint.a,
+                  (float)(CC_PAD + 4.0), (float)(cur_y + 8.0), false, true);
     cur_y += 20.0;
 
     for (int i = 0; i < cc->bt_count && i < 6; i++) {
         double rh = 42.0;
         cc->bt_items[i].y = cur_y;
         cc->bt_items[i].h = rh;
+        bool conn = cc->bt_items[i].connected;
+        bool busy = (cc->bt_connecting && strcmp(cc->bt_connecting_mac, cc->bt_items[i].mac) == 0);
+        float hov_a = (float)cc->row_hover_alpha[i];
+        if (cc->sub_hover_row == i && hov_a < 0.25f) hov_a = 0.25f;
 
-        bool connected = cc->bt_items[i].connected;
-        bool is_busy = (cc->bt_connecting &&
-                        strcmp(cc->bt_connecting_mac, cc->bt_items[i].mac) == 0);
-        double hov_a = cc->row_hover_alpha[i];
-        if (cc->sub_hover_row == i && hov_a < 0.25) hov_a = 0.25;
-
-        if (hov_a > 0.01 || connected || is_busy) {
-            draw_rounded_rect(cr, CC_PAD, cur_y + 1.0, CC_CONTENT_W, rh - 2.0, 10.0);
-            if (connected) {
-                cairo_set_source_rgba(cr, 0.0, 0.48, 1.0, 0.14 + 0.08 * hov_a);
-            } else {
-                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.13 * hov_a);
-            }
-            cairo_fill(cr);
+        if (hov_a > 0.01f || conn || busy) {
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, (float)CC_PAD, (float)(cur_y + 1.0), (float)CC_CONTENT_W, (float)(rh - 2.0), 10.0f);
+            nvgFillColor(vg, conn ? nvgRGBAf(0.0f, 0.48f, 1.0f, 0.14f + 0.08f * hov_a)
+                                  : nvgRGBAf(1.0f, 1.0f, 1.0f, 0.13f * hov_a));
+            nvgFill(vg);
         }
 
-        double bcx = CC_PAD + 18.0;
-        double bcy = cur_y + rh / 2.0;
-        draw_circle(cr, bcx, bcy, 13.0);
-        if (connected || is_busy) {
-            cc_set(cr, t->accent_blue);
-        } else {
-            cc_set(cr, t->badge_off);
+        float bcx = (float)(CC_PAD + 18.0), bcy = (float)(cur_y + rh * 0.5);
+        nvgBeginPath(vg);
+        nvgCircle(vg, bcx, bcy, 13.0f);
+        nvgFillColor(vg, nvg_cc_col((conn || busy) ? t->accent_blue : t->badge_off));
+        nvgFill(vg);
+        nvg_draw_bluetooth_icon(vg, bcx, bcy, 14.0f, nvgRGBAf(1.0f, 1.0f, 1.0f, (conn || busy) ? 1.0f : 0.88f));
+
+        nvg_draw_text_clamped(vg, cc->bt_items[i].name, 12.2f, conn || busy,
+                              (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                              (float)(CC_PAD + 38.0), (float)(cur_y + 14.0), (float)(CC_CONTENT_W - 116.0));
+        const char *sub_txt = busy ? (cc->bt_disconnecting ? "Disconnecting…" : "Connecting…") : (conn ? "Connected" : "Not Connected");
+        cc_color_t sub_col = (conn || busy) ? cc_rgba(0.82, 0.85, 0.90, 0.94) : t->text_dim;
+        nvg_draw_text(vg, sub_txt, 10.0f, false, (float)sub_col.r, (float)sub_col.g, (float)sub_col.b, (float)sub_col.a,
+                      (float)(CC_PAD + 38.0), (float)(cur_y + 29.0), false, true);
+
+        if (busy) {
+            nvg_cc_spinner(vg, (float)(CC_PAD + CC_CONTENT_W - 18.0), bcy, 7.5f, cc->spinner_phase, cc_rgba(0.82, 0.85, 0.90, 0.94));
+        } else if (hov_a > 0.05f) {
+            const char *lbl = conn ? "Disconnect" : "Connect";
+            float pw = conn ? 70.0f : 58.0f, ph = 22.0f;
+            float px = (float)(CC_PAD + CC_CONTENT_W - pw - 8.0), py = bcy - ph * 0.5f;
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, px, py, pw, ph, ph * 0.5f);
+            nvgFillColor(vg, conn ? nvgRGBAf(1.0f, 0.35f, 0.35f, 0.25f * hov_a) : nvgRGBAf(0.0f, 0.48f, 1.0f, 0.85f * hov_a));
+            nvgFill(vg);
+            nvg_draw_text(vg, lbl, 10.2f, true, conn ? 1.0f : 1.0f, conn ? 0.55f : 1.0f, conn ? 0.55f : 1.0f, hov_a,
+                          px + pw * 0.5f, bcy, true, true);
+        } else if (conn) {
+            nvg_cc_checkmark(vg, (float)(CC_PAD + CC_CONTENT_W - 16.0), bcy, 12.0f, cc_rgba(0.82, 0.85, 0.90, 0.94));
         }
-        cairo_fill(cr);
-        draw_bluetooth_icon(cr, bcx, bcy, 14.0, (connected || is_busy) ? 1.0 : 0.88);
-
-        cc_text_fit(cr, cc->bt_items[i].name, 12.2, connected || is_busy,
-                    t->text, CC_PAD + 38.0, cur_y + 14.0, CC_CONTENT_W - 116.0);
-
-        const char *sub_txt = connected ? "Connected" : "Not Connected";
-        cc_color_t sub_col = connected ? cc_rgba(0.82, 0.85, 0.90, 0.94) : t->text_dim;
-        if (is_busy) {
-            sub_txt = cc->bt_disconnecting ? "Disconnecting…" : "Connecting…";
-            sub_col = cc_rgba(0.82, 0.85, 0.90, 0.94);
-        }
-        cc_text_at(cr, sub_txt, 10.0, false, sub_col, CC_PAD + 38.0, cur_y + 29.0, false, true);
-
-        if (is_busy) {
-            cc_draw_spinner(cr, CC_PAD + CC_CONTENT_W - 18.0, bcy, 7.5, cc->spinner_phase, cc_rgba(0.82, 0.85, 0.90, 0.94));
-        } else if (hov_a > 0.05) {
-            const char *btn_lbl = connected ? "Disconnect" : "Connect";
-            double pill_w = connected ? 70.0 : 58.0;
-            double pill_h = 22.0;
-            double px = CC_PAD + CC_CONTENT_W - pill_w - 8.0;
-            double py = bcy - pill_h / 2.0;
-            draw_rounded_rect(cr, px, py, pill_w, pill_h, pill_h / 2.0);
-            if (connected) {
-                cairo_set_source_rgba(cr, 1.0, 0.35, 0.35, 0.25 * hov_a);
-            } else {
-                cairo_set_source_rgba(cr, 0.0, 0.48, 1.0, 0.85 * hov_a);
-            }
-            cairo_fill(cr);
-            cc_color_t lbl_col = connected ? cc_rgba(1.0, 0.55, 0.55, hov_a) : cc_rgba(1.0, 1.0, 1.0, hov_a);
-            cc_text_at(cr, btn_lbl, 10.2, true, lbl_col, px + pill_w / 2.0, bcy, true, true);
-        } else if (connected) {
-            cc_draw_checkmark(cr, CC_PAD + CC_CONTENT_W - 16.0, bcy, 12.0, cc_rgba(0.82, 0.85, 0.90, 0.94));
-        }
-
         cur_y += rh;
     }
 
     if (cc->bt_count == 0) {
         if (cc->bt_scanning) {
-            cc_draw_spinner(cr, CC_WIDTH / 2.0 - 60.0, cur_y + 18.0, 6.5, cc->spinner_phase, cc_rgba(0.82, 0.85, 0.90, 0.94));
-            cc_text_at(cr, "Searching for devices…", 12.0, false, t->text_dim,
-                       CC_WIDTH / 2.0 + 8.0, cur_y + 18.0, true, true);
+            nvg_cc_spinner(vg, (float)(CC_WIDTH * 0.5 - 60.0), (float)(cur_y + 18.0), 6.5f, cc->spinner_phase, cc_rgba(0.82, 0.85, 0.90, 0.94));
+            nvg_draw_text(vg, "Searching for devices…", 12.0f, false, (float)t->text_dim.r, (float)t->text_dim.g, (float)t->text_dim.b, (float)t->text_dim.a,
+                          (float)(CC_WIDTH * 0.5 + 8.0), (float)(cur_y + 18.0), true, true);
         } else {
-            cc_text_at(cr, "No Bluetooth Devices Found", 12.0, false, t->text_dim,
-                       CC_WIDTH / 2.0, cur_y + 18.0, true, true);
+            nvg_draw_text(vg, "No Bluetooth Devices Found", 12.0f, false, (float)t->text_dim.r, (float)t->text_dim.g, (float)t->text_dim.b, (float)t->text_dim.a,
+                          (float)(CC_WIDTH * 0.5), (float)(cur_y + 18.0), true, true);
         }
         cur_y += 38.0;
     }
@@ -3290,217 +2934,151 @@ static void cc_draw_bluetooth_page(cairo_t *cr, const cc_layout_t *L, const cc_t
     if (cc->bt_codec_count > 0) {
         cur_y += 6.0;
         char hdr[96];
-        if (cc->bt_codec_dev_name[0]) {
-            snprintf(hdr, sizeof(hdr), "AUDIO CODEC · %s", cc->bt_codec_dev_name);
-        } else {
-            snprintf(hdr, sizeof(hdr), "AUDIO CODEC");
-        }
-        cc_text_fit(cr, hdr, 10.0, true, t->text_faint,
-                    CC_PAD + 4.0, cur_y + 8.0, CC_CONTENT_W - 8.0);
+        if (cc->bt_codec_dev_name[0]) snprintf(hdr, sizeof(hdr), "AUDIO CODEC · %s", cc->bt_codec_dev_name);
+        else snprintf(hdr, sizeof(hdr), "AUDIO CODEC");
+        nvg_draw_text_clamped(vg, hdr, 10.0f, true, (float)t->text_faint.r, (float)t->text_faint.g, (float)t->text_faint.b, (float)t->text_faint.a,
+                              (float)(CC_PAD + 4.0), (float)(cur_y + 8.0), (float)(CC_CONTENT_W - 8.0));
         cur_y += 18.0;
-
-        double gap = 6.0;
-        double pill_w = (CC_CONTENT_W - 2.0 * gap) / 3.0;
-        double pill_h = 24.0;
+        double gap = 6.0, pill_w = (CC_CONTENT_W - 2.0 * gap) / 3.0, pill_h = 24.0;
         for (int i = 0; i < cc->bt_codec_count; i++) {
-            int col = i % 3;
-            int row = i / 3;
-            double px = CC_PAD + col * (pill_w + gap);
-            double py = cur_y + row * (pill_h + 4.0);
+            int col = i % 3, row = i / 3;
+            double px = CC_PAD + col * (pill_w + gap), py = cur_y + row * (pill_h + 4.0);
             cc->bt_codecs[i].rect = (cc_sub_rect_t){px, py, pill_w, pill_h};
-
-            bool is_active = (i == cc->bt_codec_active);
-            bool is_hov = (i == cc->bt_codec_hover);
-
-            draw_rounded_rect(cr, px, py, pill_w, pill_h, 7.0);
-            if (is_active) {
-                cc_set(cr, t->accent);
-            } else if (is_hov) {
-                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18);
-            } else {
-                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.08);
-            }
-            cairo_fill(cr);
-
-            cc_color_t txt_col = is_active ? cc_rgba(1.0, 1.0, 1.0, 0.98) : t->text;
-            cairo_save(cr);
-            cairo_rectangle(cr, px + 4.0, py, pill_w - 8.0, pill_h);
-            cairo_clip(cr);
-            cc_text_at(cr, cc->bt_codecs[i].label, 10.0, is_active, txt_col,
-                       px + pill_w / 2.0, py + pill_h / 2.0, true, true);
-            cairo_restore(cr);
+            bool ia = (i == cc->bt_codec_active), ih = (i == cc->bt_codec_hover);
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, (float)px, (float)py, (float)pill_w, (float)pill_h, 7.0f);
+            nvgFillColor(vg, ia ? nvg_cc_col(t->accent) : nvgRGBAf(1.0f, 1.0f, 1.0f, ih ? 0.18f : 0.08f));
+            nvgFill(vg);
+            cc_color_t tc = ia ? cc_rgba(1.0, 1.0, 1.0, 0.98) : t->text;
+            nvg_draw_text(vg, cc->bt_codecs[i].label, 10.0f, ia, (float)tc.r, (float)tc.g, (float)tc.b, (float)tc.a,
+                          (float)(px + pill_w * 0.5), (float)(py + pill_h * 0.5), true, true);
         }
-        int rows = (cc->bt_codec_count + 2) / 3;
-        cur_y += rows * (pill_h + 4.0);
+        cur_y += ((cc->bt_codec_count + 2) / 3) * (pill_h + 4.0);
     }
 
     cur_y += 6.0;
     cc->sub_settings_rect = (cc_sub_rect_t){CC_PAD, cur_y, CC_CONTENT_W, 32.0};
-    draw_rounded_rect(cr, cc->sub_settings_rect.x, cc->sub_settings_rect.y,
-                      cc->sub_settings_rect.w, cc->sub_settings_rect.h, 8.0);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, cc->sub_hover_settings ? 0.16 : 0.08);
-    cairo_fill(cr);
-    cc_text_at(cr, "Bluetooth Settings…", 11.5, false, t->text,
-               cc->sub_settings_rect.x + 12.0,
-               cc->sub_settings_rect.y + cc->sub_settings_rect.h / 2.0, false, true);
-    cc_draw_chevron(cr, cc->sub_settings_rect.x + cc->sub_settings_rect.w - 14.0,
-                    cc->sub_settings_rect.y + cc->sub_settings_rect.h / 2.0, t->text_dim);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, (float)cc->sub_settings_rect.x, (float)cc->sub_settings_rect.y, (float)cc->sub_settings_rect.w, (float)cc->sub_settings_rect.h, 8.0f);
+    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, cc->sub_hover_settings ? 0.16f : 0.08f));
+    nvgFill(vg);
+    nvg_draw_text(vg, "Bluetooth Settings…", 11.5f, false, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                  (float)(cc->sub_settings_rect.x + 12.0), (float)(cc->sub_settings_rect.y + cc->sub_settings_rect.h * 0.5), false, true);
+    nvg_draw_chevron_icon(vg, (float)(cc->sub_settings_rect.x + cc->sub_settings_rect.w - 14.0),
+                          (float)(cc->sub_settings_rect.y + cc->sub_settings_rect.h * 0.5), nvg_cc_col(t->text_dim));
 }
 
-static void cc_draw_sound_page(cairo_t *cr, const cc_layout_t *L, const cc_theme_t *t,
-                               aurade_control_center_t *cc) {
-    (void)L;
+static void nvg_cc_draw_sound_page(NVGcontext *vg, const cc_theme_t *t, aurade_control_center_t *cc) {
     double cur_y = CC_PAD;
-
     cc->sub_back_rect = (cc_sub_rect_t){CC_PAD, cur_y, 64.0, 26.0};
-    cc_draw_back_button(cr, cc->sub_back_rect.x, cc->sub_back_rect.y,
-                        cc->sub_back_rect.w, cc->sub_back_rect.h,
-                        cc->sub_hover_back, t);
-
-    cc_text_at(cr, "Sound", 14.0, true, t->text, CC_WIDTH / 2.0, cur_y + 13.0, true, true);
+    nvg_cc_back_button(vg, (float)cc->sub_back_rect.x, (float)cc->sub_back_rect.y,
+                       (float)cc->sub_back_rect.w, (float)cc->sub_back_rect.h, cc->sub_hover_back, t);
+    nvg_draw_text(vg, "Sound", 14.0f, true, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                  (float)(CC_WIDTH * 0.5), (float)(cur_y + 13.0), true, true);
     cur_y += 36.0;
 
     double card_h = 56.0;
     cc_rect_t scard = {CC_PAD, cur_y, CC_CONTENT_W, card_h};
-    cc_card(cr, scard, t->card, t->card_border);
+    nvg_cc_card(vg, scard, t->card, t->card_border);
 
-    cc->sound_sub_mute_rect = (cc_sub_rect_t){CC_PAD + 10.0, cur_y + (card_h - 28.0) / 2.0, 28.0, 28.0};
+    cc->sound_sub_mute_rect = (cc_sub_rect_t){CC_PAD + 10.0, cur_y + (card_h - 28.0) * 0.5, 28.0, 28.0};
     if (cc->sub_hover_mute) {
-        draw_rounded_rect(cr, cc->sound_sub_mute_rect.x, cc->sound_sub_mute_rect.y, 28.0, 28.0, 6.0);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
-        cairo_fill(cr);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, (float)cc->sound_sub_mute_rect.x, (float)cc->sound_sub_mute_rect.y, 28.0f, 28.0f, 6.0f);
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f));
+        nvgFill(vg);
     }
-    draw_speaker_icon(cr, cc->sound_sub_mute_rect.x + 14.0, cc->sound_sub_mute_rect.y + 14.0, 16.0,
-                      cc->volume_muted ? 0.45 : 0.95);
+    nvg_draw_speaker_icon(vg, (float)(cc->sound_sub_mute_rect.x + 14.0), (float)(cc->sound_sub_mute_rect.y + 14.0),
+                          16.0f, nvgRGBAf(1.0f, 1.0f, 1.0f, cc->volume_muted ? 0.45f : 0.95f));
 
-    cc->sound_sub_slider_rect = (cc_sub_rect_t){CC_PAD + 44.0, cur_y + (card_h - 18.0) / 2.0,
-                                                CC_CONTENT_W - 90.0, 18.0};
-    draw_rounded_rect(cr, cc->sound_sub_slider_rect.x, cc->sound_sub_slider_rect.y,
-                      cc->sound_sub_slider_rect.w, cc->sound_sub_slider_rect.h, 9.0);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.15);
-    cairo_fill(cr);
-
+    cc->sound_sub_slider_rect = (cc_sub_rect_t){CC_PAD + 44.0, cur_y + (card_h - 18.0) * 0.5, CC_CONTENT_W - 90.0, 18.0};
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, (float)cc->sound_sub_slider_rect.x, (float)cc->sound_sub_slider_rect.y,
+                   (float)cc->sound_sub_slider_rect.w, (float)cc->sound_sub_slider_rect.h, 9.0f);
+    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.15f));
+    nvgFill(vg);
     double fill_p = cc->volume_muted ? 0.0 : cc->volume;
     if (fill_p < 0.0) fill_p = 0.0;
     if (fill_p > 1.0) fill_p = 1.0;
     if (fill_p > 0.01) {
-        draw_rounded_rect(cr, cc->sound_sub_slider_rect.x, cc->sound_sub_slider_rect.y,
-                          cc->sound_sub_slider_rect.w * fill_p, cc->sound_sub_slider_rect.h, 9.0);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.90);
-        cairo_fill(cr);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, (float)cc->sound_sub_slider_rect.x, (float)cc->sound_sub_slider_rect.y,
+                       (float)(cc->sound_sub_slider_rect.w * fill_p), (float)cc->sound_sub_slider_rect.h, 9.0f);
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.90f));
+        nvgFill(vg);
     }
-
     char vol_str[16];
     if (cc->volume_muted) snprintf(vol_str, sizeof(vol_str), "Muted");
     else snprintf(vol_str, sizeof(vol_str), "%d%%", (int)lround(cc->volume * 100.0));
-    cc_text_at(cr, vol_str, 11.0, true, t->text, CC_PAD + CC_CONTENT_W - 14.0,
-               cur_y + card_h / 2.0, true, true);
-
+    nvg_draw_text(vg, vol_str, 11.0f, true, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                  (float)(CC_PAD + CC_CONTENT_W - 14.0), (float)(cur_y + card_h * 0.5), true, true);
     cur_y += card_h + 10.0;
 
-    cc_text_at(cr, "OUTPUT", 10.0, true, t->text_faint, CC_PAD + 4.0, cur_y + 8.0, false, true);
+    nvg_draw_text(vg, "OUTPUT", 10.0f, true, (float)t->text_faint.r, (float)t->text_faint.g, (float)t->text_faint.b, (float)t->text_faint.a,
+                  (float)(CC_PAD + 4.0), (float)(cur_y + 8.0), false, true);
     cur_y += 18.0;
-
     for (int i = 0; i < cc->audio_output_count && i < 4; i++) {
         cc->audio_outputs[i].y = cur_y;
         cc->audio_outputs[i].h = 32.0;
-
-        bool row_hover = (cc->sub_hover_row == i);
-        if (row_hover) {
-            draw_rounded_rect(cr, CC_PAD, cur_y, CC_CONTENT_W, 32.0, 8.0);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12);
-            cairo_fill(cr);
+        if (cc->sub_hover_row == i) {
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, (float)CC_PAD, (float)cur_y, (float)CC_CONTENT_W, 32.0f, 8.0f);
+            nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.12f));
+            nvgFill(vg);
         }
-
-        draw_speaker_icon(cr, CC_PAD + 16.0, cur_y + 16.0, 13.0, 0.90);
-
-        cc_color_t name_col = cc->audio_outputs[i].is_default ? cc_rgba(0.90, 0.92, 0.96, 0.98) : t->text;
-        cc_text_fit(cr, cc->audio_outputs[i].description, 12.0, cc->audio_outputs[i].is_default,
-                    name_col, CC_PAD + 34.0, cur_y + 16.0, CC_CONTENT_W - 60.0);
-
-        if (cc->audio_outputs[i].is_default) {
-            cc_draw_checkmark(cr, CC_PAD + CC_CONTENT_W - 16.0, cur_y + 16.0, 12.0, cc_rgba(0.82, 0.85, 0.90, 0.94));
-        }
-
+        nvg_draw_speaker_icon(vg, (float)(CC_PAD + 16.0), (float)(cur_y + 16.0), 13.0f, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.90f));
+        cc_color_t nc = cc->audio_outputs[i].is_default ? cc_rgba(0.90, 0.92, 0.96, 0.98) : t->text;
+        nvg_draw_text_clamped(vg, cc->audio_outputs[i].description, 12.0f, cc->audio_outputs[i].is_default,
+                              (float)nc.r, (float)nc.g, (float)nc.b, (float)nc.a,
+                              (float)(CC_PAD + 34.0), (float)(cur_y + 16.0), (float)(CC_CONTENT_W - 60.0));
+        if (cc->audio_outputs[i].is_default) nvg_cc_checkmark(vg, (float)(CC_PAD + CC_CONTENT_W - 16.0), (float)(cur_y + 16.0), 12.0f, cc_rgba(0.82, 0.85, 0.90, 0.94));
         cur_y += 32.0;
     }
 
     cur_y += 6.0;
-
-    cc_text_at(cr, "INPUT", 10.0, true, t->text_faint, CC_PAD + 4.0, cur_y + 8.0, false, true);
+    nvg_draw_text(vg, "INPUT", 10.0f, true, (float)t->text_faint.r, (float)t->text_faint.g, (float)t->text_faint.b, (float)t->text_faint.a,
+                  (float)(CC_PAD + 4.0), (float)(cur_y + 8.0), false, true);
     cur_y += 18.0;
-
     for (int i = 0; i < cc->audio_input_count && i < 3; i++) {
         cc->audio_inputs[i].y = cur_y;
         cc->audio_inputs[i].h = 32.0;
-
-        bool row_hover = (cc->sub_hover_row == 100 + i);
-        if (row_hover) {
-            draw_rounded_rect(cr, CC_PAD, cur_y, CC_CONTENT_W, 32.0, 8.0);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12);
-            cairo_fill(cr);
+        if (cc->sub_hover_row == 100 + i) {
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, (float)CC_PAD, (float)cur_y, (float)CC_CONTENT_W, 32.0f, 8.0f);
+            nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.12f));
+            nvgFill(vg);
         }
-
-        cc_icon(cr, CC_ICON_MOON, CC_PAD + 16.0, cur_y + 16.0, 13.0, cc_fade(t->text, 0.85));
-
-        cc_color_t name_col = cc->audio_inputs[i].is_default ? cc_rgba(0.90, 0.92, 0.96, 0.98) : t->text;
-        cc_text_fit(cr, cc->audio_inputs[i].description, 12.0, cc->audio_inputs[i].is_default,
-                    name_col, CC_PAD + 34.0, cur_y + 16.0, CC_CONTENT_W - 60.0);
-
-        if (cc->audio_inputs[i].is_default) {
-            cc_draw_checkmark(cr, CC_PAD + CC_CONTENT_W - 16.0, cur_y + 16.0, 12.0, cc_rgba(0.82, 0.85, 0.90, 0.94));
-        }
-
+        nvg_cc_icon(vg, CC_ICON_MOON, (float)(CC_PAD + 16.0), (float)(cur_y + 16.0), 13.0f, cc_fade(t->text, 0.85));
+        cc_color_t nc = cc->audio_inputs[i].is_default ? cc_rgba(0.90, 0.92, 0.96, 0.98) : t->text;
+        nvg_draw_text_clamped(vg, cc->audio_inputs[i].description, 12.0f, cc->audio_inputs[i].is_default,
+                              (float)nc.r, (float)nc.g, (float)nc.b, (float)nc.a,
+                              (float)(CC_PAD + 34.0), (float)(cur_y + 16.0), (float)(CC_CONTENT_W - 60.0));
+        if (cc->audio_inputs[i].is_default) nvg_cc_checkmark(vg, (float)(CC_PAD + CC_CONTENT_W - 16.0), (float)(cur_y + 16.0), 12.0f, cc_rgba(0.82, 0.85, 0.90, 0.94));
         cur_y += 32.0;
     }
 
     cur_y += 6.0;
     cc->sub_settings_rect = (cc_sub_rect_t){CC_PAD, cur_y, CC_CONTENT_W, 32.0};
-    draw_rounded_rect(cr, cc->sub_settings_rect.x, cc->sub_settings_rect.y,
-                      cc->sub_settings_rect.w, cc->sub_settings_rect.h, 8.0);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, cc->sub_hover_settings ? 0.16 : 0.08);
-    cairo_fill(cr);
-    cc_text_at(cr, "Sound Settings…", 11.5, false, t->text,
-               cc->sub_settings_rect.x + 12.0,
-               cc->sub_settings_rect.y + cc->sub_settings_rect.h / 2.0, false, true);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, (float)cc->sub_settings_rect.x, (float)cc->sub_settings_rect.y, (float)cc->sub_settings_rect.w, (float)cc->sub_settings_rect.h, 8.0f);
+    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, cc->sub_hover_settings ? 0.16f : 0.08f));
+    nvgFill(vg);
+    nvg_draw_text(vg, "Sound Settings…", 11.5f, false, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                  (float)(cc->sub_settings_rect.x + 12.0), (float)(cc->sub_settings_rect.y + cc->sub_settings_rect.h * 0.5), false, true);
 }
 
-static void cc_draw_page_content(cairo_t *cr, cc_page_t page, const cc_theme_t *theme,
-                                 aurade_control_center_t *cc) {
+static void nvg_cc_draw_page(NVGcontext *vg, cc_page_t page, const cc_theme_t *theme, aurade_control_center_t *cc) {
     cc_layout_t L = cc_layout_for_page(cc, page);
-    if (page == CC_PAGE_WIFI) {
-        cc_draw_wifi_page(cr, &L, theme, cc);
-    } else if (page == CC_PAGE_BLUETOOTH) {
-        cc_draw_bluetooth_page(cr, &L, theme, cc);
-    } else if (page == CC_PAGE_SOUND) {
-        cc_draw_sound_page(cr, &L, theme, cc);
-    } else {
-        cc_draw_connectivity(cr, &L, theme, cc);
-        cc_draw_focus(cr, &L, theme, cc);
-        cc_draw_action_tiles(cr, &L, theme, cc);
-
-        cc_draw_slider_card(cr, L.display, L.display_track, L.display_detail, theme,
-                            CC_ICON_SUN, CC_ICON_DISPLAY_BADGE, "Display",
-                            cc->brightness, false, cc->brightness_available,
-                            cc->hover == CC_MODULE_DISPLAY, cc->pressed == CC_MODULE_DISPLAY,
-                            cc->hover == CC_MODULE_DISPLAY_DETAIL, cc->pressed == CC_MODULE_DISPLAY_DETAIL);
-
-        cc_draw_slider_card(cr, L.sound, L.sound_track, L.sound_detail, theme,
-                            CC_ICON_SPEAKER, CC_ICON_AIRPLAY_AUDIO, "Sound",
-                            cc->volume, cc->volume_muted, cc->volume_available,
-                            cc->hover == CC_MODULE_SOUND, cc->pressed == CC_MODULE_SOUND,
-                            cc->hover == CC_MODULE_SOUND_DETAIL, cc->pressed == CC_MODULE_SOUND_DETAIL);
-
-        if (L.show_now_playing) cc_draw_now_playing(cr, &L, theme, cc);
-
-        cc_draw_footer(cr, &L, theme, cc);
-    }
+    if (page == CC_PAGE_WIFI) nvg_cc_draw_wifi_page(vg, theme, cc);
+    else if (page == CC_PAGE_BLUETOOTH) nvg_cc_draw_bluetooth_page(vg, theme, cc);
+    else if (page == CC_PAGE_SOUND) nvg_cc_draw_sound_page(vg, theme, cc);
+    else nvg_cc_draw_main(vg, &L, theme, cc);
 }
 
-void control_center_render(aurade_control_center_t *cc) {
-    if (!cc || !cc->buffer || !cc->buffer->cr) return;
-    cc->needs_render = false;
-    cairo_t *cr = cc->buffer->cr;
+static bool cc_render_nvg(aurade_control_center_t *cc) {
+    if (!cc || !cc->nvg_buf || !nvg_renderer_available()) return false;
+    NVGcontext *vg = nvg_buffer_begin(cc->nvg_buf);
+    if (!vg) return false;
 
     cc_layout_t L = cc_layout(cc);
     double panel_h = (cc->anim_panel_h > 100.0) ? cc->anim_panel_h : L.panel_h;
@@ -3508,119 +3086,122 @@ void control_center_render(aurade_control_center_t *cc) {
     const char *accent = (cc->server && cc->server->config.accent_color[0]) ? cc->server->config.accent_color : "";
     cc_theme_t theme = cc_theme(dark, accent[0] ? accent : NULL);
 
-    int bw = cc->buffer->width;
-    int bh = cc->buffer->height;
-    bool bg_rebuilt = false;
-    if (!cc->bg_cache || cc->bg_cache_w != bw || cc->bg_cache_h != bh ||
-        fabs(cc->bg_cache_panel_h - panel_h) > 0.25 ||
-        cc->bg_cache_dark != dark ||
-        strncmp(cc->bg_cache_accent, accent, sizeof(cc->bg_cache_accent)) != 0) {
-        if (!cc->bg_cache || cc->bg_cache_w != bw || cc->bg_cache_h != bh) {
-            if (cc->bg_cache) cairo_surface_destroy(cc->bg_cache);
-            cc->bg_cache = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, bw, bh);
-            cc->bg_cache_w = bw;
-            cc->bg_cache_h = bh;
-        }
-        cairo_t *bcr = cairo_create(cc->bg_cache);
-        cairo_set_operator(bcr, CAIRO_OPERATOR_CLEAR);
-        cairo_paint(bcr);
-        cairo_set_operator(bcr, CAIRO_OPERATOR_OVER);
-        draw_drop_shadow(bcr, CC_SHADOW_PAD, CC_SHADOW_PAD, CC_WIDTH, panel_h,
-                         CC_RADIUS, 20.0, theme.shadow);
-        cairo_translate(bcr, CC_SHADOW_PAD, CC_SHADOW_PAD);
-        cc_draw_panel(bcr, CC_WIDTH, panel_h, &theme, cc);
-        cairo_destroy(bcr);
-
-        cc->bg_cache_panel_h = panel_h;
-        cc->bg_cache_dark = dark;
-        snprintf(cc->bg_cache_accent, sizeof(cc->bg_cache_accent), "%s", accent);
-        bg_rebuilt = true;
-    }
-    if (bg_rebuilt && cc->active) {
-        cc_apply_transform(cc, cc->progress);
+    static double s_last_panel_h = 0.0;
+    if (fabs(s_last_panel_h - panel_h) > 0.25) {
+        s_last_panel_h = panel_h;
+        if (cc->active) cc_apply_transform(cc, cc->progress);
     }
 
-    int partial = cc->dirty_slider;
-    cc->dirty_slider = 0;
+    nvg_draw_drop_shadow(vg, (float)CC_SHADOW_PAD, (float)CC_SHADOW_PAD, (float)CC_WIDTH, (float)panel_h,
+                         (float)CC_RADIUS, 20.0f, (float)theme.shadow);
 
-    if (!bg_rebuilt && partial != 0 && cc->has_full_render &&
-        cc->current_page == CC_PAGE_MAIN && cc->page_anim >= 0.999) {
-        cc_rect_t card = (partial == 1) ? L.display : L.sound;
-        int dx = (int)floor(CC_SHADOW_PAD + card.x - 2.0);
-        int dy = (int)floor(CC_SHADOW_PAD + card.y - 2.0);
-        int dw = (int)ceil(card.w + 4.0);
-        int dh = (int)ceil(card.h + 4.0);
+    nvgSave(vg);
+    nvgTranslate(vg, (float)CC_SHADOW_PAD, (float)CC_SHADOW_PAD);
+    nvg_cc_panel(vg, (float)CC_WIDTH, (float)panel_h, &theme);
 
-        cairo_save(cr);
-        cairo_rectangle(cr, dx, dy, dw, dh);
-        cairo_clip(cr);
-
-        cairo_set_source_surface(cr, cc->bg_cache, 0.0, 0.0);
-        cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-        cairo_paint(cr);
-        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-
-        cairo_translate(cr, CC_SHADOW_PAD, CC_SHADOW_PAD);
-        if (partial == 1) {
-            cc_draw_slider_card(cr, L.display, L.display_track, L.display_detail, &theme,
-                                CC_ICON_SUN, CC_ICON_DISPLAY_BADGE, "Display",
-                                cc->brightness, false, cc->brightness_available,
-                                cc->hover == CC_MODULE_DISPLAY, cc->pressed == CC_MODULE_DISPLAY,
-                                cc->hover == CC_MODULE_DISPLAY_DETAIL, cc->pressed == CC_MODULE_DISPLAY_DETAIL);
-        } else {
-            cc_draw_slider_card(cr, L.sound, L.sound_track, L.sound_detail, &theme,
-                                CC_ICON_SPEAKER, CC_ICON_AIRPLAY_AUDIO, "Sound",
-                                cc->volume, cc->volume_muted, cc->volume_available,
-                                cc->hover == CC_MODULE_SOUND, cc->pressed == CC_MODULE_SOUND,
-                                cc->hover == CC_MODULE_SOUND_DETAIL, cc->pressed == CC_MODULE_SOUND_DETAIL);
-        }
-        cairo_restore(cr);
-
-        if (cc->scene_buffer) {
-            cairo_buffer_apply_to_scene_damage(cc->buffer, cc->scene_buffer, dx, dy, dw, dh);
-        }
-        return;
-    }
-
-    cairo_save(cr);
-    cairo_set_source_surface(cr, cc->bg_cache, 0.0, 0.0);
-    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-    cairo_paint(cr);
-    cairo_restore(cr);
-
-    cairo_save(cr);
-    cairo_translate(cr, CC_SHADOW_PAD, CC_SHADOW_PAD);
-
-    // Clip content to rounded panel bounds for smooth page slide/height transitions
-    draw_rounded_rect(cr, 0.0, 0.0, CC_WIDTH, panel_h, CC_RADIUS);
-    cairo_clip(cr);
-
+    nvgScissor(vg, 0.0f, 0.0f, (float)CC_WIDTH, (float)panel_h);
     if (cc->page_anim < 0.999 && cc->prev_page != cc->current_page) {
-        double p = cc->page_anim;
-        double ease = 1.0 - pow(1.0 - p, 3.0);
-        double shift = 36.0 * (double)cc->page_anim_dir;
+        float p = (float)cc->page_anim;
+        float ease = 1.0f - powf(1.0f - p, 3.0f);
+        float shift = 36.0f * (float)cc->page_anim_dir;
 
-        // Outgoing page
-        cairo_push_group(cr);
-        cairo_translate(cr, -shift * ease, 0.0);
-        cc_draw_page_content(cr, cc->prev_page, &theme, cc);
-        cairo_pop_group_to_source(cr);
-        cairo_paint_with_alpha(cr, 1.0 - ease);
+        nvgSave(vg);
+        nvgGlobalAlpha(vg, 1.0f - ease);
+        nvgTranslate(vg, -shift * ease, 0.0f);
+        nvg_cc_draw_page(vg, cc->prev_page, &theme, cc);
+        nvgRestore(vg);
 
-        // Incoming page
-        cairo_push_group(cr);
-        cairo_translate(cr, shift * (1.0 - ease), 0.0);
-        cc_draw_page_content(cr, cc->current_page, &theme, cc);
-        cairo_pop_group_to_source(cr);
-        cairo_paint_with_alpha(cr, ease);
+        nvgSave(vg);
+        nvgGlobalAlpha(vg, ease);
+        nvgTranslate(vg, shift * (1.0f - ease), 0.0f);
+        nvg_cc_draw_page(vg, cc->current_page, &theme, cc);
+        nvgRestore(vg);
     } else {
-        cc_draw_page_content(cr, cc->current_page, &theme, cc);
+        nvg_cc_draw_page(vg, cc->current_page, &theme, cc);
     }
-
-    cairo_restore(cr);
+    nvgRestore(vg);
 
     cc->has_full_render = true;
-    if (cc->scene_buffer) cairo_buffer_apply_to_scene(cc->buffer, cc->scene_buffer);
+    cc->dirty_slider = 0;
+    int active_h = (int)ceil(panel_h + 2.0 * CC_SHADOW_PAD);
+    if (active_h > cc->nvg_buf->height) active_h = cc->nvg_buf->height;
+    if (active_h > 0 && active_h < cc->nvg_buf->height) {
+        nvg_buffer_end_damage(cc->nvg_buf, cc->scene_buffer, 0, 0, cc->nvg_buf->width, active_h);
+    } else {
+        nvg_buffer_end(cc->nvg_buf, cc->scene_buffer);
+    }
+    return true;
+}
+
+void control_center_render(aurade_control_center_t *cc) {
+    if (!cc) return;
+    cc->needs_render = false;
+    cc_render_nvg(cc);
+}
+
+bool control_center_is_animating(const aurade_control_center_t *cc) {
+    if (!cc || !cc->active) return false;
+    if (cc->page_anim < 0.999) return true;
+    double target_h = cc_layout(cc).panel_h;
+    if (fabs(cc->anim_panel_h - target_h) > 0.5) return true;
+    double wt = cc->wifi_enabled ? 1.0 : 0.0;
+    double bt = cc->bluetooth_enabled ? 1.0 : 0.0;
+    if (fabs(cc->wifi_toggle_pos - wt) > 0.005) return true;
+    if (fabs(cc->bt_toggle_pos - bt) > 0.005) return true;
+    if ((cc->current_page == CC_PAGE_WIFI && (cc->wifi_scanning || cc->wifi_connecting)) ||
+        (cc->current_page == CC_PAGE_BLUETOOTH && (cc->bt_scanning || cc->bt_connecting))) {
+        return true;
+    }
+    return false;
+}
+
+void control_center_tick(aurade_control_center_t *cc, double dt) {
+    if (!cc || !cc->active || dt <= 0.0) return;
+    bool changed = false;
+
+    if (cc->page_anim < 1.0) {
+        cc->page_anim += dt * 4.5;
+        if (cc->page_anim >= 1.0) {
+            cc->page_anim = 1.0;
+            cc->prev_page = cc->current_page;
+        }
+        changed = true;
+    }
+
+    double target_h = cc_layout(cc).panel_h;
+    if (fabs(cc->anim_panel_h - target_h) > 0.5) {
+        double k = 1.0 - exp(-dt * 18.0);
+        cc->anim_panel_h += (target_h - cc->anim_panel_h) * k;
+        if (fabs(cc->anim_panel_h - target_h) <= 0.5) cc->anim_panel_h = target_h;
+        changed = true;
+    }
+
+    double wt = cc->wifi_enabled ? 1.0 : 0.0;
+    if (fabs(cc->wifi_toggle_pos - wt) > 0.005) {
+        double k = 1.0 - exp(-dt * 20.0);
+        cc->wifi_toggle_pos += (wt - cc->wifi_toggle_pos) * k;
+        if (fabs(cc->wifi_toggle_pos - wt) <= 0.005) cc->wifi_toggle_pos = wt;
+        changed = true;
+    }
+
+    double bt = cc->bluetooth_enabled ? 1.0 : 0.0;
+    if (fabs(cc->bt_toggle_pos - bt) > 0.005) {
+        double k = 1.0 - exp(-dt * 20.0);
+        cc->bt_toggle_pos += (bt - cc->bt_toggle_pos) * k;
+        if (fabs(cc->bt_toggle_pos - bt) <= 0.005) cc->bt_toggle_pos = bt;
+        changed = true;
+    }
+
+    if ((cc->current_page == CC_PAGE_WIFI && (cc->wifi_scanning || cc->wifi_connecting)) ||
+        (cc->current_page == CC_PAGE_BLUETOOTH && (cc->bt_scanning || cc->bt_connecting))) {
+        cc->spinner_phase += dt * 6.0;
+        if (cc->spinner_phase > 2.0 * M_PI) cc->spinner_phase -= 2.0 * M_PI;
+        changed = true;
+    }
+
+    if (changed) {
+        cc->needs_render = true;
+    }
 }
 
 static bool cc_handle_subpage_click(aurade_control_center_t *cc, double px, double py) {
@@ -4206,11 +3787,6 @@ void control_center_destroy(aurade_control_center_t *cc) {
         wlr_scene_node_destroy(&cc->blur_node->node);
         cc->blur_node = NULL;
     }
-    if (cc->bg_cache) {
-        cairo_surface_destroy(cc->bg_cache);
-        cc->bg_cache = NULL;
-    }
-    if (cc->buffer) wlr_buffer_drop(&cc->buffer->base);
     free(cc);
 }
 

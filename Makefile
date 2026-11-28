@@ -3,8 +3,8 @@ PREFIX ?= /usr/local
 DATADIR ?= /usr/share
 CFLAGS ?= -Wall -Wextra -O2 -pipe -g -D_GNU_SOURCE -DWLR_USE_UNSTABLE -MMD -MP
 
-PKG_PATHS := $(CURDIR)/deps/local/lib/pkgconfig:$(CURDIR)/deps/local/lib64/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:$(HOME)/.local/lib/pkgconfig:/home/user/AI/local/lib/pkgconfig:$(PKG_CONFIG_PATH)
-PKGS := scenefx-0.5 wlroots-0.20 wayland-server xkbcommon cairo pangocairo json-c libinput libdrm librsvg-2.0 gio-2.0 gio-unix-2.0 xcb xcb-icccm xcb-ewmh pixman-1
+PKG_PATHS := $(CURDIR)/deps/local/lib/pkgconfig:$(CURDIR)/deps/local/lib64/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:$(HOME)/.local/lib/pkgconfig:$(PKG_CONFIG_PATH)
+PKGS := scenefx-0.5 wlroots-0.20 wayland-server xkbcommon json-c libinput libdrm gdk-pixbuf-2.0 gio-2.0 gio-unix-2.0 xcb xcb-icccm xcb-ewmh pixman-1
 
 SKIP_DEP_CHECK_GOALS := clean deps uninstall settings screenshot
 ifeq ($(filter $(SKIP_DEP_CHECK_GOALS),$(MAKECMDGOALS)),)
@@ -15,8 +15,8 @@ $(error Run 'make deps' to build scenefx-0.5 locally, or install the missing *-d
 endif
 endif
 
-INCLUDES = -Isrc $(shell PKG_CONFIG_PATH="$(PKG_PATHS)" pkg-config --cflags $(PKGS))
-LIBS = $(shell PKG_CONFIG_PATH="$(PKG_PATHS)" pkg-config --libs $(PKGS)) -Wl,-rpath,$(CURDIR)/deps/local/lib -Wl,-rpath,$(PREFIX)/lib -Wl,-rpath,/home/user/AI/local/lib -lm -lpthread -lpam -ldl -rdynamic
+INCLUDES = -Isrc -Ideps/nanovg $(shell PKG_CONFIG_PATH="$(PKG_PATHS)" pkg-config --cflags $(PKGS))
+LIBS = $(shell PKG_CONFIG_PATH="$(PKG_PATHS)" pkg-config --libs $(PKGS)) -lGLESv2 -Wl,-rpath,$(CURDIR)/deps/local/lib -Wl,-rpath,$(PREFIX)/lib -lm -lpthread -lpam -ldl -rdynamic
 
 SCENEFX_INC_DIR := $(shell PKG_CONFIG_PATH="$(PKG_PATHS)" pkg-config --variable=includedir scenefx-0.5 2>/dev/null)
 HAS_LIQUID_GLASS := $(shell grep -q 'wlr_scene_blur_set_liquid_glass' "$(SCENEFX_INC_DIR)/scenefx-0.5/scenefx/types/wlr_scene.h" 2>/dev/null && echo 1 || echo 0)
@@ -31,7 +31,8 @@ SRCS = src/main.c \
        src/gestures/gesture_engine.c \
        src/config/config.c \
        src/config/config_cli.c \
-       src/render/cairo_buffer.c \
+       src/render/nvg_buffer.c \
+       deps/nanovg/nanovg.c \
        src/util/apps.c \
        src/ext/extension.c \
        src/shell/wallpaper.c \
@@ -55,12 +56,6 @@ OBJS = $(SRCS:.c=.o)
 DEPS = $(OBJS:.o=.d)
 TARGET = aurade
 
-# Offline Control Center renderer: `make preview` writes build/preview/*.png
-# without needing a compositor or a display.
-PREVIEW = tools/cc_preview
-PREVIEW_SRCS = tools/cc_preview.c src/shell/control_center.c \
-               src/render/cairo_buffer.c src/util/apps.c
-
 SETTINGS = settings/aurade-settings
 SCREENSHOT = screenshot/aurade-screenshot
 
@@ -78,9 +73,6 @@ $(SETTINGS): src/config/config.o src/gestures/physics.o settings/main.c settings
 $(SCREENSHOT): screenshot/main.c screenshot/Makefile
 	$(MAKE) -C screenshot
 
-$(PREVIEW): $(PREVIEW_SRCS) src/shell/control_center.h src/render/cairo_buffer.h
-	$(CC) $(CFLAGS) $(INCLUDES) $(PREVIEW_SRCS) $(LIBS) -o $(PREVIEW)
-
 # Deterministic gesture-recogniser tests (no touchpad required).
 GESTURE_SIM = tools/gesture_sim
 
@@ -90,8 +82,6 @@ $(GESTURE_SIM): tools/gesture_sim.c src/gestures/gesture_engine.c src/gestures/g
 test-gestures: $(GESTURE_SIM)
 	./$(GESTURE_SIM)
 
-preview: $(PREVIEW)
-	./$(PREVIEW) build/preview
 
 settings: $(SETTINGS)
 
@@ -122,11 +112,11 @@ uninstall:
 	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
 
 clean:
-	rm -f $(OBJS) $(DEPS) $(TARGET) $(PREVIEW) $(GESTURE_SIM)
+	rm -f $(OBJS) $(DEPS) $(TARGET) $(GESTURE_SIM)
 	$(MAKE) -C settings clean
 	$(MAKE) -C screenshot clean
 
 # Rebuild objects when any header they include changes (e.g. server.h layout).
 -include $(DEPS)
 
-.PHONY: all clean deps install uninstall preview test-gestures settings screenshot
+.PHONY: all clean deps install uninstall test-gestures settings screenshot

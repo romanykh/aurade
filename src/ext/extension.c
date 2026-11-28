@@ -1,7 +1,7 @@
 #define _GNU_SOURCE
 #include "extension.h"
 #include "aurade_ext.h"
-#include "../render/cairo_buffer.h"
+#include "../render/nvg_buffer.h"
 #include "../util/apps.h"
 #include "../shell/topbar.h"
 #include "../shell/osd.h"
@@ -43,7 +43,7 @@ struct aurade_ext_panel {
     int x, y, w, h;
     bool visible;
     bool blur;
-    cairo_buffer_t *buffer;
+    nvg_buffer_t *buffer;
     struct wlr_scene_buffer *scene_buffer;
     struct wlr_scene_blur *blur_node;
     aurade_ext_draw_fn draw_cb;
@@ -206,12 +206,15 @@ static bool api_is_dark_mode(void) {
 }
 
 static void ext_panel_render_internal(aurade_ext_panel_t *p) {
-    if (!p || !p->in_use || !p->buffer || !p->buffer->cr || !p->draw_cb) return;
-    cairo_buffer_clear(p->buffer);
+    if (!p || !p->in_use || !p->buffer || !p->draw_cb) return;
+    NVGcontext *vg = nvg_buffer_begin(p->buffer);
+    if (!vg) return;
     int prev = ext_enter(p->owner_idx);
-    p->draw_cb(p->buffer->cr, p->w, p->h, p->userdata);
+    nvgSave(vg);
+    p->draw_cb(vg, p->w, p->h, p->userdata);
+    nvgRestore(vg);
     ext_leave(prev);
-    cairo_buffer_apply_to_scene(p->buffer, p->scene_buffer);
+    nvg_buffer_end(p->buffer, p->scene_buffer);
 }
 
 static aurade_ext_panel_t *api_panel_create(int x, int y, int w, int h, bool blur,
@@ -235,9 +238,9 @@ static aurade_ext_panel_t *api_panel_create(int x, int y, int w, int h, bool blu
         p->draw_cb = draw_cb;
         p->click_cb = click_cb;
         p->userdata = userdata;
-        p->buffer = cairo_buffer_create(w, h);
+        p->buffer = nvg_buffer_create(w, h);
         if (!p->buffer) { p->in_use = false; return NULL; }
-        p->scene_buffer = wlr_scene_buffer_create(g_mgr->server->overlay_tree, &p->buffer->base);
+        p->scene_buffer = wlr_scene_buffer_create(g_mgr->server->overlay_tree, NULL);
         wlr_scene_node_set_position(&p->scene_buffer->node, x, y);
         if (blur) {
             p->blur_node = wlr_scene_blur_create(g_mgr->server->overlay_tree, w, h);
@@ -282,7 +285,7 @@ static void api_panel_destroy(aurade_ext_panel_t *p) {
     if (!p || !p->in_use) return;
     if (p->blur_node) { wlr_scene_node_destroy(&p->blur_node->node); p->blur_node = NULL; }
     if (p->scene_buffer) { wlr_scene_node_destroy(&p->scene_buffer->node); p->scene_buffer = NULL; }
-    if (p->buffer) { wlr_buffer_drop(&p->buffer->base); p->buffer = NULL; }
+    if (p->buffer) { nvg_buffer_destroy(p->buffer); p->buffer = NULL; }
     p->in_use = false;
 }
 
@@ -621,14 +624,14 @@ bool ext_manager_handle_button(aurade_ext_manager_t *mgr, double lx, double ly, 
     return false;
 }
 
-void ext_manager_render_topbar(aurade_ext_manager_t *mgr, cairo_t *cr, int bar_w, int bar_h) {
-    if (!mgr || mgr->safe_mode || !cr) return;
+void ext_manager_render_topbar(aurade_ext_manager_t *mgr, NVGcontext *vg, int bar_w, int bar_h) {
+    if (!mgr || mgr->safe_mode || !vg) return;
     for (int i = 0; i < mgr->topbar_count; i++) {
         aurade_ext_topbar_draw_fn fn = (aurade_ext_topbar_draw_fn)mgr->topbar_hooks[i].fn;
         int prev = ext_enter(mgr->topbar_hooks[i].owner);
-        cairo_save(cr);
-        fn(cr, bar_w, bar_h, mgr->topbar_hooks[i].ud);
-        cairo_restore(cr);
+        nvgSave(vg);
+        fn(vg, bar_w, bar_h, mgr->topbar_hooks[i].ud);
+        nvgRestore(vg);
         ext_leave(prev);
     }
 }

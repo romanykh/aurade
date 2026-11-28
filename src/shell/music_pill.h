@@ -2,7 +2,7 @@
 #define AURADE_MUSIC_PILL_H
 
 #include "../server.h"
-#include "../render/cairo_buffer.h"
+#include "../render/nvg_buffer.h"
 #include "../gestures/physics.h"
 #include <gio/gio.h>
 #include <stdbool.h>
@@ -30,7 +30,7 @@ typedef struct aurade_music_pill {
     char title[128];
     char artist[128];
     char art_url[512];
-    cairo_surface_t *art_surface;
+    aura_image_t *art_surface;
     char loaded_art_path[512];
     char cached_label[256];
     double cached_label_w;
@@ -69,7 +69,7 @@ typedef struct aurade_music_pill {
     int dock_hover_control; // 0: none, 1: prev, 2: play_pause, 3: next
 
     // Dedicated overlay scene buffer for expanded Dynamic Island
-    cairo_buffer_t *overlay_buffer;
+    nvg_buffer_t *overlay_nvg_buf;
     struct wlr_scene_buffer *overlay_scene;
     struct wlr_scene_blur *blur_node;
     bool overlay_open;
@@ -85,8 +85,8 @@ music_pill_pos_t music_pill_get_pos(aurade_music_pill_t *pill);
 aurade_music_pill_t *music_pill_create(aurade_server_t *server);
 void music_pill_destroy(aurade_music_pill_t *pill);
 void music_pill_update(aurade_music_pill_t *pill);
-void music_pill_render_topbar(aurade_music_pill_t *pill, cairo_t *cr, int topbar_w, int topbar_h);
-void music_pill_render_dock(aurade_music_pill_t *pill, cairo_t *cr, double x, double y, double w, double h);
+void music_pill_render_topbar_nvg(aurade_music_pill_t *pill, NVGcontext *vg, int topbar_w, int topbar_h);
+void music_pill_render_dock(aurade_music_pill_t *pill, NVGcontext *vg, double x, double y, double w, double h);
 bool music_pill_handle_topbar_motion(aurade_music_pill_t *pill, double x, double y);
 bool music_pill_handle_topbar_click(aurade_music_pill_t *pill, double x, double y);
 bool music_pill_handle_dock_motion(aurade_music_pill_t *pill, double x, double y);

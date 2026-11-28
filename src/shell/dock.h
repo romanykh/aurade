@@ -2,13 +2,13 @@
 #define AURADE_DOCK_H
 
 #include "../server.h"
-#include "../render/cairo_buffer.h"
+#include "../render/nvg_buffer.h"
 
 typedef struct {
     char name[64];
     char exec[256];
     char icon_name[64];
-    cairo_surface_t *icon_surface;
+    aura_image_t *icon_surface;
     double current_scale;
     double center_x;
     double width;
@@ -20,8 +20,6 @@ typedef struct {
     double bounce_vel;
     bool is_bouncing;
     int bounce_count;
-    cairo_surface_t *cached_base_surface;
-    int cached_base_size;
 } dock_item_t;
 
 typedef enum {
@@ -42,7 +40,7 @@ typedef struct {
 
 typedef struct aurade_dock {
     aurade_server_t *server;
-    cairo_buffer_t *buffer;
+    nvg_buffer_t *nvg_buf;
     struct wlr_scene_buffer *scene_buffer;
 
     int screen_width, screen_height;
@@ -83,7 +81,7 @@ typedef struct aurade_dock {
     double drag_current_x;
 
     // Right-click context menu
-    cairo_buffer_t *menu_buffer;
+    nvg_buffer_t *menu_nvg_buf;
     struct wlr_scene_buffer *menu_scene_buffer;
     bool menu_open;
     int menu_item_index;
@@ -119,7 +117,7 @@ void dock_tick_slide(aurade_dock_t *dock, double dt);
 bool dock_is_magnifying(const aurade_dock_t *dock);
 void dock_tick_mag(aurade_dock_t *dock, double dt);
 bool dock_pin_app(aurade_dock_t *dock, const char *name, const char *exec,
-                  const char *icon_name, cairo_surface_t *icon_surface);
+                  const char *icon_name, aura_image_t *icon_surface);
 bool dock_has_app(aurade_dock_t *dock, const desktop_app_t *app);
 void dock_save_pinned(aurade_dock_t *dock);
 void dock_destroy(aurade_dock_t *dock);
