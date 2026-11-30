@@ -243,6 +243,7 @@ aurade_config_t config_get_defaults(void) {
         .glass_lockscreen         = { .opacity = 0.85, .blur = 1.0, .liquid_glass = false },
         .glass_launchpad          = { .opacity = 0.85, .blur = 1.0, .liquid_glass = false },
         .glass_workspace_overview = { .opacity = 0.85, .blur = 1.0, .liquid_glass = false },
+        .glass_widgets            = { .opacity = 0.68, .blur = 1.0, .liquid_glass = true },
 
         // Topbar
         .topbar_cpu_temp = true,
@@ -618,6 +619,7 @@ bool config_load(aurade_config_t *cfg, const char *path) {
         cfg->glass_lockscreen          = (glass_element_t){ 0.85, cfg->blur_lockscreen ? bs : 0.0, false };
         cfg->glass_launchpad           = (glass_element_t){ 0.85, cfg->blur_launchpad ? bs : 0.0, false };
         cfg->glass_workspace_overview  = (glass_element_t){ 0.85, cfg->blur_workspace_overview ? bs : 0.0, false };
+        cfg->glass_widgets             = (glass_element_t){ 0.68, bs, cfg->liquid_glass };
 
         struct json_object *elems = NULL;
         if (json_object_object_get_ex(blur, "elements", &elems)) {
@@ -634,6 +636,7 @@ bool config_load(aurade_config_t *cfg, const char *path) {
                 { "lockscreen",          &cfg->glass_lockscreen },
                 { "launchpad",           &cfg->glass_launchpad },
                 { "workspace_overview",  &cfg->glass_workspace_overview },
+                { "widgets",             &cfg->glass_widgets },
             };
             for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
                 struct json_object *eo = NULL;
@@ -933,6 +936,7 @@ bool config_save(const aurade_config_t *cfg, const char *path) {
         { "lockscreen",          &cfg->glass_lockscreen },
         { "launchpad",           &cfg->glass_launchpad },
         { "workspace_overview",  &cfg->glass_workspace_overview },
+        { "widgets",             &cfg->glass_widgets },
     };
     for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
         struct json_object *eo = json_object_new_object();

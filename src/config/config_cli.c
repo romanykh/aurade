@@ -251,7 +251,7 @@ void config_apply_low_resources(aurade_config_t *cfg) {
         &cfg->glass_windows, &cfg->glass_dock, &cfg->glass_topbar, &cfg->glass_control_center,
         &cfg->glass_power_menu, &cfg->glass_notifications, &cfg->glass_notification_center,
         &cfg->glass_osd, &cfg->glass_music_pill, &cfg->glass_lockscreen, &cfg->glass_launchpad,
-        &cfg->glass_workspace_overview,
+        &cfg->glass_workspace_overview, &cfg->glass_widgets,
     };
     for (size_t i = 0; i < sizeof(els) / sizeof(els[0]); i++) {
         els[i]->opacity = 1.0;

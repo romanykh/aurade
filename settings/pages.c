@@ -1767,6 +1767,7 @@ GtkWidget *build_page_blur_glass(void) {
         { "LOCK SCREEN",           "system-lock-screen-symbolic",              "badge-appearance", &g_config.glass_lockscreen,         false },
         { "LAUNCHPAD",             "view-grid-symbolic",                       "badge-workspaces", &g_config.glass_launchpad,          true },
         { "WORKSPACE OVERVIEW",    "preferences-desktop-display-symbolic",     "badge-appearance", &g_config.glass_workspace_overview, false },
+        { "DESKTOP WIDGETS",       "view-app-grid-symbolic",                   "badge-appearance", &g_config.glass_widgets,            true },
     };
 
     for (size_t i = 0; i < sizeof(elements) / sizeof(elements[0]); i++) {

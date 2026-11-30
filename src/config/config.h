@@ -155,6 +155,7 @@ typedef struct {
     glass_element_t glass_lockscreen;
     glass_element_t glass_launchpad;
     glass_element_t glass_workspace_overview;
+    glass_element_t glass_widgets;
 
     // Topbar Widgets
     bool topbar_cpu_temp;

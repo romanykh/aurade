@@ -466,34 +466,60 @@ static void trigger_custom_exec(aurade_widgets_t *w, int idx) {
 
 /* ---- Rendering Helpers ---- */
 
-static void draw_widget_glass_bg(NVGcontext *vg, int w, int h, bool dark, bool hovered, bool focused) {
+static void draw_widget_glass_bg(NVGcontext *vg, int w, int h, bool dark,
+                                 bool hovered, bool focused, const glass_element_t *gw) {
+    float op = gw ? (float)gw->opacity : 0.68f;
+    if (op < 0.0f) op = 0.0f;
+    if (op > 1.0f) op = 1.0f;
+    bool lg = gw ? gw->liquid_glass : false;
+
     nvgBeginPath(vg);
     nvgRoundedRect(vg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, (float)WIDGET_RADIUS);
 
     NVGpaint pat;
     if (dark) {
         pat = nvgLinearGradient(vg, 0.0f, 0.0f, 0.0f, (float)h,
-                                nvgRGBAf(0.11f, 0.12f, 0.16f, 0.64f),
-                                nvgRGBAf(0.07f, 0.08f, 0.11f, 0.72f));
+                                nvgRGBAf(0.11f, 0.12f, 0.16f, op * 0.92f),
+                                nvgRGBAf(0.07f, 0.08f, 0.11f, op));
     } else {
         pat = nvgLinearGradient(vg, 0.0f, 0.0f, 0.0f, (float)h,
-                                nvgRGBAf(1.0f, 1.0f, 1.0f, 0.30f),
-                                nvgRGBAf(0.92f, 0.94f, 0.98f, 0.22f));
+                                nvgRGBAf(1.0f, 1.0f, 1.0f, op * 0.82f),
+                                nvgRGBAf(0.92f, 0.94f, 0.98f, op * 0.68f));
     }
     nvgFillPaint(vg, pat);
     nvgFill(vg);
 
+    if (lg) {
+        float gl = (float)nvg_get_glass_light();
+        NVGpaint rim = nvgLinearGradient(vg, 0.0f, 0.0f, 0.0f, (float)h,
+                                         nvgRGBAf(1.0f, 1.0f, 1.0f, (dark ? 0.36f : 0.68f) * gl),
+                                         nvgRGBAf(1.0f, 1.0f, 1.0f, (dark ? 0.08f : 0.24f) * gl));
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, 0.75f, 0.75f, (float)w - 1.5f, (float)h - 1.5f, (float)WIDGET_RADIUS - 0.5f);
+        nvgStrokePaint(vg, rim);
+        nvgStrokeWidth(vg, 1.25f);
+        nvgStroke(vg);
+    }
+
     if (focused) {
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, (float)WIDGET_RADIUS);
         nvgStrokeColor(vg, nvgRGBAf(0.28f, 0.62f, 1.0f, 0.85f));
         nvgStrokeWidth(vg, 2.0f);
+        nvgStroke(vg);
     } else if (hovered) {
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, (float)WIDGET_RADIUS);
         nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, dark ? 0.28f : 0.62f));
         nvgStrokeWidth(vg, 1.3f);
-    } else {
+        nvgStroke(vg);
+    } else if (!lg) {
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, (float)WIDGET_RADIUS);
         nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, dark ? 0.14f : 0.42f));
         nvgStrokeWidth(vg, 1.0f);
+        nvgStroke(vg);
     }
-    nvgStroke(vg);
 }
 
 static void draw_device_glyph(NVGcontext *vg, bat_dev_kind_t kind, float cx, float cy, bool dark) {
@@ -849,7 +875,7 @@ static void render_slot(aurade_widgets_t *w, int idx) {
 
     NVGcontext *vg = nvg_buffer_begin(sl->buffer);
     if (!vg) return;
-    draw_widget_glass_bg(vg, sl->width, sl->height, dark, hovered, focused);
+    draw_widget_glass_bg(vg, sl->width, sl->height, dark, hovered, focused, &cfg->glass_widgets);
 
     const char *t = cfg->widgets[idx].type;
     if (strcmp(t, "batteries") == 0) {
@@ -869,6 +895,9 @@ static void render_slot(aurade_widgets_t *w, int idx) {
     int by = cfg->widgets[idx].y;
     wlr_scene_node_set_position(&sl->scene_buffer->node, bx, by);
     bool show = (w->opacity > 0.005f);
+    glass_element_t gw = cfg->glass_widgets;
+    bool use_blur = (gw.blur > 0.01 || gw.liquid_glass);
+    bool show_blur = show && use_blur;
     wlr_scene_buffer_set_opacity(sl->scene_buffer, w->opacity);
     wlr_scene_node_set_enabled(&sl->scene_buffer->node, show);
     if (sl->blur_node) {
@@ -878,18 +907,19 @@ static void render_slot(aurade_widgets_t *w, int idx) {
         if (!sl->blur_node->should_only_blur_bottom_layer) {
             wlr_scene_blur_set_should_only_blur_bottom_layer(sl->blur_node, true);
         }
-        if (sl->blur_node->liquid_glass) {
-            wlr_scene_blur_set_liquid_glass(sl->blur_node, false);
+        if (sl->blur_node->liquid_glass != gw.liquid_glass) {
+            wlr_scene_blur_set_liquid_glass(sl->blur_node, gw.liquid_glass);
         }
-        if (sl->blur_node->strength != 1.0f) {
-            wlr_scene_blur_set_strength(sl->blur_node, 1.0f);
+        if (fabsf(sl->blur_node->strength - (float)gw.blur) > 1e-4f) {
+            wlr_scene_blur_set_strength(sl->blur_node, (float)gw.blur);
         }
         wlr_scene_blur_set_alpha(sl->blur_node, w->opacity);
-        if (sl->blur_node->node.enabled != show) {
-            wlr_scene_node_set_enabled(&sl->blur_node->node, show);
+        if (sl->blur_node->node.enabled != show_blur) {
+            wlr_scene_node_set_enabled(&sl->blur_node->node, show_blur);
         }
     }
     bool show2 = show && w->swipe_has_second && sl->buffer && sl->buffer->tex != 0;
+    bool show2_blur = show2 && use_blur;
     if (sl->swipe_clone) {
         nvg_buffer_bind_scene(sl->buffer, sl->swipe_clone);
         wlr_scene_buffer_set_opacity(sl->swipe_clone, w->opacity);
@@ -898,8 +928,14 @@ static void render_slot(aurade_widgets_t *w, int idx) {
     }
     if (sl->swipe_blur_clone) {
         wlr_scene_node_set_position(&sl->swipe_blur_clone->node, cfg->widgets[idx].x + w->swipe_x2, by);
+        if (sl->swipe_blur_clone->liquid_glass != gw.liquid_glass) {
+            wlr_scene_blur_set_liquid_glass(sl->swipe_blur_clone, gw.liquid_glass);
+        }
+        if (fabsf(sl->swipe_blur_clone->strength - (float)gw.blur) > 1e-4f) {
+            wlr_scene_blur_set_strength(sl->swipe_blur_clone, (float)gw.blur);
+        }
         wlr_scene_blur_set_alpha(sl->swipe_blur_clone, w->opacity);
-        wlr_scene_node_set_enabled(&sl->swipe_blur_clone->node, show2);
+        wlr_scene_node_set_enabled(&sl->swipe_blur_clone->node, show2_blur);
     }
 }
 
@@ -910,6 +946,7 @@ void widgets_set_opacity(aurade_widgets_t *w, float opacity) {
     w->opacity = opacity;
     const aurade_config_t *cfg = &w->server->config;
     bool show_global = cfg->widgets_enabled && (opacity > 0.005f);
+    bool use_blur = (cfg->glass_widgets.blur > 0.01 || cfg->glass_widgets.liquid_glass);
     for (int i = 0; i < MAX_DESKTOP_WIDGETS; i++) {
         widget_slot_t *sl = &w->slots[i];
         bool active = show_global && i < cfg->widgets_count && cfg->widgets[i].enabled;
@@ -920,7 +957,7 @@ void widgets_set_opacity(aurade_widgets_t *w, float opacity) {
         }
         if (sl->blur_node) {
             wlr_scene_blur_set_alpha(sl->blur_node, opacity);
-            wlr_scene_node_set_enabled(&sl->blur_node->node, active);
+            wlr_scene_node_set_enabled(&sl->blur_node->node, active && use_blur);
         }
         if (sl->swipe_clone) {
             wlr_scene_buffer_set_opacity(sl->swipe_clone, opacity);
@@ -928,7 +965,7 @@ void widgets_set_opacity(aurade_widgets_t *w, float opacity) {
         }
         if (sl->swipe_blur_clone) {
             wlr_scene_blur_set_alpha(sl->swipe_blur_clone, opacity);
-            wlr_scene_node_set_enabled(&sl->swipe_blur_clone->node, active2);
+            wlr_scene_node_set_enabled(&sl->swipe_blur_clone->node, active2 && use_blur);
         }
     }
 }
@@ -940,6 +977,7 @@ void widgets_set_swipe_offset(aurade_widgets_t *w, int x1, bool has_second, int 
     w->swipe_x2 = x2;
     const aurade_config_t *cfg = &w->server->config;
     bool show_global = cfg->widgets_enabled && (w->opacity > 0.005f);
+    bool use_blur = (cfg->glass_widgets.blur > 0.01 || cfg->glass_widgets.liquid_glass);
     for (int i = 0; i < MAX_DESKTOP_WIDGETS; i++) {
         widget_slot_t *sl = &w->slots[i];
         bool active = show_global && i < cfg->widgets_count && cfg->widgets[i].enabled;
@@ -963,7 +1001,7 @@ void widgets_set_swipe_offset(aurade_widgets_t *w, int x1, bool has_second, int 
             }
         }
         if (sl->swipe_blur_clone) {
-            if (active2) {
+            if (active2 && use_blur) {
                 wlr_scene_blur_set_alpha(sl->swipe_blur_clone, w->opacity);
                 wlr_scene_node_set_position(&sl->swipe_blur_clone->node, bx2, by);
                 wlr_scene_node_set_enabled(&sl->swipe_blur_clone->node, true);
