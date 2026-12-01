@@ -195,6 +195,8 @@ aurade_config_t config_get_defaults(void) {
         .dark_mode = true,
         .wallpaper_path = "",
         .accent_color = "#007AFF",
+        .cursor_theme = "",
+        .cursor_size = 24,
         .window_opacity = 1.0,
         .window_rules_count = 0,
 
@@ -438,6 +440,11 @@ bool config_load(aurade_config_t *cfg, const char *path) {
         if (json_object_object_get_ex(appr, "dark_mode", &v)) cfg->dark_mode = json_object_get_boolean(v);
         if (json_object_object_get_ex(appr, "wallpaper_path", &v)) strncpy(cfg->wallpaper_path, json_object_get_string(v), sizeof(cfg->wallpaper_path) - 1);
         if (json_object_object_get_ex(appr, "accent_color", &v)) strncpy(cfg->accent_color, json_object_get_string(v), sizeof(cfg->accent_color) - 1);
+        if (json_object_object_get_ex(appr, "cursor_theme", &v)) strncpy(cfg->cursor_theme, json_object_get_string(v), sizeof(cfg->cursor_theme) - 1);
+        if (json_object_object_get_ex(appr, "cursor_size", &v)) {
+            int cs = json_object_get_int(v);
+            if (cs >= 16 && cs <= 96) cfg->cursor_size = cs;
+        }
         if (json_object_object_get_ex(appr, "window_opacity", &v)) {
             double op = json_object_get_double(v);
             if (op < 0.1) op = 0.1;
@@ -865,6 +872,10 @@ bool config_save(const aurade_config_t *cfg, const char *path) {
     json_object_object_add(appr, "dark_mode", json_object_new_boolean(cfg->dark_mode));
     json_object_object_add(appr, "wallpaper_path", json_object_new_string(cfg->wallpaper_path));
     json_object_object_add(appr, "accent_color", json_object_new_string(cfg->accent_color));
+    if (cfg->cursor_theme[0]) {
+        json_object_object_add(appr, "cursor_theme", json_object_new_string(cfg->cursor_theme));
+    }
+    json_object_object_add(appr, "cursor_size", json_object_new_int(cfg->cursor_size > 0 ? cfg->cursor_size : 24));
     json_object_object_add(appr, "window_opacity", json_object_new_double(cfg->glass_windows.opacity));
     if (cfg->window_rules_count > 0) {
         struct json_object *rules_arr = json_object_new_array();

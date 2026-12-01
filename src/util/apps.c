@@ -364,8 +364,8 @@ static void app_prepare_child(const char *cwd) {
     if (cwd && *cwd) {
         if (chdir(cwd) != 0) { /* ignore */ }
     }
-    setenv("XCURSOR_THEME", "Aura-Circle", 1);
-    setenv("XCURSOR_SIZE", "24", 1);
+    setenv("XCURSOR_THEME", "Aura-Circle", 0);
+    setenv("XCURSOR_SIZE", "24", 0);
 }
 
 bool app_launch_command(const char *command) {

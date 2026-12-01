@@ -102,6 +102,8 @@ typedef struct {
     bool dark_mode;
     char wallpaper_path[512];
     char accent_color[32];
+    char cursor_theme[64];
+    int cursor_size;
     double window_opacity;          // 0.1 to 1.0 (default 1.0)
     int window_rules_count;
     struct {

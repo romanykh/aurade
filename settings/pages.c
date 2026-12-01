@@ -4,6 +4,8 @@
 #include <fcntl.h>
 #include <sys/utsname.h>
 #include <glob.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <gio/gdesktopappinfo.h>
 
 const action_item_t GESTURE_ACTIONS[] = {
@@ -1318,14 +1320,65 @@ static void on_custom_accent_rgba_changed(GObject *obj, GParamSpec *pspec, gpoin
     apply_accent_hex(hex, FALSE);
 }
 
+#define MAX_CURSOR_THEMES 48
+static char g_cursor_theme_buf[MAX_CURSOR_THEMES][64];
+static const char *g_cursor_themes[MAX_CURSOR_THEMES + 1];
+static int g_cursor_theme_count = 0;
+
+static void scan_cursor_themes(void) {
+    g_cursor_theme_count = 0;
+    const char *home = getenv("HOME");
+    char p1[512] = "", p2[512] = "";
+    if (home && *home) {
+        snprintf(p1, sizeof(p1), "%s/.local/share/icons", home);
+        snprintf(p2, sizeof(p2), "%s/.icons", home);
+    }
+    const char *dirs[] = { p1, p2, "/usr/local/share/icons", "/usr/share/icons", NULL };
+    for (int d = 0; dirs[d]; d++) {
+        if (!dirs[d][0]) continue;
+        DIR *dir = opendir(dirs[d]);
+        if (!dir) continue;
+        struct dirent *ent;
+        while ((ent = readdir(dir)) != NULL && g_cursor_theme_count < MAX_CURSOR_THEMES) {
+            if (ent->d_name[0] == '.') continue;
+            if (strcmp(ent->d_name, "default") == 0) continue;
+            char cdir[768];
+            snprintf(cdir, sizeof(cdir), "%s/%s/cursors", dirs[d], ent->d_name);
+            struct stat st;
+            if (stat(cdir, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+            bool dup = false;
+            for (int i = 0; i < g_cursor_theme_count; i++) {
+                if (strcmp(g_cursor_theme_buf[i], ent->d_name) == 0) { dup = true; break; }
+            }
+            if (!dup) {
+                snprintf(g_cursor_theme_buf[g_cursor_theme_count], sizeof(g_cursor_theme_buf[0]), "%s", ent->d_name);
+                g_cursor_themes[g_cursor_theme_count] = g_cursor_theme_buf[g_cursor_theme_count];
+                g_cursor_theme_count++;
+            }
+        }
+        closedir(dir);
+    }
+    if (g_cursor_theme_count == 0) {
+        static const char *const fallback[] = { "Aura-Circle", "Adwaita" };
+        for (int i = 0; i < 2; i++) {
+            snprintf(g_cursor_theme_buf[i], sizeof(g_cursor_theme_buf[0]), "%s", fallback[i]);
+            g_cursor_themes[i] = g_cursor_theme_buf[i];
+        }
+        g_cursor_theme_count = 2;
+    }
+    g_cursor_themes[g_cursor_theme_count] = NULL;
+}
+
 static void on_cursor_theme_changed(int idx, gpointer user_data) {
     (void)user_data;
-    static const char *const themes[] = {"Aura-Circle", "WhiteSur-cursors", "Adwaita", "Papirus", NULL};
-    if (idx >= 0 && idx < 4) {
-        gsettings_set_string("org.gnome.desktop.interface", "cursor-theme", themes[idx]);
+    if (idx >= 0 && idx < g_cursor_theme_count) {
+        const char *theme = g_cursor_themes[idx];
+        gsettings_set_string("org.gnome.desktop.interface", "cursor-theme", theme);
+        snprintf(g_config.cursor_theme, sizeof(g_config.cursor_theme), "%s", theme);
+        settings_schedule_save();
         if (g_status_label) {
-            char msg[64];
-            snprintf(msg, sizeof(msg), "Cursor theme set to %s", themes[idx]);
+            char msg[96];
+            snprintf(msg, sizeof(msg), "Cursor theme set to %s", theme);
             gtk_label_set_text(GTK_LABEL(g_status_label), msg);
         }
     }
@@ -1336,6 +1389,8 @@ static void on_cursor_size_changed(int idx, gpointer user_data) {
     static const int sizes[] = {24, 32, 48, 64};
     if (idx >= 0 && idx < 4) {
         gsettings_set_int("org.gnome.desktop.interface", "cursor-size", sizes[idx]);
+        g_config.cursor_size = sizes[idx];
+        settings_schedule_save();
         if (g_status_label) {
             char msg[64];
             snprintf(msg, sizeof(msg), "Cursor size set to %dpx", sizes[idx]);
@@ -1633,18 +1688,20 @@ GtkWidget *build_page_appearance(void) {
 
     // Cursor Theme & Size Card
     GtkWidget *c_cursor = ui_card(page, "CURSOR & POINTER");
-    static const char *const CURSOR_THEMES[] = { "Aura-Circle", "WhiteSur-cursors", "Adwaita", "Papirus", NULL };
-    char *cur_theme = gsettings_get_string("org.gnome.desktop.interface", "cursor-theme", "Aura-Circle");
+    scan_cursor_themes();
+    char *gs_theme = gsettings_get_string("org.gnome.desktop.interface", "cursor-theme", "Aura-Circle");
+    const char *cur_theme = g_config.cursor_theme[0] ? g_config.cursor_theme : gs_theme;
     int c_idx = 0;
-    for (int i = 0; i < 4; i++) {
-        if (strcmp(cur_theme, CURSOR_THEMES[i]) == 0) { c_idx = i; break; }
+    for (int i = 0; i < g_cursor_theme_count; i++) {
+        if (strcmp(cur_theme, g_cursor_themes[i]) == 0) { c_idx = i; break; }
     }
-    g_free(cur_theme);
-    GtkWidget *dd_ct = ui_dropdown(CURSOR_THEMES, 4, c_idx, on_cursor_theme_changed, NULL);
+    g_free(gs_theme);
+    GtkWidget *dd_ct = ui_dropdown(g_cursor_themes, g_cursor_theme_count, c_idx, on_cursor_theme_changed, NULL);
     ui_add_row(c_cursor, "Cursor Theme", "Choose the system-wide pointer appearance", dd_ct, "input-mouse-symbolic", "badge-mouse");
 
     static const char *const CURSOR_SIZES[] = { "24 px", "32 px", "48 px", "64 px", NULL };
-    int cur_size = gsettings_get_int("org.gnome.desktop.interface", "cursor-size", 24);
+    int cur_size = (g_config.cursor_size >= 16) ? g_config.cursor_size
+                   : gsettings_get_int("org.gnome.desktop.interface", "cursor-size", 24);
     int s_idx = (cur_size <= 24) ? 0 : (cur_size <= 32) ? 1 : (cur_size <= 48) ? 2 : 3;
     GtkWidget *dd_cs = ui_dropdown(CURSOR_SIZES, 4, s_idx, on_cursor_size_changed, NULL);
     ui_add_row(c_cursor, "Cursor Size", "Scale pointer icon size for readability", dd_cs, "zoom-fit-best-symbolic", "badge-workspaces");

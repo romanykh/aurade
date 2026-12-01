@@ -373,6 +373,58 @@ static void server_update_night_light(aurade_server_t *server) {
     }
 }
 
+static void server_reload_cursor_theme(aurade_server_t *server) {
+    if (!server || !server->cursor) return;
+    char theme[64] = {0};
+    int size = (server->config.cursor_size >= 16 && server->config.cursor_size <= 96)
+               ? server->config.cursor_size : 24;
+
+    if (server->config.cursor_theme[0]) {
+        snprintf(theme, sizeof(theme), "%s", server->config.cursor_theme);
+    } else {
+        GSettingsSchemaSource *src = g_settings_schema_source_get_default();
+        if (src) {
+            GSettingsSchema *schema = g_settings_schema_source_lookup(src, "org.gnome.desktop.interface", TRUE);
+            if (schema) {
+                GSettings *gs = g_settings_new_full(schema, NULL, NULL);
+                gchar *gt = g_settings_get_string(gs, "cursor-theme");
+                if (gt && gt[0]) snprintf(theme, sizeof(theme), "%s", gt);
+                g_free(gt);
+                int gsz = g_settings_get_int(gs, "cursor-size");
+                if (gsz >= 16 && gsz <= 96 && server->config.cursor_size <= 0) size = gsz;
+                g_object_unref(gs);
+                g_settings_schema_unref(schema);
+            }
+        }
+    }
+    if (!theme[0]) {
+        const char *env_t = getenv("XCURSOR_THEME");
+        snprintf(theme, sizeof(theme), "%s", (env_t && env_t[0]) ? env_t : "Aura-Circle");
+    }
+
+    char size_str[16];
+    snprintf(size_str, sizeof(size_str), "%d", size);
+    setenv("XCURSOR_THEME", theme, 1);
+    setenv("XCURSOR_SIZE", size_str, 1);
+
+    struct wlr_xcursor_manager *new_mgr = wlr_xcursor_manager_create(theme, (uint32_t)size);
+    if (!new_mgr) {
+        new_mgr = wlr_xcursor_manager_create(NULL, (uint32_t)size);
+    }
+    if (!new_mgr) return;
+
+    wlr_xcursor_manager_load(new_mgr, 1);
+    wlr_xcursor_manager_load(new_mgr, 1.5);
+    wlr_xcursor_manager_load(new_mgr, 2);
+
+    struct wlr_xcursor_manager *old_mgr = server->cursor_mgr;
+    server->cursor_mgr = new_mgr;
+    wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
+    if (old_mgr) {
+        wlr_xcursor_manager_destroy(old_mgr);
+    }
+}
+
 static void server_reload_config(aurade_server_t *server) {
     char prev_wallpaper[512];
     snprintf(prev_wallpaper, sizeof(prev_wallpaper), "%s", server->config.wallpaper_path);
@@ -393,6 +445,7 @@ static void server_reload_config(aurade_server_t *server) {
 
     server_update_blur_config(server);
     server_update_night_light(server);
+    server_reload_cursor_theme(server);
 
     // Apply live: re-render everything that depends on configuration.
     if (server->config.num_workspaces > 0 && server->config.num_workspaces != server->num_workspaces) {
@@ -5026,20 +5079,7 @@ int main(int argc, char *argv[]) {
     // Cursor and Seat
     server.cursor = wlr_cursor_create();
     wlr_cursor_attach_output_layout(server.cursor, server.output_layout);
-
-    const char *cursor_theme = getenv("XCURSOR_THEME");
-    if (!cursor_theme || !cursor_theme[0]) {
-        cursor_theme = "Aura-Circle";
-        setenv("XCURSOR_THEME", "Aura-Circle", 1);
-    }
-    server.cursor_mgr = wlr_xcursor_manager_create(cursor_theme, 24);
-    if (!server.cursor_mgr) {
-        server.cursor_mgr = wlr_xcursor_manager_create(NULL, 24);
-    }
-    wlr_xcursor_manager_load(server.cursor_mgr, 1);
-    wlr_xcursor_manager_load(server.cursor_mgr, 1.5);
-    wlr_xcursor_manager_load(server.cursor_mgr, 2);
-    wlr_cursor_set_xcursor(server.cursor, server.cursor_mgr, "default");
+    server_reload_cursor_theme(&server);
 
     server.cursor_motion.notify = cursor_motion;
     wl_signal_add(&server.cursor->events.motion, &server.cursor_motion);

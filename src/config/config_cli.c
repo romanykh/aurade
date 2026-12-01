@@ -70,6 +70,8 @@ static const key_def_t KEYS[] = {
     KB("appearance.dark_mode", dark_mode),
     KS("appearance.wallpaper_path", wallpaper_path, NULL),
     KS("appearance.accent_color", accent_color, NULL),
+    KS("appearance.cursor_theme", cursor_theme, NULL),
+    KI("appearance.cursor_size", cursor_size, 16, 96),
     KD("appearance.window_opacity", window_opacity, 0.1, 1.0),
     KB("music_pill.enabled", music_pill_enabled),
     KS("music_pill.position", music_pill_position, "topbar_center|dock_left|dock_right|disabled"),

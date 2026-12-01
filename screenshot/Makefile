@@ -5,7 +5,10 @@ ifneq ($(MAKECMDGOALS),clean)
 ifneq ($(shell pkg-config --exists $(PKGS) && echo ok),ok)
 $(info Missing required pkg-config packages for aurade-screenshot:)
 $(info $(shell pkg-config --print-errors --exists $(PKGS) 2>&1))
-$(error Install the missing *-dev packages for aurade-screenshot first.)
+$(info   Arch:          sudo pacman -S gtk4 gtk4-layer-shell curl json-c)
+$(info   Ubuntu/Debian: sudo apt install libgtk-4-dev libgtk4-layer-shell-dev libcurl4-openssl-dev libjson-c-dev)
+$(info   Fedora:        sudo dnf install gtk4-devel gtk4-layer-shell-devel libcurl-devel json-c-devel)
+$(error Install the missing packages for aurade-screenshot, or run 'make aurade settings' to skip screenshot.)
 endif
 endif
 INCLUDES = $(shell pkg-config --cflags $(PKGS))
