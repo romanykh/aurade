@@ -1320,6 +1320,12 @@ static void on_custom_accent_rgba_changed(GObject *obj, GParamSpec *pspec, gpoin
     apply_accent_hex(hex, FALSE);
 }
 
+static void on_tinted_icons_toggled(bool active, gpointer user_data) {
+    (void)user_data;
+    g_config.tinted_icons = active;
+    settings_schedule_save();
+}
+
 #define MAX_CURSOR_THEMES 48
 static char g_cursor_theme_buf[MAX_CURSOR_THEMES][64];
 static const char *g_cursor_themes[MAX_CURSOR_THEMES + 1];
@@ -1685,6 +1691,9 @@ GtkWidget *build_page_appearance(void) {
     gtk_widget_set_margin_end(box_accents, 16);
     gtk_widget_set_margin_bottom(box_accents, 12);
     gtk_box_append(GTK_BOX(c_theme), box_accents);
+
+    GtkWidget *sw_tinted = ui_switch(g_config.tinted_icons, on_tinted_icons_toggled, NULL);
+    ui_add_row(c_theme, "Tinted App Icons", "Stylize Dock, Launchpad and desktop icons with the selected accent colour", sw_tinted, "preferences-desktop-theme-symbolic", "badge-appearance");
 
     // Cursor Theme & Size Card
     GtkWidget *c_cursor = ui_card(page, "CURSOR & POINTER");

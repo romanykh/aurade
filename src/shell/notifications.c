@@ -770,7 +770,7 @@ static void notifications_nc_render(aurade_notifications_t *notif) {
 
                     float icon_cx = cx + 20.0f;
                     float icon_cy = cy + 16.0f;
-                    int img = hi->icon_surface ? nvg_image_from_aura(vg, hi->icon_surface) : 0;
+                    int img = hi->icon_surface ? nvg_icon_image_from_aura(vg, hi->icon_surface) : 0;
                     if (img > 0) {
                         NVGpaint ip = nvgImagePattern(vg, icon_cx - 9.0f, icon_cy - 9.0f, 18.0f, 18.0f, 0.0f, img, a);
                         nvgBeginPath(vg);
@@ -1441,7 +1441,7 @@ void notifications_render(aurade_notifications_t *notif) {
 
                 bool is_telegram = strcasestr(item->app_name, "telegram") != NULL ||
                                    strcasestr(item->app_icon, "telegram") != NULL;
-                int img = item->icon_surface ? nvg_image_from_aura(vg, item->icon_surface) : 0;
+                int img = item->icon_surface ? nvg_icon_image_from_aura(vg, item->icon_surface) : 0;
 
                 if (is_telegram) {
                     nvg_draw_telegram_paper_plane(vg, header_icon_cx, header_icon_cy, header_icon_size, a);

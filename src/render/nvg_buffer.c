@@ -19,6 +19,11 @@ static NVGcontext *g_nvg = NULL;
 static int g_font_regular = -1;
 static int g_font_bold = -1;
 static double g_glass_light = 1.0;
+static bool g_icon_tint_enabled = false;
+static float g_icon_tint_r = 0.0f;
+static float g_icon_tint_g = 0.48f;
+static float g_icon_tint_b = 1.0f;
+static uint32_t g_icon_tint_rgb = 0x007AFFu;
 
 void nvg_set_glass_light(double intensity) {
     if (intensity < 0.0) intensity = 0.0;
@@ -28,6 +33,27 @@ void nvg_set_glass_light(double intensity) {
 
 double nvg_get_glass_light(void) {
     return g_glass_light;
+}
+
+void nvg_set_icon_tint(bool enabled, float r, float g, float b) {
+    if (r < 0.0f) r = 0.0f; else if (r > 1.0f) r = 1.0f;
+    if (g < 0.0f) g = 0.0f; else if (g > 1.0f) g = 1.0f;
+    if (b < 0.0f) b = 0.0f; else if (b > 1.0f) b = 1.0f;
+    g_icon_tint_enabled = enabled;
+    g_icon_tint_r = r;
+    g_icon_tint_g = g;
+    g_icon_tint_b = b;
+    uint32_t ri = (uint32_t)lroundf(r * 255.0f) & 0xFFu;
+    uint32_t gi = (uint32_t)lroundf(g * 255.0f) & 0xFFu;
+    uint32_t bi = (uint32_t)lroundf(b * 255.0f) & 0xFFu;
+    g_icon_tint_rgb = (ri << 16) | (gi << 8) | bi;
+}
+
+bool nvg_get_icon_tint(float *r, float *g, float *b) {
+    if (r) *r = g_icon_tint_r;
+    if (g) *g = g_icon_tint_g;
+    if (b) *b = g_icon_tint_b;
+    return g_icon_tint_enabled;
 }
 
 // ---------------------------------------------------------------------------
@@ -41,6 +67,8 @@ typedef struct {
     aura_image_t *img;
     int w;
     int h;
+    bool tinted;
+    uint32_t tint_rgb;
     int nvg_id;
     uint64_t last_used;
 } nvg_img_entry_t;
@@ -439,15 +467,17 @@ aura_image_t *aura_image_from_file(const char *path, int target_w, int target_h)
 // aura_image_t -> NanoVG GPU image texture cache (direct RGBA8888, zero swizzle)
 // ---------------------------------------------------------------------------
 
-int nvg_image_from_aura(NVGcontext *vg, aura_image_t *img) {
+static int nvg_image_from_aura_internal(NVGcontext *vg, aura_image_t *img, bool tinted) {
     if (!vg || !img || !img->rgba || img->width <= 0 || img->height <= 0) return 0;
 
+    uint32_t trgb = tinted ? g_icon_tint_rgb : 0u;
     uint64_t clk = ++g_img_clock;
     int victim = 0;
     uint64_t oldest = UINT64_MAX;
     for (int i = 0; i < NVG_IMG_CACHE_SIZE; i++) {
         nvg_img_entry_t *e = &g_img_cache[i];
-        if (e->valid && e->img == img && e->w == img->width && e->h == img->height) {
+        if (e->valid && e->img == img && e->w == img->width && e->h == img->height &&
+            e->tinted == tinted && (!tinted || e->tint_rgb == trgb)) {
             e->last_used = clk;
             return e->nvg_id;
         }
@@ -460,7 +490,59 @@ int nvg_image_from_aura(NVGcontext *vg, aura_image_t *img) {
         }
     }
 
-    int img_id = nvgCreateImageRGBA(vg, img->width, img->height, 0, img->rgba);
+    int img_id = 0;
+    if (!tinted) {
+        img_id = nvgCreateImageRGBA(vg, img->width, img->height, 0, img->rgba);
+    } else {
+        size_t px_count = (size_t)img->width * (size_t)img->height;
+        uint8_t *tmp = malloc(px_count * 4);
+        if (!tmp) return 0;
+
+        float ar = g_icon_tint_r;
+        float ag = g_icon_tint_g;
+        float ab = g_icon_tint_b;
+        const uint8_t *src = img->rgba;
+        uint8_t *dst = tmp;
+
+        for (size_t i = 0; i < px_count; i++) {
+            uint8_t a = src[3];
+            if (a == 0) {
+                dst[0] = 0; dst[1] = 0; dst[2] = 0; dst[3] = 0;
+            } else {
+                float r = src[0] * (1.0f / 255.0f);
+                float g = src[1] * (1.0f / 255.0f);
+                float b = src[2] * (1.0f / 255.0f);
+                float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                float l = powf(lum, 0.88f);
+                float or_, og_, ob_;
+                if (l <= 0.65f) {
+                    float t = l * (1.0f / 0.65f);
+                    float k = 0.16f + 0.89f * t;
+                    or_ = ar * k;
+                    og_ = ag * k;
+                    ob_ = ab * k;
+                } else {
+                    float t = (l - 0.65f) * (1.0f / 0.35f);
+                    float k = 1.05f - 0.63f * t;
+                    float lift = 0.58f * t;
+                    or_ = ar * k + lift;
+                    og_ = ag * k + lift;
+                    ob_ = ab * k + lift;
+                }
+                if (or_ > 1.0f) or_ = 1.0f; else if (or_ < 0.0f) or_ = 0.0f;
+                if (og_ > 1.0f) og_ = 1.0f; else if (og_ < 0.0f) og_ = 0.0f;
+                if (ob_ > 1.0f) ob_ = 1.0f; else if (ob_ < 0.0f) ob_ = 0.0f;
+                dst[0] = (uint8_t)lroundf(or_ * 255.0f);
+                dst[1] = (uint8_t)lroundf(og_ * 255.0f);
+                dst[2] = (uint8_t)lroundf(ob_ * 255.0f);
+                dst[3] = a;
+            }
+            src += 4;
+            dst += 4;
+        }
+        img_id = nvgCreateImageRGBA(vg, img->width, img->height, 0, tmp);
+        free(tmp);
+    }
     if (img_id <= 0) return 0;
 
     nvg_img_entry_t *e = &g_img_cache[victim];
@@ -471,9 +553,19 @@ int nvg_image_from_aura(NVGcontext *vg, aura_image_t *img) {
     e->img = img;
     e->w = img->width;
     e->h = img->height;
+    e->tinted = tinted;
+    e->tint_rgb = trgb;
     e->nvg_id = img_id;
     e->last_used = clk;
     return img_id;
+}
+
+int nvg_image_from_aura(NVGcontext *vg, aura_image_t *img) {
+    return nvg_image_from_aura_internal(vg, img, false);
+}
+
+int nvg_icon_image_from_aura(NVGcontext *vg, aura_image_t *img) {
+    return nvg_image_from_aura_internal(vg, img, g_icon_tint_enabled);
 }
 
 void nvg_image_invalidate_aura(aura_image_t *img) {

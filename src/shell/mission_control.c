@@ -1915,7 +1915,7 @@ static void nvg_mc_draw_mini_windows(NVGcontext *vg, aurade_mission_control_t *m
         const char *app_id = mc_view_app_id(v);
         desktop_app_t *app = mc->server->apps ? apps_find(mc->server->apps, app_id) : NULL;
         float icon_sz = fmaxf(8.0f, fminf(18.0f, fminf(ww * 0.50f, (wh - tb_h) * 0.70f)));
-        int aimg = (app && app->icon_surface) ? nvg_image_from_aura(vg, app->icon_surface) : 0;
+        int aimg = (app && app->icon_surface) ? nvg_icon_image_from_aura(vg, app->icon_surface) : 0;
         if (aimg > 0) {
             float ix = wx + ww * 0.5f - icon_sz * 0.5f;
             float iy = wy + tb_h + (wh - tb_h) * 0.5f - icon_sz * 0.5f;
@@ -2246,7 +2246,7 @@ void mission_control_render(aurade_mission_control_t *mc) {
                 nvgFill(vg);
 
                 int icon_img = (app && app->icon_surface)
-                               ? nvg_image_from_aura(vg, app->icon_surface) : 0;
+                               ? nvg_icon_image_from_aura(vg, app->icon_surface) : 0;
                 if (icon_img > 0) {
                     NVGpaint ip = nvgImagePattern(vg, icon_cx - icon_sz * 0.5f, icon_cy - icon_sz * 0.5f,
                                                   icon_sz, icon_sz, 0.0f, icon_img, slot_alpha);

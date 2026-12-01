@@ -1063,24 +1063,96 @@ static void power_menu_perform(aurade_topbar_t *bar, power_action_t action) {
     }
 }
 
-static void pm_anim_apply(aurade_topbar_t *bar) {
-    double t = bar->pm_anim;
-    double e = 1.0 - pow(1.0 - t, 3.0);          // ease-out cubic
-    double sc = 0.94 + 0.06 * e;
-    double dy = -10.0 * (1.0 - e);
-    (void)sc;
-    if (bar->power_menu_scene) {
-        wlr_scene_buffer_set_opacity(bar->power_menu_scene, (float)e);
-        wlr_scene_node_set_position(&bar->power_menu_scene->node,
-                                    POWER_MENU_SCENE_X, (int)(POWER_MENU_SCENE_Y + dy));
+static void topbar_menu_spring_start(aurade_topbar_t *bar,
+                                     spring_simulation_t *sim,
+                                     double current_pos, bool open) {
+    spring_config_t sc = bar->server ? bar->server->config.spring : spring_config_default();
+    if (!open) {
+        // Slightly snappier and critically damped on close so it retracts cleanly.
+        sc.stiffness *= 1.35;
+        if (sc.damping < 0.95) sc.damping = 0.95;
     }
-    if (bar->power_menu_blur_node) {
-        wlr_scene_node_set_position(&bar->power_menu_blur_node->node,
-                                    (int)(POWER_MENU_SCENE_X + POWER_MENU_PANEL_X),
-                                    (int)(POWER_MENU_SCENE_Y + POWER_MENU_PANEL_Y + dy));
+    sc.position_threshold = 0.001;
+    sc.velocity_threshold = 0.01;
+    double init_vel = sim->settled ? 0.0 : sim->current_vel;
+    spring_simulation_start(sim, &sc, current_pos, open ? 1.0 : 0.0, init_vel);
+}
+
+static void topbar_apply_droplet_anim(aurade_topbar_t *bar,
+                                      struct wlr_scene_buffer *scene_buf,
+                                      struct wlr_scene_blur *blur_node,
+                                      double p, bool opening,
+                                      int buf_w, int buf_h,
+                                      int scene_x, int scene_y,
+                                      double panel_x, double panel_y,
+                                      double panel_w, double panel_h,
+                                      double base_radius,
+                                      double anchor_screen_x) {
+    if (p < 0.0) p = 0.0;
+    double p_clamped = p > 1.0 ? 1.0 : p;
+    double overshoot = p > 1.0 ? (p - 1.0) : 0.0;
+    if (overshoot > 0.15) overshoot = 0.15;
+
+    bool settled_open = (fabs(p - 1.0) < 0.0005);
+    double sy = settled_open ? 1.0 : (0.18 + 0.82 * pow(p_clamped, 0.80) + overshoot * 0.45);
+    double sx = settled_open ? 1.0 : (0.28 + 0.72 * pow(p_clamped, 1.15) + overshoot * 0.35);
+    double dy = settled_open ? 0.0 : (-10.0 * (1.0 - p_clamped) + overshoot * 6.0);
+    double extra_r = settled_open ? 0.0 : (22.0 * pow(1.0 - p_clamped, 1.5));
+    double alpha = settled_open ? 1.0
+        : (opening ? fmin(1.0, pow(p_clamped, 0.58) * 1.15) : p_clamped);
+
+    double ax = (anchor_screen_x - (double)scene_x) / (double)buf_w;
+    if (ax < 0.04) ax = 0.04;
+    if (ax > 0.96) ax = 0.96;
+
+    int dw = settled_open ? buf_w : (int)lround((double)buf_w * sx);
+    int dh = settled_open ? buf_h : (int)lround((double)buf_h * sy);
+    if (dw < 4) dw = 4;
+    if (dh < 4) dh = 4;
+
+    double bx_f = settled_open ? (double)scene_x : ((double)scene_x + ax * (double)buf_w * (1.0 - sx));
+    double by_f = settled_open ? (double)scene_y : ((double)scene_y + dy);
+
+    if (scene_buf) {
+        wlr_scene_buffer_set_dest_size(scene_buf, dw, dh);
+        wlr_scene_buffer_set_opacity(scene_buf, (float)alpha);
+        wlr_scene_node_set_position(&scene_buf->node, (int)lround(bx_f), (int)lround(by_f));
+    }
+
+    if (blur_node) {
+        int bw = settled_open ? (int)panel_w : (int)lround(panel_w * sx);
+        int bh = settled_open ? (int)panel_h : (int)lround(panel_h * sy);
+        if (bw < 4) bw = 4;
+        if (bh < 4) bh = 4;
+        int blx = settled_open ? (int)(scene_x + panel_x) : (int)lround(bx_f + panel_x * sx);
+        int bly = settled_open ? (int)(scene_y + panel_y) : (int)lround(by_f + panel_y * sy);
+
+        int rad = settled_open ? (int)lround(base_radius)
+                               : (int)lround(base_radius * fmin(sx, sy) + extra_r);
+        int max_r = (bw < bh ? bw : bh) / 2;
+        if (rad > max_r) rad = max_r;
+        if (rad < 0) rad = 0;
+
+        wlr_scene_blur_set_size(blur_node, bw, bh);
+        wlr_scene_blur_set_corner_radius(blur_node, rad);
+        wlr_scene_node_set_position(&blur_node->node, blx, bly);
+        wlr_scene_blur_set_alpha(blur_node, (float)alpha);
         glass_element_t gp = bar->server ? bar->server->config.glass_power_menu : (glass_element_t){ 0.85, 1.0, true };
-        wlr_scene_blur_set_strength(bar->power_menu_blur_node, (float)(gp.blur * e));
+        wlr_scene_blur_set_strength(blur_node, (float)(gp.blur * alpha));
     }
+}
+
+static void pm_anim_apply(aurade_topbar_t *bar) {
+    double anchor_x = bar->sysmenu_w > 0.0
+        ? (bar->sysmenu_x + bar->sysmenu_w * 0.5)
+        : (POWER_MENU_SCENE_X + 22.0);
+    topbar_apply_droplet_anim(bar, bar->power_menu_scene, bar->power_menu_blur_node,
+                              bar->pm_anim, bar->pm_target,
+                              POWER_MENU_BUFFER_W, POWER_MENU_BUFFER_H,
+                              POWER_MENU_SCENE_X, POWER_MENU_SCENE_Y,
+                              POWER_MENU_PANEL_X, POWER_MENU_PANEL_Y,
+                              POWER_MENU_PANEL_W, POWER_MENU_PANEL_H,
+                              12.0, anchor_x);
 }
 
 static int pm_anim_tick(void *data) {
@@ -1088,15 +1160,18 @@ static int pm_anim_tick(void *data) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now = (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-    double dt = bar->pm_last_ms ? (double)(now - bar->pm_last_ms) : 16.0;
+    double dt_ms = bar->pm_last_ms ? (double)(now - bar->pm_last_ms) : 8.0;
     bar->pm_last_ms = now;
-    double dur = bar->pm_target ? 220.0 : 150.0;
-    bar->pm_anim += (bar->pm_target ? 1.0 : -1.0) * dt / dur;
-    bool done = false;
-    if (bar->pm_anim >= 1.0) { bar->pm_anim = 1.0; done = true; }
-    if (bar->pm_anim <= 0.0) { bar->pm_anim = 0.0; done = true; }
+    double dt = dt_ms / 1000.0;
+    if (dt < 0.001) dt = 0.001;
+    if (dt > 0.05) dt = 0.05;
+
+    bool active = spring_simulation_step(&bar->pm_spring, dt);
+    bar->pm_anim = bar->pm_spring.current_pos;
+    if (!active) bar->pm_anim = bar->pm_target ? 1.0 : 0.0;
     pm_anim_apply(bar);
-    if (done) {
+    if (bar->server) schedule_all_outputs(bar->server);
+    if (!active) {
         bar->pm_last_ms = 0;
         if (!bar->pm_target) {
             if (bar->power_menu_scene) wlr_scene_node_set_enabled(&bar->power_menu_scene->node, false);
@@ -1111,6 +1186,8 @@ static int pm_anim_tick(void *data) {
 static void pm_anim_to(aurade_topbar_t *bar, bool open) {
     bar->pm_target = open;
     if (!bar->server || !bar->server->wl_display) { bar->pm_anim = open ? 1.0 : 0.0; pm_anim_apply(bar); return; }
+    topbar_menu_spring_start(bar, &bar->pm_spring, bar->pm_anim, open);
+    pm_anim_apply(bar);
     if (!bar->pm_timer) {
         struct wl_event_loop *loop = wl_display_get_event_loop(bar->server->wl_display);
         bar->pm_timer = wl_event_loop_add_timer(loop, pm_anim_tick, bar);
@@ -1270,21 +1347,16 @@ static void bat_menu_render(aurade_topbar_t *bar) {
 }
 
 static void bat_anim_apply(aurade_topbar_t *bar) {
-    double t = bar->bat_anim;
-    double e = 1.0 - pow(1.0 - t, 3.0);
-    double dy = -10.0 * (1.0 - e);
-    if (bar->bat_menu_scene) {
-        wlr_scene_buffer_set_opacity(bar->bat_menu_scene, (float)e);
-        wlr_scene_node_set_position(&bar->bat_menu_scene->node,
-                                    bar->bat_menu_x, (int)(BAT_MENU_SCENE_Y + dy));
-    }
-    if (bar->bat_menu_blur_node) {
-        wlr_scene_node_set_position(&bar->bat_menu_blur_node->node,
-                                    (int)(bar->bat_menu_x + BAT_MENU_PANEL_X),
-                                    (int)(BAT_MENU_SCENE_Y + BAT_MENU_PANEL_Y + dy));
-        glass_element_t gp = bar->server ? bar->server->config.glass_power_menu : (glass_element_t){ 0.85, 1.0, true };
-        wlr_scene_blur_set_strength(bar->bat_menu_blur_node, (float)(gp.blur * e));
-    }
+    double anchor_x = bar->bat_w > 0.0
+        ? (bar->bat_x + bar->bat_w * 0.5)
+        : (bar->bat_menu_x + BAT_MENU_BUFFER_W * 0.5);
+    topbar_apply_droplet_anim(bar, bar->bat_menu_scene, bar->bat_menu_blur_node,
+                              bar->bat_anim, bar->bat_target,
+                              BAT_MENU_BUFFER_W, BAT_MENU_BUFFER_H,
+                              bar->bat_menu_x, BAT_MENU_SCENE_Y,
+                              BAT_MENU_PANEL_X, BAT_MENU_PANEL_Y,
+                              BAT_MENU_PANEL_W, BAT_MENU_PANEL_H,
+                              14.0, anchor_x);
 }
 
 static int bat_anim_tick(void *data) {
@@ -1292,15 +1364,18 @@ static int bat_anim_tick(void *data) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now = (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-    double dt = bar->bat_last_ms ? (double)(now - bar->bat_last_ms) : 16.0;
+    double dt_ms = bar->bat_last_ms ? (double)(now - bar->bat_last_ms) : 8.0;
     bar->bat_last_ms = now;
-    double dur = bar->bat_target ? 220.0 : 150.0;
-    bar->bat_anim += (bar->bat_target ? 1.0 : -1.0) * dt / dur;
-    bool done = false;
-    if (bar->bat_anim >= 1.0) { bar->bat_anim = 1.0; done = true; }
-    if (bar->bat_anim <= 0.0) { bar->bat_anim = 0.0; done = true; }
+    double dt = dt_ms / 1000.0;
+    if (dt < 0.001) dt = 0.001;
+    if (dt > 0.05) dt = 0.05;
+
+    bool active = spring_simulation_step(&bar->bat_spring, dt);
+    bar->bat_anim = bar->bat_spring.current_pos;
+    if (!active) bar->bat_anim = bar->bat_target ? 1.0 : 0.0;
     bat_anim_apply(bar);
-    if (done) {
+    if (bar->server) schedule_all_outputs(bar->server);
+    if (!active) {
         bar->bat_last_ms = 0;
         if (!bar->bat_target) {
             if (bar->bat_menu_scene) wlr_scene_node_set_enabled(&bar->bat_menu_scene->node, false);
@@ -1315,6 +1390,8 @@ static int bat_anim_tick(void *data) {
 static void bat_anim_to(aurade_topbar_t *bar, bool open) {
     bar->bat_target = open;
     if (!bar->server || !bar->server->wl_display) { bar->bat_anim = open ? 1.0 : 0.0; bat_anim_apply(bar); return; }
+    topbar_menu_spring_start(bar, &bar->bat_spring, bar->bat_anim, open);
+    bat_anim_apply(bar);
     if (!bar->bat_timer) {
         struct wl_event_loop *loop = wl_display_get_event_loop(bar->server->wl_display);
         bar->bat_timer = wl_event_loop_add_timer(loop, bat_anim_tick, bar);
@@ -1625,21 +1702,16 @@ static void res_menu_render(aurade_topbar_t *bar) {
 }
 
 static void res_anim_apply(aurade_topbar_t *bar) {
-    double t = bar->res_anim;
-    double e = 1.0 - pow(1.0 - t, 3.0);
-    double dy = -10.0 * (1.0 - e);
-    if (bar->res_menu_scene) {
-        wlr_scene_buffer_set_opacity(bar->res_menu_scene, (float)e);
-        wlr_scene_node_set_position(&bar->res_menu_scene->node,
-                                    bar->res_menu_x, (int)(RES_MENU_SCENE_Y + dy));
-    }
-    if (bar->res_menu_blur_node) {
-        wlr_scene_node_set_position(&bar->res_menu_blur_node->node,
-                                    (int)(bar->res_menu_x + RES_MENU_PANEL_X),
-                                    (int)(RES_MENU_SCENE_Y + RES_MENU_PANEL_Y + dy));
-        glass_element_t gp = bar->server ? bar->server->config.glass_power_menu : (glass_element_t){ 0.85, 1.0, true };
-        wlr_scene_blur_set_strength(bar->res_menu_blur_node, (float)(gp.blur * e));
-    }
+    double anchor_x = bar->cpu_temp_w > 0.0
+        ? (bar->cpu_temp_x + bar->cpu_temp_w * 0.5)
+        : (bar->res_menu_x + RES_MENU_BUFFER_W * 0.5);
+    topbar_apply_droplet_anim(bar, bar->res_menu_scene, bar->res_menu_blur_node,
+                              bar->res_anim, bar->res_target,
+                              RES_MENU_BUFFER_W, RES_MENU_BUFFER_H,
+                              bar->res_menu_x, RES_MENU_SCENE_Y,
+                              RES_MENU_PANEL_X, RES_MENU_PANEL_Y,
+                              RES_MENU_PANEL_W, RES_MENU_PANEL_H,
+                              14.0, anchor_x);
 }
 
 static int res_anim_tick(void *data) {
@@ -1647,15 +1719,18 @@ static int res_anim_tick(void *data) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now = (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-    double dt = bar->res_last_ms ? (double)(now - bar->res_last_ms) : 16.0;
+    double dt_ms = bar->res_last_ms ? (double)(now - bar->res_last_ms) : 8.0;
     bar->res_last_ms = now;
-    double dur = bar->res_target ? 220.0 : 150.0;
-    bar->res_anim += (bar->res_target ? 1.0 : -1.0) * dt / dur;
-    bool done = false;
-    if (bar->res_anim >= 1.0) { bar->res_anim = 1.0; done = true; }
-    if (bar->res_anim <= 0.0) { bar->res_anim = 0.0; done = true; }
+    double dt = dt_ms / 1000.0;
+    if (dt < 0.001) dt = 0.001;
+    if (dt > 0.05) dt = 0.05;
+
+    bool active = spring_simulation_step(&bar->res_spring, dt);
+    bar->res_anim = bar->res_spring.current_pos;
+    if (!active) bar->res_anim = bar->res_target ? 1.0 : 0.0;
     res_anim_apply(bar);
-    if (done) {
+    if (bar->server) schedule_all_outputs(bar->server);
+    if (!active) {
         bar->res_last_ms = 0;
         if (!bar->res_target) {
             if (bar->res_menu_scene) wlr_scene_node_set_enabled(&bar->res_menu_scene->node, false);
@@ -1674,6 +1749,8 @@ static void res_anim_to(aurade_topbar_t *bar, bool open) {
         res_anim_apply(bar);
         return;
     }
+    topbar_menu_spring_start(bar, &bar->res_spring, bar->res_anim, open);
+    res_anim_apply(bar);
     if (!bar->res_anim_timer) {
         struct wl_event_loop *loop = wl_display_get_event_loop(bar->server->wl_display);
         bar->res_anim_timer = wl_event_loop_add_timer(loop, res_anim_tick, bar);

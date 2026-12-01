@@ -81,6 +81,24 @@ static void crash_handler(int sig) {
 void server_update_blur_config(aurade_server_t *server) {
     if (!server || !server->scene) return;
     nvg_set_glass_light(server->config.glass_light);
+    {
+        float ar = 0.0f, ag = 0.48f, ab = 1.0f;
+        const char *hex = server->config.accent_color;
+        if (hex && hex[0] == '#') {
+            unsigned int v = 0;
+            size_t len = strlen(hex);
+            if (len == 7 && sscanf(hex + 1, "%6x", &v) == 1) {
+                ar = ((v >> 16) & 0xFF) / 255.0f;
+                ag = ((v >> 8) & 0xFF) / 255.0f;
+                ab = (v & 0xFF) / 255.0f;
+            } else if (len == 4 && sscanf(hex + 1, "%3x", &v) == 1) {
+                ar = (((v >> 8) & 0xF) * 17) / 255.0f;
+                ag = (((v >> 4) & 0xF) * 17) / 255.0f;
+                ab = ((v & 0xF) * 17) / 255.0f;
+            }
+        }
+        nvg_set_icon_tint(server->config.tinted_icons, ar, ag, ab);
+    }
     double str = server->config.blur_strength > 0.05 ? server->config.blur_strength : 1.0;
 
     int passes = server->config.blur_passes > 0 ? server->config.blur_passes : 2;

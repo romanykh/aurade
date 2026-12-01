@@ -2082,44 +2082,70 @@ void control_center_begin(aurade_control_center_t *cc) {
     cc_schedule_np(cc, 120);
 }
 
-/* Scale / fade / anchor the panel for a gesture progress in [0, 1]. the shell drops
- * the drawer in: a slight scale-up anchored at the top-right corner combined
- * with a fade. Both are linear in the finger position, so direct manipulation
- * still feels 1:1. */
+/* Liquid droplet transform for Control Center anchored at the topbar icon.
+ * Driven directly by the gesture/spring progress `p` (from server->config.spring),
+ * so stiffness, damping and mass from System Settings -> Gestures -> Physics & Spring
+ * control the motion naturally without artificial extra bounce. */
 static void cc_apply_transform(aurade_control_center_t *cc, double p) {
     if (p < 0.0) p = 0.0;
-    if (p > 1.0) p = 1.0;
+    double p_clamped = p > 1.0 ? 1.0 : p;
+    double overshoot = p > 1.0 ? (p - 1.0) : 0.0;
+    if (overshoot > 0.15) overshoot = 0.15;
 
-    double scale = 0.90 + 0.10 * p;
-    double opacity = p * 1.6;
-    if (opacity > 1.0) opacity = 1.0;
+    bool settled_open = (fabs(p - 1.0) < 0.0005);
+    double sy = settled_open ? 1.0 : (0.18 + 0.82 * pow(p_clamped, 0.80) + overshoot * 0.45);
+    double sx = settled_open ? 1.0 : (0.28 + 0.72 * pow(p_clamped, 1.15) + overshoot * 0.35);
+    double dy = settled_open ? 0.0 : (-12.0 * (1.0 - p_clamped) + overshoot * 6.0);
+    double extra_r = settled_open ? 0.0 : (22.0 * pow(1.0 - p_clamped, 1.5));
+
+    double opacity = settled_open ? 1.0 : fmin(1.0, pow(p_clamped, 0.58) * 1.20);
 
     int bw = control_center_width(cc);
     int bh = (int)lround(CC_MAX_PANEL_H + 2.0 * CC_SHADOW_PAD);
-    wlr_scene_buffer_set_dest_size(cc->scene_buffer, (int)lround(bw * scale),
-                                   (int)lround(bh * scale));
+    int dw = settled_open ? bw : (int)lround((double)bw * sx);
+    int dh = settled_open ? bh : (int)lround((double)bh * sy);
+    if (dw < 4) dw = 4;
+    if (dh < 4) dh = 4;
+
+    wlr_scene_buffer_set_dest_size(cc->scene_buffer, dw, dh);
     glass_element_t gcc = cc->server ? cc->server->config.glass_control_center : (glass_element_t){ 0.85, 1.0, true };
     double base_op = gcc.opacity;
     if (base_op < 0.05) base_op = 0.05;
     wlr_scene_buffer_set_opacity(cc->scene_buffer, (float)(opacity * base_op / 0.85 > 1.0 ? 1.0 : opacity * (base_op / 0.85)));
 
-    double node_x = (cc->screen_width - CC_MARGIN_RIGHT) - scale * (CC_SHADOW_PAD + CC_WIDTH);
-    double node_y = (TOPBAR_HEIGHT + CC_MARGIN_TOP) - scale * CC_SHADOW_PAD - 14.0 * (1.0 - p);
+    double rest_x = (cc->screen_width - CC_MARGIN_RIGHT) - (CC_SHADOW_PAD + CC_WIDTH);
+    double rest_y = (TOPBAR_HEIGHT + CC_MARGIN_TOP) - CC_SHADOW_PAD;
+    double anchor_x = (cc->server && cc->server->topbar && cc->server->topbar->cc_w > 0.0)
+        ? (cc->server->topbar->cc_x + cc->server->topbar->cc_w * 0.5)
+        : (cc->screen_width - CC_MARGIN_RIGHT - 28.0);
+    double ax = (anchor_x - rest_x) / (double)bw;
+    if (ax < 0.04) ax = 0.04;
+    if (ax > 0.96) ax = 0.96;
+
+    double node_x = settled_open ? rest_x : (rest_x + ax * (double)bw * (1.0 - sx));
+    double node_y = settled_open ? rest_y : (rest_y + dy);
     wlr_scene_node_set_position(&cc->scene_buffer->node, (int)lround(node_x),
                                 (int)lround(node_y));
 
     if (cc->blur_node) {
-        int px = (int)lround(node_x + scale * CC_SHADOW_PAD);
-        int py = (int)lround(node_y + scale * CC_SHADOW_PAD);
-        int pw = (int)lround(CC_WIDTH * scale);
-        int ph = (int)lround(cc->anim_panel_h * scale);
+        int px = (int)lround(node_x + sx * CC_SHADOW_PAD);
+        int py = (int)lround(node_y + sy * CC_SHADOW_PAD);
+        int pw = settled_open ? (int)lround(CC_WIDTH) : (int)lround(CC_WIDTH * sx);
+        int ph = settled_open ? (int)lround(cc->anim_panel_h) : (int)lround(cc->anim_panel_h * sy);
+        if (pw < 4) pw = 4;
+        if (ph < 4) ph = 4;
+        int rad = settled_open ? (int)lround(CC_RADIUS) : (int)lround(CC_RADIUS * fmin(sx, sy) + extra_r);
+        int max_r = (pw < ph ? pw : ph) / 2;
+        if (rad > max_r) rad = max_r;
+        if (rad < 0) rad = 0;
+
         wlr_scene_blur_set_size(cc->blur_node, pw, ph);
-        wlr_scene_blur_set_corner_radius(cc->blur_node, (int)lround(CC_RADIUS * scale));
+        wlr_scene_blur_set_corner_radius(cc->blur_node, rad);
         wlr_scene_node_set_position(&cc->blur_node->node, px, py);
         wlr_scene_blur_set_alpha(cc->blur_node, (float)opacity);
         wlr_scene_blur_set_liquid_glass(cc->blur_node, gcc.liquid_glass);
         bool cc_glass = (gcc.blur > 0.01 || gcc.liquid_glass);
-        wlr_scene_blur_set_strength(cc->blur_node, (float)gcc.blur);
+        wlr_scene_blur_set_strength(cc->blur_node, (float)(gcc.blur * opacity));
         wlr_scene_node_set_enabled(&cc->blur_node->node, cc->active && (opacity > 0.05) && cc_glass);
     }
 }

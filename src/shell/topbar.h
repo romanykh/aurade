@@ -60,6 +60,7 @@ typedef struct aurade_topbar {
     double pm_anim;
     bool pm_target;
     uint64_t pm_last_ms;
+    spring_simulation_t pm_spring;
     struct wl_event_source *pm_timer;
     nvg_buffer_t *power_menu_nvg_buf;
     struct wlr_scene_buffer *power_menu_scene;
@@ -72,6 +73,7 @@ typedef struct aurade_topbar {
     double bat_anim;
     bool bat_target;
     uint64_t bat_last_ms;
+    spring_simulation_t bat_spring;
     struct wl_event_source *bat_timer;
     int bat_menu_x;
     nvg_buffer_t *bat_menu_nvg_buf;
@@ -84,6 +86,7 @@ typedef struct aurade_topbar {
     double res_anim;
     bool res_target;
     uint64_t res_last_ms;
+    spring_simulation_t res_spring;
     struct wl_event_source *res_anim_timer;
     struct wl_event_source *res_poll_timer;
     int res_menu_x;

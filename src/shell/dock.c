@@ -1035,15 +1035,23 @@ static void nvg_draw_dock_fallback_icon(NVGcontext *vg, float cx, float cy, floa
     float r = size * 0.235f;
     float x = cx - half, y = cy - half;
 
-    // Color based on app name (same palette as Cairo fallback)
-    NVGcolor c_top = nvgRGBAf(0.26f, 0.42f, 0.78f, 0.96f);
-    NVGcolor c_bot = nvgRGBAf(0.14f, 0.24f, 0.52f, 0.96f);
-    if (strcasecmp(name, "Launchpad") == 0 || strcasestr(name, "launchpad") != NULL) {
-        c_top = nvgRGBAf(0.32f, 0.54f, 0.96f, 0.98f);
-        c_bot = nvgRGBAf(0.56f, 0.28f, 0.88f, 0.98f);
+    float tr = 0.0f, tg = 0.48f, tb = 1.0f;
+    bool tinted = nvg_get_icon_tint(&tr, &tg, &tb);
+    bool is_lp = (strcasecmp(name, "Launchpad") == 0 || strcasestr(name, "launchpad") != NULL);
+
+    NVGcolor c_top, c_bot;
+    if (tinted) {
+        c_top = nvgRGBAf(tr * 0.28f + 0.04f, tg * 0.28f + 0.04f, tb * 0.28f + 0.04f, 0.98f);
+        c_bot = nvgRGBAf(tr * 0.14f + 0.02f, tg * 0.14f + 0.02f, tb * 0.14f + 0.02f, 0.98f);
+    } else if (is_lp) {
+        c_top = nvgRGBAf(0.95f, 0.96f, 0.98f, 0.98f);
+        c_bot = nvgRGBAf(0.80f, 0.83f, 0.88f, 0.98f);
     } else if (strcasestr(name, "terminal") != NULL) {
         c_top = nvgRGBAf(0.18f, 0.20f, 0.24f, 0.98f);
         c_bot = nvgRGBAf(0.09f, 0.10f, 0.13f, 0.98f);
+    } else {
+        c_top = nvgRGBAf(0.26f, 0.42f, 0.78f, 0.96f);
+        c_bot = nvgRGBAf(0.14f, 0.24f, 0.52f, 0.96f);
     }
 
     nvg_draw_drop_shadow(vg, x, y, size, size, r, size * 0.10f, 0.42f);
@@ -1052,20 +1060,69 @@ static void nvg_draw_dock_fallback_icon(NVGcontext *vg, float cx, float cy, floa
     nvgFillPaint(vg, nvgLinearGradient(vg, x, y, x, y + size, c_top, c_bot));
     nvgFill(vg);
 
-    if (strcasecmp(name, "Launchpad") == 0 || strcasestr(name, "launchpad") != NULL) {
-        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.94f));
-        float dot_r = size * 0.045f;
-        float sp = size * 0.16f;
+    // Subtle glass rim on squircle
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, x + 0.5f, y + 0.5f, size - 1.0f, size - 1.0f, r - 0.5f);
+    nvgStrokeColor(vg, tinted
+        ? nvgRGBAf(tr * 0.65f + 0.35f, tg * 0.65f + 0.35f, tb * 0.65f + 0.35f, 0.32f)
+        : nvgRGBAf(1.0f, 1.0f, 1.0f, is_lp ? 0.65f : 0.22f));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
+
+    if (is_lp) {
+        // 3x3 rounded mini app-tiles (classic macOS Launchpad aesthetic)
+        static const float tile_rgb[9][3] = {
+            { 0.98f, 0.27f, 0.27f }, // red
+            { 0.99f, 0.58f, 0.14f }, // orange
+            { 0.98f, 0.80f, 0.16f }, // yellow
+            { 0.22f, 0.78f, 0.38f }, // green
+            { 0.18f, 0.74f, 0.88f }, // cyan
+            { 0.15f, 0.52f, 0.98f }, // blue
+            { 0.42f, 0.36f, 0.94f }, // indigo
+            { 0.72f, 0.34f, 0.92f }, // purple
+            { 0.96f, 0.32f, 0.62f }, // pink
+        };
+        static const float tint_luma[9] = {
+            0.96f, 0.84f, 0.74f,
+            0.88f, 1.00f, 0.80f,
+            0.76f, 0.90f, 0.82f,
+        };
+        float tile_sz = size * 0.175f;
+        float tile_r  = tile_sz * 0.28f;
+        float sp      = size * 0.232f;
+        int idx = 0;
         for (int dy = -1; dy <= 1; dy++) {
-            for (int dx = -1; dx <= 1; dx++) {
+            for (int dx = -1; dx <= 1; dx++, idx++) {
+                float tx = cx + dx * sp - tile_sz * 0.5f;
+                float ty = cy + dy * sp - tile_sz * 0.5f;
+                NVGcolor tc_top, tc_bot;
+                if (tinted) {
+                    float w = tint_luma[idx];
+                    float lift = 0.26f * w;
+                    float cr = fminf(1.0f, tr * (0.62f + 0.38f * w) + lift);
+                    float cg = fminf(1.0f, tg * (0.62f + 0.38f * w) + lift);
+                    float cb = fminf(1.0f, tb * (0.62f + 0.38f * w) + lift);
+                    tc_top = nvgRGBAf(cr, cg, cb, 0.98f);
+                    tc_bot = nvgRGBAf(cr * 0.76f, cg * 0.76f, cb * 0.76f, 0.98f);
+                } else {
+                    float cr = tile_rgb[idx][0], cg = tile_rgb[idx][1], cb = tile_rgb[idx][2];
+                    tc_top = nvgRGBAf(fminf(1.0f, cr * 1.08f + 0.06f),
+                                      fminf(1.0f, cg * 1.08f + 0.06f),
+                                      fminf(1.0f, cb * 1.08f + 0.06f), 0.98f);
+                    tc_bot = nvgRGBAf(cr * 0.82f, cg * 0.82f, cb * 0.82f, 0.98f);
+                }
                 nvgBeginPath(vg);
-                nvgCircle(vg, cx + dx * sp, cy + dy * sp, dot_r);
+                nvgRoundedRect(vg, tx, ty, tile_sz, tile_sz, tile_r);
+                nvgFillPaint(vg, nvgLinearGradient(vg, tx, ty, tx, ty + tile_sz, tc_top, tc_bot));
                 nvgFill(vg);
             }
         }
     } else {
         char letter[2] = { name[0] ? (char)toupper((unsigned char)name[0]) : 'A', '\0' };
-        nvg_draw_text(vg, letter, size * 0.42f, true, 1.0f, 1.0f, 1.0f, 0.96f,
+        float lr = tinted ? fminf(1.0f, tr * 0.45f + 0.55f) : 1.0f;
+        float lg = tinted ? fminf(1.0f, tg * 0.45f + 0.55f) : 1.0f;
+        float lb = tinted ? fminf(1.0f, tb * 0.45f + 0.55f) : 1.0f;
+        nvg_draw_text(vg, letter, size * 0.42f, true, lr, lg, lb, 0.96f,
                       cx, cy, true, true);
     }
 }
@@ -1077,7 +1134,7 @@ static void nvg_draw_stacked_card(NVGcontext *vg, float cx, float cy, float size
     float x = cx - half, y = cy - half;
     nvg_draw_drop_shadow(vg, x, y, size, size, corner, size * 0.09f, shadow_a);
 
-    int img = item->icon_surface ? nvg_image_from_aura(vg, item->icon_surface) : 0;
+    int img = item->icon_surface ? nvg_icon_image_from_aura(vg, item->icon_surface) : 0;
     nvgBeginPath(vg);
     nvgRoundedRect(vg, x, y, size, size, corner);
     if (img > 0) {
@@ -1110,7 +1167,7 @@ static void nvg_draw_dock_item_icon(NVGcontext *vg, float cx, float cy, float si
         nvg_draw_stacked_card(vg, cx - 3.5f * sc, cy - 2.8f * sc, size * 0.965f, item, 0.38f, 0.18f, 0.34f);
     }
 
-    int img = item->icon_surface ? nvg_image_from_aura(vg, item->icon_surface) : 0;
+    int img = item->icon_surface ? nvg_icon_image_from_aura(vg, item->icon_surface) : 0;
     if (img > 0) {
         float half = size * 0.5f;
         float corner = size * 0.235f;

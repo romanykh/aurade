@@ -731,7 +731,7 @@ static void launchpad_setup_scene(aurade_launchpad_t *lp) {
 
 static void nvg_lp_draw_app_icon(NVGcontext *vg, desktop_app_t *app, float cx, float cy, float sz, float alpha) {
     if (!app) return;
-    int img = app->icon_surface ? nvg_image_from_aura(vg, app->icon_surface) : 0;
+    int img = app->icon_surface ? nvg_icon_image_from_aura(vg, app->icon_surface) : 0;
     float x = cx - sz * 0.5f;
     float y = cy - sz * 0.5f;
     if (img > 0) {

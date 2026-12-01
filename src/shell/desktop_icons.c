@@ -500,7 +500,7 @@ static void draw_item_at(NVGcontext *vg, const aurade_desktop_icons_t *di, const
     nvgFillColor(vg, nvgRGBAf(0, 0, 0, (float)(0.22 * alpha)));
     nvgFill(vg);
 
-    int h_img = it->icon ? nvg_image_from_aura(vg, it->icon) : 0;
+    int h_img = it->icon ? nvg_icon_image_from_aura(vg, it->icon) : 0;
     if (it->icon && h_img > 0 && it->icon->width > 0 && it->icon->height > 0) {
         int iw = it->icon->width, ih = it->icon->height;
         double sc = fmin(icon_sz / iw, icon_sz / ih);

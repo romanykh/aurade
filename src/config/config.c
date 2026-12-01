@@ -195,6 +195,7 @@ aurade_config_t config_get_defaults(void) {
         .dark_mode = true,
         .wallpaper_path = "",
         .accent_color = "#007AFF",
+        .tinted_icons = true,
         .cursor_theme = "",
         .cursor_size = 24,
         .window_opacity = 1.0,
@@ -440,6 +441,7 @@ bool config_load(aurade_config_t *cfg, const char *path) {
         if (json_object_object_get_ex(appr, "dark_mode", &v)) cfg->dark_mode = json_object_get_boolean(v);
         if (json_object_object_get_ex(appr, "wallpaper_path", &v)) strncpy(cfg->wallpaper_path, json_object_get_string(v), sizeof(cfg->wallpaper_path) - 1);
         if (json_object_object_get_ex(appr, "accent_color", &v)) strncpy(cfg->accent_color, json_object_get_string(v), sizeof(cfg->accent_color) - 1);
+        if (json_object_object_get_ex(appr, "tinted_icons", &v)) cfg->tinted_icons = json_object_get_boolean(v);
         if (json_object_object_get_ex(appr, "cursor_theme", &v)) strncpy(cfg->cursor_theme, json_object_get_string(v), sizeof(cfg->cursor_theme) - 1);
         if (json_object_object_get_ex(appr, "cursor_size", &v)) {
             int cs = json_object_get_int(v);
@@ -872,6 +874,7 @@ bool config_save(const aurade_config_t *cfg, const char *path) {
     json_object_object_add(appr, "dark_mode", json_object_new_boolean(cfg->dark_mode));
     json_object_object_add(appr, "wallpaper_path", json_object_new_string(cfg->wallpaper_path));
     json_object_object_add(appr, "accent_color", json_object_new_string(cfg->accent_color));
+    json_object_object_add(appr, "tinted_icons", json_object_new_boolean(cfg->tinted_icons));
     if (cfg->cursor_theme[0]) {
         json_object_object_add(appr, "cursor_theme", json_object_new_string(cfg->cursor_theme));
     }
