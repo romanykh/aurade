@@ -904,8 +904,8 @@ static void render_slot(aurade_widgets_t *w, int idx) {
         if (sl->blur_node->node.x != bx || sl->blur_node->node.y != by) {
             wlr_scene_node_set_position(&sl->blur_node->node, bx, by);
         }
-        if (!sl->blur_node->should_only_blur_bottom_layer) {
-            wlr_scene_blur_set_should_only_blur_bottom_layer(sl->blur_node, true);
+        if (sl->blur_node->should_only_blur_bottom_layer) {
+            wlr_scene_blur_set_should_only_blur_bottom_layer(sl->blur_node, false);
         }
         if (sl->blur_node->liquid_glass != gw.liquid_glass) {
             wlr_scene_blur_set_liquid_glass(sl->blur_node, gw.liquid_glass);
@@ -1081,7 +1081,7 @@ void widgets_apply_config(aurade_widgets_t *w) {
             if (sl->swipe_blur_clone && sl->swipe_clone) {
                 wlr_scene_node_place_below(&sl->swipe_blur_clone->node, &sl->swipe_clone->node);
                 wlr_scene_blur_set_corner_radius(sl->swipe_blur_clone, WIDGET_RADIUS);
-                wlr_scene_blur_set_should_only_blur_bottom_layer(sl->swipe_blur_clone, true);
+                wlr_scene_blur_set_should_only_blur_bottom_layer(sl->swipe_blur_clone, false);
                 wlr_scene_blur_set_liquid_glass(sl->swipe_blur_clone, false);
                 wlr_scene_blur_set_strength(sl->swipe_blur_clone, 1.0f);
                 wlr_scene_node_set_enabled(&sl->swipe_blur_clone->node, false);

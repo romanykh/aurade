@@ -68,6 +68,12 @@ static void load_system_fonts(NVGcontext *vg) {
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
         "/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJKjp-Regular.otf",
+        "/usr/share/fonts/TTF/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
         NULL
     };
 
@@ -91,15 +97,47 @@ static void load_system_fonts(NVGcontext *vg) {
     }
     if (g_font_bold < 0) g_font_bold = g_font_regular;
 
+    int fb_idx = 0;
+    bool cjk_loaded = false;
     for (int i = 0; fallback_paths[i]; i++) {
         if (access(fallback_paths[i], R_OK) == 0) {
-            int fb = nvgCreateFont(vg, "fallback", fallback_paths[i]);
+            bool is_cjk = (strstr(fallback_paths[i], "CJK") != NULL ||
+                           strstr(fallback_paths[i], "wqy") != NULL);
+            if (is_cjk && cjk_loaded) continue;
+            char fb_name[32];
+            snprintf(fb_name, sizeof(fb_name), "fallback-%d", fb_idx++);
+            int fb = nvgCreateFont(vg, fb_name, fallback_paths[i]);
             if (fb >= 0) {
                 if (g_font_regular >= 0) nvgAddFallbackFontId(vg, g_font_regular, fb);
                 if (g_font_bold >= 0 && g_font_bold != g_font_regular) {
                     nvgAddFallbackFontId(vg, g_font_bold, fb);
                 }
+                if (is_cjk) {
+                    cjk_loaded = true;
+                    fprintf(stderr, "[AuraDE NanoVG] Loaded CJK fallback font: %s\n", fallback_paths[i]);
+                }
             }
+        }
+    }
+
+    if (!cjk_loaded) {
+        FILE *fp = popen("fc-match :lang=ja -f '%{file}' 2>/dev/null", "r");
+        if (fp) {
+            char cjk_path[512] = {0};
+            if (fgets(cjk_path, sizeof(cjk_path), fp)) {
+                cjk_path[strcspn(cjk_path, "\r\n")] = '\0';
+                if (cjk_path[0] && access(cjk_path, R_OK) == 0) {
+                    int fb = nvgCreateFont(vg, "fallback-cjk", cjk_path);
+                    if (fb >= 0) {
+                        if (g_font_regular >= 0) nvgAddFallbackFontId(vg, g_font_regular, fb);
+                        if (g_font_bold >= 0 && g_font_bold != g_font_regular) {
+                            nvgAddFallbackFontId(vg, g_font_bold, fb);
+                        }
+                        fprintf(stderr, "[AuraDE NanoVG] Loaded CJK fallback font (fc-match): %s\n", cjk_path);
+                    }
+                }
+            }
+            pclose(fp);
         }
     }
 }

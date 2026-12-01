@@ -6,6 +6,15 @@
 #include <string.h>
 #include <math.h>
 #include <sys/time.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <errno.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 #define OVERLAY_WIDTH 360.0
 #define OVERLAY_HEIGHT 116.0
@@ -13,6 +22,161 @@
 
 static void music_pill_render_overlay(aurade_music_pill_t *pill);
 static int music_pill_anim_tick(void *data);
+
+// ---------------------------------------------------------------------------
+// Real-time PipeWire/PulseAudio monitor spectrum analyzer (5 Goertzel bands)
+// ---------------------------------------------------------------------------
+static void *music_pill_audio_thread(void *arg) {
+    aurade_music_pill_t *pill = (aurade_music_pill_t *)arg;
+    const int N = 256; // 16ms at 16 kHz
+    const float sample_rate = 16000.0f;
+    static const float band_freqs[5] = { 90.0f, 260.0f, 750.0f, 2000.0f, 4800.0f };
+    // Slight weighting to balance pink-noise rolloff of real music
+    static const float band_gain[5]  = { 0.85f, 1.00f, 1.25f, 1.65f, 2.20f };
+
+    float coeffs[5];
+    for (int b = 0; b < 5; b++) {
+        float w = 2.0f * (float)M_PI * band_freqs[b] / sample_rate;
+        coeffs[b] = 2.0f * cosf(w);
+    }
+    float hann[256];
+    for (int i = 0; i < N; i++) {
+        hann[i] = 0.5f * (1.0f - cosf(2.0f * (float)M_PI * (float)i / (float)(N - 1)));
+    }
+
+    int16_t pcm[256];
+    float agc_peak = 0.08f;
+
+    while (pill->audio_running) {
+        int fd = pill->audio_pipe_fd;
+        if (fd < 0) break;
+
+        size_t need = sizeof(pcm);
+        size_t got = 0;
+        uint8_t *dst = (uint8_t *)pcm;
+        while (got < need && pill->audio_running) {
+            ssize_t r = read(fd, dst + got, need - got);
+            if (r > 0) {
+                got += (size_t)r;
+            } else if (r < 0 && errno == EINTR) {
+                continue;
+            } else {
+                got = 0;
+                break;
+            }
+        }
+        if (got < need || !pill->audio_running) break;
+
+        float mags[5];
+        float frame_peak = 0.0f;
+        for (int b = 0; b < 5; b++) {
+            float c = coeffs[b];
+            float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f;
+            for (int i = 0; i < N; i++) {
+                float x = ((float)pcm[i] / 32768.0f) * hann[i];
+                s0 = x + c * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+            float power = s1 * s1 + s2 * s2 - c * s1 * s2;
+            if (power < 0.0f) power = 0.0f;
+            float mag = (sqrtf(power) / (float)(N * 0.5f)) * band_gain[b];
+            mags[b] = mag;
+            if (mag > frame_peak) frame_peak = mag;
+        }
+
+        // Adaptive gain control: fast rise, slow decay so quiet and loud tracks both bounce cleanly
+        if (frame_peak > agc_peak) {
+            agc_peak = agc_peak * 0.65f + frame_peak * 0.35f;
+        } else {
+            agc_peak = agc_peak * 0.988f;
+            if (agc_peak < 0.025f) agc_peak = 0.025f;
+        }
+
+        pthread_mutex_lock(&pill->audio_lock);
+        for (int b = 0; b < 5; b++) {
+            float norm = mags[b] / agc_peak;
+            if (norm < 0.0f) norm = 0.0f;
+            if (norm > 1.0f) norm = 1.0f;
+            // Gentle perceptual curve
+            pill->audio_target[b] = powf(norm, 0.72f);
+        }
+        pill->audio_live = true;
+        pthread_mutex_unlock(&pill->audio_lock);
+    }
+
+    pthread_mutex_lock(&pill->audio_lock);
+    pill->audio_live = false;
+    for (int b = 0; b < 5; b++) pill->audio_target[b] = 0.0f;
+    pthread_mutex_unlock(&pill->audio_lock);
+    return NULL;
+}
+
+static void music_pill_audio_start(aurade_music_pill_t *pill) {
+    if (!pill || pill->audio_running) return;
+
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return;
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        close(pipefd[1]);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        execlp("parec", "parec",
+               "--device=@DEFAULT_SINK@.monitor",
+               "--format=s16le",
+               "--rate=16000",
+               "--channels=1",
+               "--latency-msec=25",
+               (char *)NULL);
+        _exit(127);
+    }
+
+    close(pipefd[1]);
+    pill->audio_pid = pid;
+    pill->audio_pipe_fd = pipefd[0];
+    pill->audio_running = true;
+    if (pthread_create(&pill->audio_thread, NULL, music_pill_audio_thread, pill) != 0) {
+        pill->audio_running = false;
+        close(pill->audio_pipe_fd);
+        pill->audio_pipe_fd = -1;
+        kill(pid, SIGTERM);
+        waitpid(pid, NULL, 0);
+        pill->audio_pid = -1;
+    }
+}
+
+static void music_pill_audio_stop(aurade_music_pill_t *pill) {
+    if (!pill || !pill->audio_running) return;
+    pill->audio_running = false;
+    if (pill->audio_pid > 0) {
+        kill(pill->audio_pid, SIGTERM);
+    }
+    if (pill->audio_pipe_fd >= 0) {
+        close(pill->audio_pipe_fd);
+        pill->audio_pipe_fd = -1;
+    }
+    pthread_join(pill->audio_thread, NULL);
+    if (pill->audio_pid > 0) {
+        waitpid(pill->audio_pid, NULL, 0);
+        pill->audio_pid = -1;
+    }
+    pthread_mutex_lock(&pill->audio_lock);
+    pill->audio_live = false;
+    for (int b = 0; b < 5; b++) pill->audio_target[b] = 0.0f;
+    pthread_mutex_unlock(&pill->audio_lock);
+}
 
 static uint64_t get_time_ms(void) {
     struct timeval tv;
@@ -422,10 +586,39 @@ static int music_pill_anim_tick(void *data) {
     }
     pill->last_pos_update_ms = now_ms;
 
+    if (pill->playing && !pill->audio_running) {
+        music_pill_audio_start(pill);
+    } else if (!pill->playing && pill->audio_running) {
+        music_pill_audio_stop(pill);
+    }
+
     if (pill->playing || pill->is_animating || pill->overlay_open) {
-        pill->waveform_phase += 0.20;
+        pill->waveform_phase += 0.055;
         if (pill->waveform_phase > 2.0 * M_PI * 100.0) {
             pill->waveform_phase = 0.0;
+        }
+
+        if (pill->playing) {
+            float targets[5];
+            bool live = false;
+            pthread_mutex_lock(&pill->audio_lock);
+            live = pill->audio_live;
+            for (int b = 0; b < 5; b++) targets[b] = pill->audio_target[b];
+            pthread_mutex_unlock(&pill->audio_lock);
+
+            if (live) {
+                for (int b = 0; b < 5; b++) {
+                    float cur = pill->audio_bands[b];
+                    float tgt = targets[b];
+                    // Fast punch on beat attack, smooth organic decay
+                    float alpha = (tgt > cur) ? 0.42f : 0.16f;
+                    pill->audio_bands[b] = cur + (tgt - cur) * alpha;
+                }
+            }
+        } else {
+            for (int b = 0; b < 5; b++) {
+                pill->audio_bands[b] *= 0.78f;
+            }
         }
 
         music_pill_pos_t pos = music_pill_get_pos(pill);
@@ -467,6 +660,9 @@ aurade_music_pill_t *music_pill_create(aurade_server_t *server) {
     pill->hover_control = 0;
     pill->start_pill_w = 180.0;
     pill->start_pill_h = 21.0;
+    pill->audio_pid = -1;
+    pill->audio_pipe_fd = -1;
+    pthread_mutex_init(&pill->audio_lock, NULL);
 
     // Create overlay buffer & scene on overlay_tree (above desktop & windows)
     if (nvg_renderer_available()) {
@@ -499,6 +695,8 @@ aurade_music_pill_t *music_pill_create(aurade_server_t *server) {
 
 void music_pill_destroy(aurade_music_pill_t *pill) {
     if (!pill) return;
+    music_pill_audio_stop(pill);
+    pthread_mutex_destroy(&pill->audio_lock);
     if (pill->anim_timer) wl_event_source_remove(pill->anim_timer);
     if (pill->art_surface) aura_image_unref(pill->art_surface);
     if (pill->overlay_nvg_buf) {
@@ -514,23 +712,31 @@ void music_pill_destroy(aurade_music_pill_t *pill) {
 }
 
 static void nvg_draw_equalizer_waveform(NVGcontext *vg, float cx, float cy, float h,
-                                        double phase, bool playing) {
+                                        const aurade_music_pill_t *pill) {
     const int bars = 5;
     float bar_w = 2.4f, gap = 2.2f;
     float total_w = bars * bar_w + (bars - 1) * gap;
     float start_x = cx - total_w * 0.5f;
-    static const double freqs[5] = { 4.5, 3.2, 5.8, 2.7, 6.4 };
+    bool playing = pill && pill->playing;
+    bool live = pill && pill->audio_live;
+    double phase = pill ? pill->waveform_phase : 0.0;
+    static const double freqs[5] = { 1.5, 1.1, 1.9, 1.3, 1.7 };
     static const double phase_offsets[5] = { 0.0, 1.3, 2.7, 0.8, 3.5 };
-    static const double weights[5] = { 1.0, 0.85, 0.95, 0.80, 0.75 };
+    static const double weights[5] = { 0.92, 0.85, 1.0, 0.85, 0.78 };
     nvgFillColor(vg, nvgRGBAf(0.18f, 0.88f, 0.38f, playing ? 1.0f : 0.65f));
     for (int i = 0; i < bars; i++) {
         float bx = start_x + i * (bar_w + gap);
         float bh;
-        if (playing) {
-            double beat = sin(phase * 4.0);
+        if (playing && live) {
+            float lvl = pill->audio_bands[i];
+            if (lvl < 0.0f) lvl = 0.0f;
+            if (lvl > 1.0f) lvl = 1.0f;
+            bh = 2.5f + lvl * (h - 2.5f);
+        } else if (playing) {
+            double beat = sin(phase * 1.6);
             if (beat < 0.0) beat = 0.0;
             double wave = 0.5 + 0.5 * sin(phase * freqs[i] + phase_offsets[i]);
-            bh = (float)(3.5 + (0.4 * beat + 0.6 * wave) * (h - 4.5) * weights[i]);
+            bh = (float)(2.8 + (0.35 * beat + 0.65 * wave) * (h - 3.5) * weights[i]);
         } else {
             bh = 2.5f;
         }
@@ -590,6 +796,43 @@ static void nvg_draw_mp_button(NVGcontext *vg, float cx, float cy, float r, int 
     }
 }
 
+static void nvg_draw_compact_pill_content(NVGcontext *vg, aurade_music_pill_t *pill,
+                                          float fx, float fy, float fw, float fh, float alpha) {
+    if (!vg || !pill || alpha <= 0.01f) return;
+    char label[256];
+    if (pill->artist[0]) snprintf(label, sizeof(label), "%s  •  %s", pill->title, pill->artist);
+    else snprintf(label, sizeof(label), "%s", pill->title);
+
+    double icon_sz = 15.0, wave_w = 22.0, pad = 8.0;
+    double text_w = (double)fw - (pad + icon_sz + 7.0 + 9.0 + wave_w + pad);
+    if (text_w < 20.0) text_w = 20.0;
+
+    nvgSave(vg);
+    nvgGlobalAlpha(vg, alpha);
+
+    float ix = fx + (float)pad, iy = fy + (fh - (float)icon_sz) * 0.5f, isz = (float)icon_sz;
+    int art_img = pill->art_surface ? nvg_image_from_aura(vg, pill->art_surface) : 0;
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, ix, iy, isz, isz, 3.5f);
+    if (art_img > 0) {
+        nvgFillPaint(vg, nvgImagePattern(vg, ix, iy, isz, isz, 0.0f, art_img, 1.0f));
+        nvgFill(vg);
+    } else {
+        nvgFillPaint(vg, nvgLinearGradient(vg, ix, iy, ix + isz, iy + isz,
+                                           nvgRGBAf(1.0f, 0.20f, 0.45f, 1.0f),
+                                           nvgRGBAf(0.95f, 0.45f, 0.10f, 1.0f)));
+        nvgFill(vg);
+        nvg_draw_music_note_icon(vg, ix + isz * 0.5f, iy + isz * 0.5f, isz * 0.75f, nvgRGBAf(1, 1, 1, 0.95f));
+    }
+
+    float tx = ix + isz + 7.0f;
+    nvg_draw_text_clamped(vg, label, 11.5f, true, 1.0f, 1.0f, 1.0f, 0.94f,
+                          tx, fy + fh * 0.5f, (float)text_w);
+    nvg_draw_equalizer_waveform(vg, tx + (float)text_w + 9.0f + (float)wave_w * 0.5f,
+                                fy + (fh - 11.0f) * 0.5f, 11.0f, pill);
+    nvgRestore(vg);
+}
+
 void music_pill_render_topbar_nvg(aurade_music_pill_t *pill, NVGcontext *vg, int topbar_w, int topbar_h) {
     if (!pill || !pill->active || !vg) {
         if (pill) { pill->pill_w = 0; pill->pill_h = 0; }
@@ -640,26 +883,7 @@ void music_pill_render_topbar_nvg(aurade_music_pill_t *pill, NVGcontext *vg, int
         nvgStroke(vg);
     }
 
-    float ix = fx + (float)pad, iy = fy + (fh - (float)icon_sz) * 0.5f, isz = (float)icon_sz;
-    int art_img = pill->art_surface ? nvg_image_from_aura(vg, pill->art_surface) : 0;
-    nvgBeginPath(vg);
-    nvgRoundedRect(vg, ix, iy, isz, isz, 3.5f);
-    if (art_img > 0) {
-        nvgFillPaint(vg, nvgImagePattern(vg, ix, iy, isz, isz, 0.0f, art_img, 1.0f));
-        nvgFill(vg);
-    } else {
-        nvgFillPaint(vg, nvgLinearGradient(vg, ix, iy, ix + isz, iy + isz,
-                                           nvgRGBAf(1.0f, 0.20f, 0.45f, 1.0f),
-                                           nvgRGBAf(0.95f, 0.45f, 0.10f, 1.0f)));
-        nvgFill(vg);
-        nvg_draw_music_note_icon(vg, ix + isz * 0.5f, iy + isz * 0.5f, isz * 0.75f, nvgRGBAf(1, 1, 1, 0.95f));
-    }
-
-    float tx = ix + isz + 7.0f;
-    nvg_draw_text_clamped(vg, label, 11.5f, true, 1.0f, 1.0f, 1.0f, 0.94f,
-                          tx, fy + fh * 0.5f, (float)text_w);
-    nvg_draw_equalizer_waveform(vg, tx + (float)text_w + 9.0f + (float)wave_w * 0.5f,
-                                fy + (fh - 11.0f) * 0.5f, 11.0f, pill->waveform_phase, pill->playing);
+    nvg_draw_compact_pill_content(vg, pill, fx, fy, fw, fh, 1.0f);
 }
 
 // ---------------------------------------------------------------------------
@@ -743,6 +967,12 @@ static void music_pill_render_overlay(aurade_music_pill_t *pill) {
                 nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.18f + 0.10f * fp));
                 nvgStrokeWidth(vg, 0.85f);
                 nvgStroke(vg);
+            }
+
+            if (fp < 0.35f) {
+                float compact_a = 1.0f - (fp / 0.35f);
+                if (compact_a > 1.0f) compact_a = 1.0f;
+                nvg_draw_compact_pill_content(vg, pill, fbx, fby, fcw, (float)start_h, compact_a);
             }
 
             if (fp > 0.20f) {

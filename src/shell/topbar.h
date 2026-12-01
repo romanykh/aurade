@@ -78,6 +78,32 @@ typedef struct aurade_topbar {
     struct wlr_scene_buffer *bat_menu_scene;
     struct wlr_scene_blur *bat_menu_blur_node;
 
+    // System Resources & Temperature popover menu
+    bool res_menu_open;
+    int res_menu_hover;            // -1 none, 0 = Open System Monitor
+    double res_anim;
+    bool res_target;
+    uint64_t res_last_ms;
+    struct wl_event_source *res_anim_timer;
+    struct wl_event_source *res_poll_timer;
+    int res_menu_x;
+    nvg_buffer_t *res_menu_nvg_buf;
+    struct wlr_scene_buffer *res_menu_scene;
+    struct wlr_scene_blur *res_menu_blur_node;
+
+    uint64_t prev_cpu_total;
+    uint64_t prev_cpu_idle;
+    double res_cpu_pct;
+    double res_cpu_ghz;
+    double res_ram_used_gb;
+    double res_ram_total_gb;
+    double res_ram_pct;
+    double res_swap_used_gb;
+    double res_swap_total_gb;
+    double res_load1;
+    double res_load5;
+    double res_load15;
+
     bool needs_render;
     double hide_anim;
     bool target_hidden;
@@ -89,6 +115,7 @@ aurade_topbar_t *topbar_create(aurade_server_t *server);
 void topbar_resize(aurade_topbar_t *bar, int width);
 void topbar_set_active_app(aurade_topbar_t *bar, const char *title);
 void topbar_update_visibility(aurade_topbar_t *bar);
+void topbar_set_mc_progress(aurade_topbar_t *bar, double progress);
 void topbar_tick(aurade_topbar_t *bar, double dt);
 bool topbar_is_visible(const aurade_topbar_t *bar);
 void topbar_render(aurade_topbar_t *bar);

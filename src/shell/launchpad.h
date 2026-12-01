@@ -139,6 +139,7 @@ typedef struct aurade_launchpad {
     lp_drop_action_t drop_action;
     int drop_target_idx;
     uint64_t drag_edge_hover_time_ms;
+    int drag_edge_dir;
     bool drag_preview_over_dock;
     nvg_buffer_t *drag_nvg_buf;
     struct wlr_scene_buffer *drag_scene_buffer;

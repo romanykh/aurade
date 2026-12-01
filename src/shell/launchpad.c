@@ -1440,12 +1440,61 @@ void launchpad_switch_page(aurade_launchpad_t *lp, int new_page, bool animate) {
     if (lp->server) schedule_all_outputs(lp->server);
 }
 
+static void launchpad_check_drag_edge(aurade_launchpad_t *lp) {
+    if (!lp || !lp->active || !lp->is_dragging || lp->open_folder ||
+        lp->drag_over_dock || lp->search_query[0] || lp->total_pages <= 1) {
+        if (lp) lp->drag_edge_dir = 0;
+        return;
+    }
+
+    lp_geom_t g;
+    lp_compute_geom(lp, &g);
+
+    double left_zone, right_zone;
+    bool in_y = true;
+    if (g.window_mode) {
+        left_zone = g.win_x + 56.0;
+        right_zone = g.win_x + g.win_w - 56.0;
+        in_y = (lp->drag_y >= g.win_y - 24.0 && lp->drag_y <= g.win_y + g.win_h + 24.0);
+    } else {
+        double margin = fmax(72.0, g.grid_x * 0.85);
+        left_zone = margin;
+        right_zone = g.win_w - margin;
+    }
+
+    int dir = 0;
+    if (in_y) {
+        if (lp->drag_x <= left_zone && lp->current_page > 0) {
+            dir = -1;
+        } else if (lp->drag_x >= right_zone && lp->current_page < lp->total_pages - 1) {
+            dir = 1;
+        }
+    }
+
+    lp->drag_edge_dir = dir;
+    if (dir == 0) return;
+
+    uint64_t now = lp_now_ms();
+    if (lp->drag_edge_hover_time_ms == 0 || (now - lp->drag_edge_hover_time_ms) >= 500) {
+        lp->drag_edge_hover_time_ms = now;
+        lp->drop_target_idx = -1;
+        lp->drop_action = DROP_TARGET_NONE;
+        launchpad_switch_page(lp, lp->current_page + dir, true);
+    } else if (lp->server) {
+        schedule_all_outputs(lp->server);
+    }
+}
+
 bool launchpad_is_animating(aurade_launchpad_t *lp) {
-    return lp && (lp->page_animating || lp->folder_animating);
+    return lp && (lp->page_animating || lp->folder_animating ||
+                  (lp->is_dragging && lp->drag_edge_dir != 0));
 }
 
 void launchpad_tick(aurade_launchpad_t *lp, double dt) {
     if (!lp) return;
+    if (lp->is_dragging && lp->drag_edge_dir != 0) {
+        launchpad_check_drag_edge(lp);
+    }
     if (lp->page_animating) {
         bool act = spring_simulation_step(&lp->page_spring, dt);
         lp->page_scroll = lp->page_spring.current_pos;
@@ -1631,6 +1680,8 @@ void launchpad_handle_motion(aurade_launchpad_t *lp, double x, double y) {
 
             bool over_dock = lp->server && lp->server->dock && dock_contains_point(lp->server->dock, x, y);
             lp->drag_over_dock = over_dock;
+
+            launchpad_check_drag_edge(lp);
 
             int prev_target = lp->drop_target_idx;
             lp_drop_action_t prev_action = lp->drop_action;
@@ -1819,6 +1870,8 @@ void launchpad_cancel_drag(aurade_launchpad_t *lp) {
     lp->drop_target_idx = -1;
     lp->drop_action = DROP_TARGET_NONE;
     lp->drag_over_dock = false;
+    lp->drag_edge_dir = 0;
+    lp->drag_edge_hover_time_ms = 0;
     if (lp->drag_scene_buffer) wlr_scene_node_set_enabled(&lp->drag_scene_buffer->node, false);
 }
 

@@ -1,5 +1,6 @@
 #include "notifications.h"
 #include "topbar.h"
+#include "control_center.h"
 #include "../util/apps.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -855,8 +856,114 @@ static void nc_history_push(aurade_notifications_t *notif, const notification_it
     strftime(hi->time_str, sizeof(hi->time_str), "%H:%M", &tm);
 }
 
+static bool notifications_is_dnd_active(const aurade_notifications_t *notif) {
+    GSettingsSchemaSource *src = g_settings_schema_source_get_default();
+    if (src) {
+        GSettingsSchema *schema = g_settings_schema_source_lookup(src, "org.gnome.desktop.notifications", TRUE);
+        if (schema) {
+            GSettings *gs = g_settings_new_full(schema, NULL, NULL);
+            gboolean show_banners = g_settings_get_boolean(gs, "show-banners");
+            g_object_unref(gs);
+            g_settings_schema_unref(schema);
+            return !show_banners;
+        }
+    }
+    if (notif && notif->server && notif->server->control_center) {
+        return notif->server->control_center->dnd_enabled;
+    }
+    return false;
+}
+
+static void notif_parse_accent_color(const aurade_server_t *server, float *r, float *g, float *b) {
+    *r = 0.0f; *g = 0.48f; *b = 1.0f; // Default #007AFF
+    if (!server || !server->config.accent_color[0]) return;
+    const char *hex = server->config.accent_color;
+    if (hex[0] == '#') hex++;
+    if (strlen(hex) >= 6) {
+        unsigned int rv = 0, gv = 0x7A, bv = 0xFF;
+        if (sscanf(hex, "%02x%02x%02x", &rv, &gv, &bv) == 3) {
+            *r = (float)rv / 255.0f;
+            *g = (float)gv / 255.0f;
+            *b = (float)bv / 255.0f;
+        }
+    }
+}
+
+#define DND_PULSE_W 24
+#define DND_PULSE_H 64
+#define DND_PULSE_DURATION 3.0
+
+static void notifications_render_dnd_pulse(aurade_notifications_t *notif) {
+    if (!notif || !notif->dnd_nvg_buf || !notif->dnd_scene_buffer || !nvg_renderer_available()) return;
+
+    if (!notif->dnd_pulse_active) {
+        wlr_scene_node_set_enabled(&notif->dnd_scene_buffer->node, false);
+        return;
+    }
+
+    double t = notif->dnd_pulse_elapsed;
+    if (t < 0.0) t = 0.0;
+    if (t > DND_PULSE_DURATION) t = DND_PULSE_DURATION;
+
+    // 3 smooth pulses over 3.0 seconds (0 -> 1 -> 0 -> 1 -> 0 -> 1 -> 0)
+    float pulse = (float)(0.5 * (1.0 - cos(2.0 * M_PI * t)));
+    if (pulse < 0.0f) pulse = 0.0f;
+    if (pulse > 1.0f) pulse = 1.0f;
+
+    float ar, ag, ab;
+    notif_parse_accent_color(notif->server, &ar, &ag, &ab);
+
+    NVGcontext *vg = nvg_buffer_begin(notif->dnd_nvg_buf);
+    if (!vg) return;
+
+    float w = (float)DND_PULSE_W;
+    float h = (float)DND_PULSE_H;
+    float cy = h * 0.5f;
+
+    // Tall, flattened monotonic half-oval anchored flush to the right edge
+    float rx = 10.0f;
+    float ry = 24.0f;
+
+    nvgBeginPath(vg);
+    nvgEllipse(vg, w, cy, rx, ry);
+    nvgFillColor(vg, nvgRGBAf(ar, ag, ab, pulse));
+    nvgFill(vg);
+
+    nvg_buffer_end(notif->dnd_nvg_buf, notif->dnd_scene_buffer);
+
+    wlr_scene_node_set_position(&notif->dnd_scene_buffer->node, notif->screen_width - DND_PULSE_W, 40);
+    wlr_scene_node_set_enabled(&notif->dnd_scene_buffer->node, true);
+    wlr_scene_node_raise_to_top(&notif->dnd_scene_buffer->node);
+}
+
 static void notifications_add(aurade_notifications_t *notif, const notif_cmd_t *cmd) {
     if (!notif) return;
+
+    if (notifications_is_dnd_active(notif)) {
+        notification_item_t tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        tmp.id = cmd->id;
+        snprintf(tmp.app_name, sizeof(tmp.app_name), "%s", cmd->app_name[0] ? cmd->app_name : "Notification");
+        snprintf(tmp.app_icon, sizeof(tmp.app_icon), "%s", cmd->app_icon);
+        snprintf(tmp.summary, sizeof(tmp.summary), "%s", cmd->summary);
+        snprintf(tmp.body, sizeof(tmp.body), "%s", cmd->body);
+        tmp.icon_surface = resolve_notification_icon(notif, cmd->app_name, cmd->app_icon);
+        nc_history_push(notif, &tmp);
+        if (tmp.icon_surface) {
+            aura_image_unref(tmp.icon_surface);
+            tmp.icon_surface = NULL;
+        }
+        emit_signal_closed(notif, cmd->id, 1);
+
+        notif->dnd_pulse_active = true;
+        notif->dnd_pulse_elapsed = 0.0;
+        notifications_render_dnd_pulse(notif);
+        if (notif->nc_progress > 0.002) {
+            notifications_nc_render(notif);
+        }
+        if (notif->server) schedule_all_outputs(notif->server);
+        return;
+    }
 
     // Check if replacing an existing notification
     int target_idx = -1;
@@ -992,6 +1099,15 @@ aurade_notifications_t *notifications_create(aurade_server_t *server) {
         wlr_scene_node_set_enabled(&notif->nc_blur_node->node, false);
     }
 
+    if (nvg_renderer_available()) {
+        notif->dnd_nvg_buf = nvg_buffer_create(DND_PULSE_W, DND_PULSE_H);
+    }
+    notif->dnd_scene_buffer = wlr_scene_buffer_create(server->overlay_tree, NULL);
+    if (notif->dnd_scene_buffer) {
+        wlr_scene_node_set_position(&notif->dnd_scene_buffer->node, notif->screen_width - DND_PULSE_W, 38);
+        wlr_scene_node_set_enabled(&notif->dnd_scene_buffer->node, false);
+    }
+
     // Setup inter-thread pipe
     int fds[2];
     if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) == 0) {
@@ -1065,6 +1181,11 @@ void notifications_destroy(aurade_notifications_t *notif) {
         notif->nc_nvg_buf = NULL;
     }
 
+    if (notif->dnd_nvg_buf) {
+        nvg_buffer_destroy(notif->dnd_nvg_buf);
+        notif->dnd_nvg_buf = NULL;
+    }
+
     if (notif->nvg_buf) {
         nvg_buffer_destroy(notif->nvg_buf);
         notif->nvg_buf = NULL;
@@ -1082,6 +1203,9 @@ void notifications_resize(aurade_notifications_t *notif, int width, int height) 
     if (notif->scene_buffer) {
         wlr_scene_node_set_position(&notif->scene_buffer->node, pos_x, pos_y);
     }
+    if (notif->dnd_scene_buffer) {
+        wlr_scene_node_set_position(&notif->dnd_scene_buffer->node, width - DND_PULSE_W, 38);
+    }
 
     int new_h = nc_compute_panel_h(height);
     if (new_h != notif->nc_panel_h && notif->nc_scene_buffer) {
@@ -1097,6 +1221,7 @@ void notifications_resize(aurade_notifications_t *notif, int width, int height) 
 
 bool notifications_is_animating(const aurade_notifications_t *notif) {
     if (!notif) return false;
+    if (notif->dnd_pulse_active) return true;
     if (fabs(notif->nc_progress - notif->nc_target) > 0.002) return true;
     if (notif->count <= 0) return false;
     for (int i = 0; i < notif->count; i++) {
@@ -1149,6 +1274,20 @@ static void notifications_arm_dismiss_timer(aurade_notifications_t *notif) {
 
 void notifications_tick(aurade_notifications_t *notif, double dt) {
     if (!notif) return;
+
+    if (notif->dnd_pulse_active) {
+        notif->dnd_pulse_elapsed += dt;
+        if (notif->dnd_pulse_elapsed >= DND_PULSE_DURATION) {
+            notif->dnd_pulse_active = false;
+            notif->dnd_pulse_elapsed = 0.0;
+            if (notif->dnd_scene_buffer) {
+                wlr_scene_node_set_enabled(&notif->dnd_scene_buffer->node, false);
+            }
+        } else {
+            notifications_render_dnd_pulse(notif);
+        }
+        if (notif->server) schedule_all_outputs(notif->server);
+    }
 
     if (fabs(notif->nc_progress - notif->nc_target) > 0.002) {
         double prev = notif->nc_progress;

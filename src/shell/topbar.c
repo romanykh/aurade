@@ -43,6 +43,9 @@ static void power_menu_render(aurade_topbar_t *bar);
 static void power_menu_perform(aurade_topbar_t *bar, power_action_t action);
 static void bat_menu_render(aurade_topbar_t *bar);
 static void topbar_open_bat_menu(aurade_topbar_t *bar);
+static void res_menu_render(aurade_topbar_t *bar);
+static void topbar_open_res_menu(aurade_topbar_t *bar);
+static void topbar_close_res_menu(aurade_topbar_t *bar);
 static void topbar_close_bat_menu(aurade_topbar_t *bar);
 
 #define BAT_MENU_BUFFER_W 304
@@ -438,6 +441,23 @@ aurade_topbar_t *topbar_create(aurade_server_t *server) {
         wlr_scene_blur_set_liquid_glass(bar->bat_menu_blur_node, server->config.glass_power_menu.liquid_glass);
     }
 
+    bar->res_menu_open = false;
+    bar->res_menu_hover = -1;
+    if (nvg_renderer_available()) {
+        bar->res_menu_nvg_buf = nvg_buffer_create(310, 292);
+    }
+    bar->res_menu_scene = wlr_scene_buffer_create(server->overlay_tree, NULL);
+    wlr_scene_node_set_enabled(&bar->res_menu_scene->node, false);
+
+    bar->res_menu_blur_node = wlr_scene_blur_create(server->overlay_tree, 290, 272);
+    if (bar->res_menu_blur_node) {
+        wlr_scene_node_place_below(&bar->res_menu_blur_node->node,
+                                   &bar->res_menu_scene->node);
+        wlr_scene_node_set_enabled(&bar->res_menu_blur_node->node, false);
+        wlr_scene_blur_set_corner_radius(bar->res_menu_blur_node, 14);
+        wlr_scene_blur_set_liquid_glass(bar->res_menu_blur_node, server->config.glass_power_menu.liquid_glass);
+    }
+
     topbar_render(bar);
     return bar;
 }
@@ -464,47 +484,55 @@ void topbar_set_active_app(aurade_topbar_t *bar, const char *title) {
     topbar_render(bar);
 }
 
+static bool topbar_has_fullscreen_on_current_ws(const aurade_server_t *server) {
+    if (!server || !server->views.next || !server->views.prev) return false;
+    aurade_view_t *v;
+    wl_list_for_each(v, &server->views, link) {
+        bool is_mapped = false;
+        if (v->xdg_toplevel) {
+            is_mapped = v->xdg_toplevel->base &&
+                        v->xdg_toplevel->base->surface &&
+                        v->xdg_toplevel->base->surface->mapped;
+        } else if (v->xwayland_surface) {
+            is_mapped = v->xwayland_surface->surface &&
+                        v->xwayland_surface->surface->mapped;
+        }
+        if (is_mapped &&
+            v->workspace == server->current_workspace &&
+            !v->minimized &&
+            v->fullscreen &&
+            v->anim_type != VIEW_ANIM_MINIMIZE &&
+            v->anim_type != VIEW_ANIM_CLOSE) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void topbar_update_visibility(aurade_topbar_t *bar) {
     if (!bar || !bar->server || !bar->scene_buffer) return;
     aurade_server_t *server = bar->server;
 
-    bool overlay_open = (server->launchpad && server->launchpad->active) ||
-                        server->gesture_mode == GESTURE_MODE_MISSION_CONTROL ||
-                        server->gesture_mode == GESTURE_MODE_LAUNCHPAD;
-
-    bool has_fullscreen = false;
-    if (!overlay_open) {
-        aurade_view_t *v;
-        wl_list_for_each(v, &server->views, link) {
-            bool is_mapped = false;
-            if (v->xdg_toplevel) {
-                is_mapped = v->xdg_toplevel->base &&
-                            v->xdg_toplevel->base->surface &&
-                            v->xdg_toplevel->base->surface->mapped;
-            } else if (v->xwayland_surface) {
-                is_mapped = v->xwayland_surface->surface &&
-                            v->xwayland_surface->surface->mapped;
-            }
-            if (is_mapped &&
-                v->workspace == server->current_workspace &&
-                !v->minimized &&
-                v->fullscreen &&
-                v->anim_type != VIEW_ANIM_MINIMIZE &&
-                v->anim_type != VIEW_ANIM_CLOSE) {
-                has_fullscreen = true;
-                break;
-            }
-        }
-    }
-
-    // The menu bar is hidden for the whole time Mission Control is shown.
     bool mc_open = server->gesture_mode == GESTURE_MODE_MISSION_CONTROL ||
                    (server->mission_control &&
                     (server->mission_control->active || server->mission_control->progress > 0.001));
-    if (mc_open) has_fullscreen = true;
+    if (mc_open) {
+        topbar_close_power_menu(bar);
+        return;
+    }
+
+    bool overlay_open = (server->launchpad && server->launchpad->active) ||
+                        server->gesture_mode == GESTURE_MODE_LAUNCHPAD;
+
+    bool has_fullscreen = !overlay_open && topbar_has_fullscreen_on_current_ws(server);
 
     if (has_fullscreen) {
         topbar_close_power_menu(bar);
+    }
+
+    wlr_scene_buffer_set_opacity(bar->scene_buffer, 1.0f);
+    if (bar->blur_node) {
+        wlr_scene_blur_set_alpha(bar->blur_node, 1.0f);
     }
 
     if (bar->target_hidden != has_fullscreen) {
@@ -529,6 +557,41 @@ void topbar_update_visibility(aurade_topbar_t *bar) {
             bool tb_blur = visible && (server->config.glass_topbar.blur > 0.01 || server->config.glass_topbar.liquid_glass);
             wlr_scene_node_set_enabled(&bar->blur_node->node, tb_blur);
         }
+    }
+}
+
+void topbar_set_mc_progress(aurade_topbar_t *bar, double progress) {
+    if (!bar || !bar->server || !bar->scene_buffer) return;
+    if (progress < 0.0) progress = 0.0;
+    if (progress > 1.0) progress = 1.0;
+
+    bar->slide_animating = false;
+
+    if (topbar_has_fullscreen_on_current_ws(bar->server)) {
+        bar->target_hidden = true;
+        bar->hide_anim = 1.0;
+        wlr_scene_node_set_enabled(&bar->scene_buffer->node, false);
+        if (bar->blur_node) wlr_scene_node_set_enabled(&bar->blur_node->node, false);
+        return;
+    }
+
+    bar->target_hidden = false;
+    bar->hide_anim = progress;
+    bool visible = (progress < 0.995);
+    int y = -(int)lround((double)bar->height * progress);
+    float op = (float)(1.0 - progress);
+    if (op < 0.0f) op = 0.0f;
+    if (op > 1.0f) op = 1.0f;
+
+    wlr_scene_node_set_position(&bar->scene_buffer->node, 0, y);
+    wlr_scene_buffer_set_opacity(bar->scene_buffer, op);
+    wlr_scene_node_set_enabled(&bar->scene_buffer->node, visible);
+    if (bar->blur_node) {
+        bool tb_blur = visible && (bar->server->config.glass_topbar.blur > 0.01 ||
+                                   bar->server->config.glass_topbar.liquid_glass);
+        wlr_scene_node_set_position(&bar->blur_node->node, 0, y);
+        wlr_scene_blur_set_alpha(bar->blur_node, op);
+        wlr_scene_node_set_enabled(&bar->blur_node->node, tb_blur);
     }
 }
 
@@ -570,7 +633,8 @@ void topbar_render(aurade_topbar_t *bar) {
 
     glass_element_t gt = bar->server ? bar->server->config.glass_topbar : (glass_element_t){ 0.72, 0.0, false };
     if (bar->blur_node) {
-        bool tb_blur = (gt.blur > 0.01 || gt.liquid_glass);
+        bool bar_shown = bar->scene_buffer && bar->scene_buffer->node.enabled;
+        bool tb_blur = bar_shown && (gt.blur > 0.01 || gt.liquid_glass);
         wlr_scene_blur_set_strength(bar->blur_node, (float)gt.blur);
         wlr_scene_blur_set_liquid_glass(bar->blur_node, gt.liquid_glass);
         wlr_scene_node_set_enabled(&bar->blur_node->node, tb_blur);
@@ -1262,6 +1326,7 @@ static void bat_anim_to(aurade_topbar_t *bar, bool open) {
 static void topbar_open_bat_menu(aurade_topbar_t *bar) {
     if (!bar) return;
     if (bar->power_menu_state != POWER_MENU_CLOSED) topbar_close_power_menu(bar);
+    if (bar->res_menu_open) topbar_close_res_menu(bar);
 
     bar->bat_menu_open = true;
     bar->bat_menu_hover = -1;
@@ -1297,8 +1362,393 @@ static void topbar_close_bat_menu(aurade_topbar_t *bar) {
     topbar_render(bar);
 }
 
+#define RES_MENU_BUFFER_W 310
+#define RES_MENU_BUFFER_H 292
+#define RES_MENU_PANEL_X 10.0
+#define RES_MENU_PANEL_Y 10.0
+#define RES_MENU_PANEL_W 290.0
+#define RES_MENU_PANEL_H 272.0
+#define RES_MENU_SCENE_Y TOPBAR_HEIGHT
+
+static void res_poll_telemetry(aurade_topbar_t *bar) {
+    if (!bar) return;
+
+    FILE *fs = fopen("/proc/stat", "r");
+    if (fs) {
+        char line[256];
+        if (fgets(line, sizeof(line), fs)) {
+            uint64_t u = 0, n = 0, s = 0, id = 0, io = 0, irq = 0, sirq = 0, st = 0;
+            if (sscanf(line, "cpu %lu %lu %lu %lu %lu %lu %lu %lu",
+                       &u, &n, &s, &id, &io, &irq, &sirq, &st) >= 4) {
+                uint64_t idle_all = id + io;
+                uint64_t total = u + n + s + idle_all + irq + sirq + st;
+                if (bar->prev_cpu_total > 0 && total > bar->prev_cpu_total) {
+                    uint64_t dt_total = total - bar->prev_cpu_total;
+                    uint64_t dt_idle = idle_all > bar->prev_cpu_idle ? (idle_all - bar->prev_cpu_idle) : 0;
+                    double pct = 100.0 * (double)(dt_total - dt_idle) / (double)dt_total;
+                    if (pct < 0.0) pct = 0.0;
+                    if (pct > 100.0) pct = 100.0;
+                    bar->res_cpu_pct = pct;
+                }
+                bar->prev_cpu_total = total;
+                bar->prev_cpu_idle = idle_all;
+            }
+        }
+        fclose(fs);
+    }
+
+    FILE *fm = fopen("/proc/meminfo", "r");
+    if (fm) {
+        char line[256];
+        double mem_total_kb = 0, mem_avail_kb = 0, swap_total_kb = 0, swap_free_kb = 0;
+        while (fgets(line, sizeof(line), fm)) {
+            double val = 0;
+            if (sscanf(line, "MemTotal: %lf kB", &val) == 1) mem_total_kb = val;
+            else if (sscanf(line, "MemAvailable: %lf kB", &val) == 1) mem_avail_kb = val;
+            else if (sscanf(line, "SwapTotal: %lf kB", &val) == 1) swap_total_kb = val;
+            else if (sscanf(line, "SwapFree: %lf kB", &val) == 1) swap_free_kb = val;
+        }
+        fclose(fm);
+        if (mem_total_kb > 0) {
+            double used_kb = mem_total_kb - mem_avail_kb;
+            if (used_kb < 0) used_kb = 0;
+            bar->res_ram_total_gb = mem_total_kb / (1024.0 * 1024.0);
+            bar->res_ram_used_gb = used_kb / (1024.0 * 1024.0);
+            bar->res_ram_pct = 100.0 * used_kb / mem_total_kb;
+        }
+        bar->res_swap_total_gb = swap_total_kb / (1024.0 * 1024.0);
+        double sw_used = swap_total_kb - swap_free_kb;
+        bar->res_swap_used_gb = (sw_used > 0 ? sw_used : 0.0) / (1024.0 * 1024.0);
+    }
+
+    FILE *fl = fopen("/proc/loadavg", "r");
+    if (fl) {
+        if (fscanf(fl, "%lf %lf %lf", &bar->res_load1, &bar->res_load5, &bar->res_load15) != 3) {
+            bar->res_load1 = bar->res_load5 = bar->res_load15 = 0.0;
+        }
+        fclose(fl);
+    }
+
+    FILE *fc = fopen("/proc/cpuinfo", "r");
+    if (fc) {
+        char line[256];
+        double sum_mhz = 0.0;
+        int cnt = 0;
+        while (fgets(line, sizeof(line), fc)) {
+            double mhz = 0.0;
+            if (sscanf(line, "cpu MHz : %lf", &mhz) == 1 && mhz > 0.0) {
+                sum_mhz += mhz;
+                cnt++;
+            }
+        }
+        fclose(fc);
+        if (cnt > 0) bar->res_cpu_ghz = (sum_mhz / cnt) / 1000.0;
+    }
+
+    double avg = 0.0, mx = 0.0;
+    if (read_cpu_temp(&avg, &mx)) {
+        bar->cached_cpu_avg = avg;
+        bar->cached_cpu_max = mx;
+        bar->cpu_temp_valid = true;
+        bar->last_temp_check_ms = get_time_monotonic_ms();
+    }
+}
+
+static int res_menu_hit_test(aurade_topbar_t *bar, double x, double y) {
+    double mx = x - bar->res_menu_x;
+    double my = y - RES_MENU_SCENE_Y;
+    if (mx < RES_MENU_PANEL_X || mx > RES_MENU_PANEL_X + RES_MENU_PANEL_W ||
+        my < RES_MENU_PANEL_Y || my > RES_MENU_PANEL_Y + RES_MENU_PANEL_H) {
+        return -2;
+    }
+    double lx = mx - RES_MENU_PANEL_X;
+    double ly = my - RES_MENU_PANEL_Y;
+    if (lx >= 10.0 && lx <= RES_MENU_PANEL_W - 10.0 && ly >= 230.0 && ly <= 264.0) {
+        return 0;
+    }
+    return -1;
+}
+
+static void res_draw_bar(NVGcontext *vg, float x, float y, float w, float h,
+                         float frac, float r, float g, float b) {
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, x, y, w, h, h * 0.5f);
+    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f));
+    nvgFill(vg);
+    if (frac > 0.01f) {
+        float fw = w * frac;
+        if (fw < h) fw = h;
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, x, y, fw, h, h * 0.5f);
+        nvgFillColor(vg, nvgRGBAf(r, g, b, 0.95f));
+        nvgFill(vg);
+    }
+}
+
+static void res_menu_render(aurade_topbar_t *bar) {
+    if (!bar || !bar->res_menu_nvg_buf) return;
+    if (!nvg_renderer_available()) return;
+
+    NVGcontext *vg = nvg_buffer_begin(bar->res_menu_nvg_buf);
+    if (!vg) return;
+
+    if (bar->res_menu_open || bar->res_anim > 0.005) {
+        float px = (float)RES_MENU_PANEL_X, py = (float)RES_MENU_PANEL_Y;
+        float pw = (float)RES_MENU_PANEL_W, ph = (float)RES_MENU_PANEL_H;
+        nvg_draw_drop_shadow(vg, px, py, pw, ph, 14.0f, 10.0f, 0.55f);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, px, py, pw, ph, 14.0f);
+        nvgFillPaint(vg, nvgLinearGradient(vg, px, py, px, py + ph,
+                                           nvgRGBAf(0.22f, 0.20f, 0.32f, 0.42f),
+                                           nvgRGBAf(0.10f, 0.09f, 0.18f, 0.58f)));
+        nvgFill(vg);
+        nvg_draw_refractive_glass_rim(vg, px, py, pw, ph, 14.0f, 0.72f);
+
+        nvg_draw_text(vg, "Resources & Thermal", 14.0f, true, 1.0f, 1.0f, 1.0f, 0.96f,
+                      px + 16.0f, py + 24.0f, false, true);
+
+        const char *st_txt = "Normal";
+        float sr = 0.32f, sg = 0.88f, sb = 0.50f;
+        if (bar->cpu_temp_valid && bar->cached_cpu_max >= 82.0) {
+            st_txt = "Hot"; sr = 1.0f; sg = 0.36f; sb = 0.32f;
+        } else if (bar->cpu_temp_valid && bar->cached_cpu_max >= 65.0) {
+            st_txt = "Warm"; sr = 1.0f; sg = 0.72f; sb = 0.24f;
+        }
+        float st_w = nvg_text_width(vg, st_txt, 11.0f, true);
+        nvgBeginPath(vg);
+        nvgCircle(vg, px + pw - 22.0f - st_w, py + 24.0f, 3.5f);
+        nvgFillColor(vg, nvgRGBAf(sr, sg, sb, 0.96f));
+        nvgFill(vg);
+        nvg_draw_text(vg, st_txt, 11.0f, true, sr, sg, sb, 0.96f,
+                      px + pw - 16.0f - st_w, py + 24.0f, false, true);
+
+        // CPU Usage
+        char cpu_val[48];
+        if (bar->res_cpu_ghz > 0.1) {
+            snprintf(cpu_val, sizeof(cpu_val), "%.1f%% • %.2f GHz", bar->res_cpu_pct, bar->res_cpu_ghz);
+        } else {
+            snprintf(cpu_val, sizeof(cpu_val), "%.1f%%", bar->res_cpu_pct);
+        }
+        nvg_draw_text(vg, "CPU Usage", 12.0f, true, 1.0f, 1.0f, 1.0f, 0.88f,
+                      px + 16.0f, py + 52.0f, false, true);
+        float cw = nvg_text_width(vg, cpu_val, 11.5f, true);
+        nvg_draw_text(vg, cpu_val, 11.5f, true, 1.0f, 1.0f, 1.0f, 0.82f,
+                      px + pw - 16.0f - cw, py + 52.0f, false, true);
+        float cr = 0.34f, cg = 0.64f, cb = 1.0f;
+        if (bar->res_cpu_pct >= 85.0) { cr = 1.0f; cg = 0.36f; cb = 0.32f; }
+        else if (bar->res_cpu_pct >= 65.0) { cr = 1.0f; cg = 0.72f; cb = 0.24f; }
+        res_draw_bar(vg, px + 16.0f, py + 64.0f, pw - 32.0f, 6.0f,
+                     (float)(bar->res_cpu_pct / 100.0), cr, cg, cb);
+
+        // Memory
+        char ram_val[48];
+        snprintf(ram_val, sizeof(ram_val), "%.1f / %.1f GB (%.0f%%)",
+                 bar->res_ram_used_gb, bar->res_ram_total_gb, bar->res_ram_pct);
+        nvg_draw_text(vg, "Memory", 12.0f, true, 1.0f, 1.0f, 1.0f, 0.88f,
+                      px + 16.0f, py + 88.0f, false, true);
+        float rw = nvg_text_width(vg, ram_val, 11.5f, true);
+        nvg_draw_text(vg, ram_val, 11.5f, true, 1.0f, 1.0f, 1.0f, 0.82f,
+                      px + pw - 16.0f - rw, py + 88.0f, false, true);
+        float rr = 0.54f, rg = 0.46f, rb = 1.0f;
+        if (bar->res_ram_pct >= 85.0) { rr = 1.0f; rg = 0.36f; rb = 0.32f; }
+        else if (bar->res_ram_pct >= 70.0) { rr = 1.0f; rg = 0.72f; rb = 0.24f; }
+        res_draw_bar(vg, px + 16.0f, py + 100.0f, pw - 32.0f, 6.0f,
+                     (float)(bar->res_ram_pct / 100.0), rr, rg, rb);
+
+        // Divider
+        nvgBeginPath(vg);
+        nvgRect(vg, px + 12.0f, py + 118.0f, pw - 24.0f, 1.0f);
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.13f));
+        nvgFill(vg);
+
+        // Temperature section
+        nvg_draw_text(vg, "TEMPERATURE", 10.0f, true, 1.0f, 1.0f, 1.0f, 0.48f,
+                      px + 16.0f, py + 134.0f, false, true);
+
+        char t_avg[24], t_max[24];
+        if (bar->cpu_temp_valid) {
+            snprintf(t_avg, sizeof(t_avg), "%.0f°C", bar->cached_cpu_avg);
+            snprintf(t_max, sizeof(t_max), "%.0f°C", bar->cached_cpu_max);
+        } else {
+            snprintf(t_avg, sizeof(t_avg), "N/A");
+            snprintf(t_max, sizeof(t_max), "N/A");
+        }
+
+        nvg_draw_text(vg, "CPU Average", 12.0f, false, 1.0f, 1.0f, 1.0f, 0.84f,
+                      px + 16.0f, py + 154.0f, false, true);
+        float aw = nvg_text_width(vg, t_avg, 12.0f, true);
+        nvg_draw_text(vg, t_avg, 12.0f, true, 1.0f, 1.0f, 1.0f, 0.94f,
+                      px + pw - 16.0f - aw, py + 154.0f, false, true);
+
+        nvg_draw_text(vg, "CPU Peak", 12.0f, false, 1.0f, 1.0f, 1.0f, 0.84f,
+                      px + 16.0f, py + 174.0f, false, true);
+        float mw = nvg_text_width(vg, t_max, 12.0f, true);
+        nvg_draw_text(vg, t_max, 12.0f, true, sr, sg, sb, 0.98f,
+                      px + pw - 16.0f - mw, py + 174.0f, false, true);
+
+        float temp_frac = bar->cpu_temp_valid ? (float)((bar->cached_cpu_max - 25.0) / 75.0) : 0.0f;
+        res_draw_bar(vg, px + 16.0f, py + 188.0f, pw - 32.0f, 5.0f, temp_frac, sr, sg, sb);
+
+        // Load & Swap summary
+        char sys_line[96];
+        if (bar->res_swap_total_gb > 0.05) {
+            snprintf(sys_line, sizeof(sys_line), "Load %.2f • %.2f • %.2f   |   Swap %.1f/%.1fG",
+                     bar->res_load1, bar->res_load5, bar->res_load15,
+                     bar->res_swap_used_gb, bar->res_swap_total_gb);
+        } else {
+            snprintf(sys_line, sizeof(sys_line), "Load Avg: %.2f • %.2f • %.2f",
+                     bar->res_load1, bar->res_load5, bar->res_load15);
+        }
+        nvg_draw_text_clamped(vg, sys_line, 10.5f, false, 1.0f, 1.0f, 1.0f, 0.58f,
+                              px + 16.0f, py + 209.0f, pw - 32.0f);
+
+        // Footer divider & Open System Monitor button
+        float sy = py + 224.0f;
+        nvgBeginPath(vg);
+        nvgRect(vg, px + 12.0f, sy, pw - 24.0f, 1.0f);
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.13f));
+        nvgFill(vg);
+        sy += 6.0f;
+        if (bar->res_menu_hover == 0) {
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, px + 10.0f, sy, pw - 20.0f, 32.0f, 8.0f);
+            nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f));
+            nvgFill(vg);
+        }
+        nvg_draw_text(vg, "Open System Monitor…", 12.0f, false, 1.0f, 1.0f, 1.0f,
+                      bar->res_menu_hover == 0 ? 0.98f : 0.84f, px + 18.0f, sy + 16.0f, false, true);
+    }
+
+    nvg_buffer_end(bar->res_menu_nvg_buf, bar->res_menu_scene);
+}
+
+static void res_anim_apply(aurade_topbar_t *bar) {
+    double t = bar->res_anim;
+    double e = 1.0 - pow(1.0 - t, 3.0);
+    double dy = -10.0 * (1.0 - e);
+    if (bar->res_menu_scene) {
+        wlr_scene_buffer_set_opacity(bar->res_menu_scene, (float)e);
+        wlr_scene_node_set_position(&bar->res_menu_scene->node,
+                                    bar->res_menu_x, (int)(RES_MENU_SCENE_Y + dy));
+    }
+    if (bar->res_menu_blur_node) {
+        wlr_scene_node_set_position(&bar->res_menu_blur_node->node,
+                                    (int)(bar->res_menu_x + RES_MENU_PANEL_X),
+                                    (int)(RES_MENU_SCENE_Y + RES_MENU_PANEL_Y + dy));
+        glass_element_t gp = bar->server ? bar->server->config.glass_power_menu : (glass_element_t){ 0.85, 1.0, true };
+        wlr_scene_blur_set_strength(bar->res_menu_blur_node, (float)(gp.blur * e));
+    }
+}
+
+static int res_anim_tick(void *data) {
+    aurade_topbar_t *bar = data;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now = (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    double dt = bar->res_last_ms ? (double)(now - bar->res_last_ms) : 16.0;
+    bar->res_last_ms = now;
+    double dur = bar->res_target ? 220.0 : 150.0;
+    bar->res_anim += (bar->res_target ? 1.0 : -1.0) * dt / dur;
+    bool done = false;
+    if (bar->res_anim >= 1.0) { bar->res_anim = 1.0; done = true; }
+    if (bar->res_anim <= 0.0) { bar->res_anim = 0.0; done = true; }
+    res_anim_apply(bar);
+    if (done) {
+        bar->res_last_ms = 0;
+        if (!bar->res_target) {
+            if (bar->res_menu_scene) wlr_scene_node_set_enabled(&bar->res_menu_scene->node, false);
+            if (bar->res_menu_blur_node) wlr_scene_node_set_enabled(&bar->res_menu_blur_node->node, false);
+        }
+    } else {
+        wl_event_source_timer_update(bar->res_anim_timer, 8);
+    }
+    return 0;
+}
+
+static void res_anim_to(aurade_topbar_t *bar, bool open) {
+    bar->res_target = open;
+    if (!bar->server || !bar->server->wl_display) {
+        bar->res_anim = open ? 1.0 : 0.0;
+        res_anim_apply(bar);
+        return;
+    }
+    if (!bar->res_anim_timer) {
+        struct wl_event_loop *loop = wl_display_get_event_loop(bar->server->wl_display);
+        bar->res_anim_timer = wl_event_loop_add_timer(loop, res_anim_tick, bar);
+    }
+    bar->res_last_ms = 0;
+    wl_event_source_timer_update(bar->res_anim_timer, 1);
+}
+
+static int res_poll_tick(void *data) {
+    aurade_topbar_t *bar = data;
+    if (!bar || !bar->res_menu_open) return 0;
+    res_poll_telemetry(bar);
+    res_menu_render(bar);
+    topbar_render(bar);
+    if (bar->server) schedule_all_outputs(bar->server);
+    if (bar->res_poll_timer) {
+        wl_event_source_timer_update(bar->res_poll_timer, 1000);
+    }
+    return 0;
+}
+
+static void topbar_open_res_menu(aurade_topbar_t *bar) {
+    if (!bar) return;
+    if (bar->power_menu_state != POWER_MENU_CLOSED) topbar_close_power_menu(bar);
+    if (bar->bat_menu_open) topbar_close_bat_menu(bar);
+
+    bar->res_menu_open = true;
+    bar->res_menu_hover = -1;
+    res_poll_telemetry(bar);
+
+    int cx = (int)(bar->cpu_temp_x + bar->cpu_temp_w / 2.0 - RES_MENU_BUFFER_W / 2.0);
+    if (cx + RES_MENU_BUFFER_W > bar->width - 4) cx = bar->width - RES_MENU_BUFFER_W - 4;
+    if (cx < 4) cx = 4;
+    bar->res_menu_x = cx;
+
+    wlr_scene_node_set_enabled(&bar->res_menu_scene->node, true);
+    wlr_scene_node_raise_to_top(&bar->res_menu_scene->node);
+    if (bar->res_menu_blur_node) {
+        glass_element_t gp = bar->server ? bar->server->config.glass_power_menu : (glass_element_t){ 0.85, 1.0, true };
+        wlr_scene_blur_set_liquid_glass(bar->res_menu_blur_node, gp.liquid_glass);
+        bool rm_glass = (gp.blur > 0.01 || gp.liquid_glass);
+        wlr_scene_blur_set_strength(bar->res_menu_blur_node, (float)gp.blur);
+        wlr_scene_node_set_enabled(&bar->res_menu_blur_node->node, rm_glass);
+        wlr_scene_node_place_below(&bar->res_menu_blur_node->node, &bar->res_menu_scene->node);
+    }
+    res_menu_render(bar);
+    res_anim_apply(bar);
+    res_anim_to(bar, true);
+    if (bar->server && bar->server->wl_display) {
+        if (!bar->res_poll_timer) {
+            struct wl_event_loop *loop = wl_display_get_event_loop(bar->server->wl_display);
+            bar->res_poll_timer = wl_event_loop_add_timer(loop, res_poll_tick, bar);
+        }
+        if (bar->res_poll_timer) {
+            wl_event_source_timer_update(bar->res_poll_timer, 1000);
+        }
+    }
+    topbar_render(bar);
+}
+
+static void topbar_close_res_menu(aurade_topbar_t *bar) {
+    if (!bar || !bar->res_menu_open) return;
+    bar->res_menu_open = false;
+    bar->res_menu_hover = -1;
+    bar->hover_cpu_temp = false;
+    if (bar->res_poll_timer) {
+        wl_event_source_timer_update(bar->res_poll_timer, 0);
+    }
+    res_anim_to(bar, false);
+    topbar_render(bar);
+}
+
 static void topbar_open_power_menu(aurade_topbar_t *bar) {
     if (bar->bat_menu_open) topbar_close_bat_menu(bar);
+    if (bar->res_menu_open) topbar_close_res_menu(bar);
     bar->power_menu_state = POWER_MENU_OPEN;
     bar->power_menu_confirm = POWER_ACTION_NONE;
     bar->power_menu_hover_row = -1;
@@ -1325,12 +1775,13 @@ static void topbar_open_power_menu(aurade_topbar_t *bar) {
 }
 
 bool topbar_power_menu_is_open(aurade_topbar_t *bar) {
-    return bar && (bar->power_menu_state != POWER_MENU_CLOSED || bar->bat_menu_open);
+    return bar && (bar->power_menu_state != POWER_MENU_CLOSED || bar->bat_menu_open || bar->res_menu_open);
 }
 
 void topbar_close_power_menu(aurade_topbar_t *bar) {
     if (!bar) return;
     if (bar->bat_menu_open) topbar_close_bat_menu(bar);
+    if (bar->res_menu_open) topbar_close_res_menu(bar);
     if (bar->power_menu_state == POWER_MENU_CLOSED) return;
 
     bar->power_menu_state = POWER_MENU_CLOSED;
@@ -1345,6 +1796,19 @@ void topbar_close_power_menu(aurade_topbar_t *bar) {
 
 bool topbar_handle_power_menu_click(aurade_topbar_t *bar, double x, double y) {
     if (!bar) return false;
+
+    if (bar->res_menu_open) {
+        int hit = res_menu_hit_test(bar, x, y);
+        if (hit == 0) {
+            topbar_close_res_menu(bar);
+            app_launch_command("gnome-system-monitor 2>/dev/null || x-terminal-emulator -e htop 2>/dev/null &");
+            return true;
+        } else if (hit == -2) {
+            topbar_close_res_menu(bar);
+            return true;
+        }
+        return true;
+    }
 
     if (bar->bat_menu_open) {
         int hit = bat_menu_hit_test(bar, x, y);
@@ -1407,6 +1871,15 @@ bool topbar_handle_power_menu_click(aurade_topbar_t *bar, double x, double y) {
 
 bool topbar_handle_motion(aurade_topbar_t *bar, double x, double y) {
     if (!bar || (bar->scene_buffer && !bar->scene_buffer->node.enabled)) return false;
+
+    if (bar->res_menu_open) {
+        int hit = res_menu_hit_test(bar, x, y);
+        int hov = (hit >= 0) ? hit : -1;
+        if (hov != bar->res_menu_hover) {
+            bar->res_menu_hover = hov;
+            res_menu_render(bar);
+        }
+    }
 
     if (bar->bat_menu_open) {
         int hit = bat_menu_hit_test(bar, x, y);
@@ -1500,11 +1973,15 @@ bool topbar_handle_click(aurade_topbar_t *bar, double x, double y) {
         }
     }
 
-    // Processor temperature widget click -> Open System Monitor
+    // Processor temperature widget click -> Toggle Resources & Thermal popover
     if (bar->cpu_temp_w > 0 &&
         x >= bar->cpu_temp_x && x <= bar->cpu_temp_x + bar->cpu_temp_w &&
         y >= bar->cpu_temp_y && y <= bar->cpu_temp_y + bar->cpu_temp_h) {
-        app_launch_command("gnome-system-monitor 2>/dev/null || x-terminal-emulator -e htop 2>/dev/null &");
+        if (bar->res_menu_open) {
+            topbar_close_res_menu(bar);
+        } else {
+            topbar_open_res_menu(bar);
+        }
         return true;
     }
 
@@ -1565,6 +2042,8 @@ bool topbar_handle_click(aurade_topbar_t *bar, double x, double y) {
 
 void topbar_destroy(aurade_topbar_t *bar) {
     if (!bar) return;
+    if (bar->res_poll_timer) wl_event_source_remove(bar->res_poll_timer);
+    if (bar->res_anim_timer) wl_event_source_remove(bar->res_anim_timer);
     if (bar->blur_node) {
         wlr_scene_node_destroy(&bar->blur_node->node);
         bar->blur_node = NULL;
@@ -1576,6 +2055,14 @@ void topbar_destroy(aurade_topbar_t *bar) {
     if (bar->bat_menu_blur_node) {
         wlr_scene_node_destroy(&bar->bat_menu_blur_node->node);
         bar->bat_menu_blur_node = NULL;
+    }
+    if (bar->res_menu_blur_node) {
+        wlr_scene_node_destroy(&bar->res_menu_blur_node->node);
+        bar->res_menu_blur_node = NULL;
+    }
+    if (bar->res_menu_nvg_buf) {
+        nvg_buffer_destroy(bar->res_menu_nvg_buf);
+        bar->res_menu_nvg_buf = NULL;
     }
     if (bar->bat_menu_nvg_buf) {
         nvg_buffer_destroy(bar->bat_menu_nvg_buf);

@@ -91,6 +91,12 @@ typedef struct aurade_notifications {
     guint bus_owner_id;
     bool dbus_running;
 
+    // DND silent neon half-oval pulse (3 blinks over 3s)
+    nvg_buffer_t *dnd_nvg_buf;
+    struct wlr_scene_buffer *dnd_scene_buffer;
+    bool dnd_pulse_active;
+    double dnd_pulse_elapsed;
+
     // Mouse tracking
     double mouse_x, mouse_y;
     int hovered_index;

@@ -703,18 +703,10 @@ void mission_control_update_progress(aurade_mission_control_t *mc, double progre
             mc->server->gesture_mode = GESTURE_MODE_IDLE;
         }
         if (mc->server && mc->server->topbar) {
+            topbar_set_mc_progress(mc->server->topbar, 0.0);
             topbar_update_visibility(mc->server->topbar);
         }
         return;
-    }
-
-    if (mc->server && mc->server->topbar) {
-        if (mc->server->topbar->scene_buffer) {
-            wlr_scene_node_set_enabled(&mc->server->topbar->scene_buffer->node, false);
-        }
-        if (mc->server->topbar->blur_node) {
-            wlr_scene_node_set_enabled(&mc->server->topbar->blur_node->node, false);
-        }
     }
 
     wlr_scene_node_set_enabled(&mc->scene_buffer->node, true);
@@ -724,6 +716,9 @@ void mission_control_update_progress(aurade_mission_control_t *mc, double progre
 
     double ep = mc_ease_out_cubic(progress);
     float desktop_alpha = (float)(1.0 - ep);
+    if (mc->server && mc->server->topbar) {
+        topbar_set_mc_progress(mc->server->topbar, ep);
+    }
     if (mc->server && mc->server->widgets) {
         widgets_set_opacity(mc->server->widgets, desktop_alpha);
     }
@@ -782,9 +777,6 @@ void mission_control_end(aurade_mission_control_t *mc, bool opened) {
         mc->ws_drag_target = -1;
         mc->ws_close_candidate = -1;
         mc->plus_candidate = false;
-        if (mc->server && mc->server->topbar) {
-            topbar_update_visibility(mc->server->topbar);
-        }
         if (mc->server && mc->server->widgets) {
             widgets_set_opacity(mc->server->widgets, 1.0f);
         }
@@ -807,7 +799,14 @@ void mission_control_end(aurade_mission_control_t *mc, bool opened) {
         wlr_scene_node_set_enabled(&mc->scene_buffer->node, false);
         mc->needs_render = false;
         server_update_workspace_positions(mc->server);
+        if (mc->server && mc->server->topbar) {
+            topbar_set_mc_progress(mc->server->topbar, 0.0);
+            topbar_update_visibility(mc->server->topbar);
+        }
     } else {
+        if (mc->server && mc->server->topbar) {
+            topbar_set_mc_progress(mc->server->topbar, 1.0);
+        }
         if (mc->server && mc->server->widgets) {
             widgets_set_opacity(mc->server->widgets, 0.0f);
         }

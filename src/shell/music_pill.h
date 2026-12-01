@@ -5,8 +5,10 @@
 #include "../render/nvg_buffer.h"
 #include "../gestures/physics.h"
 #include <gio/gio.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 typedef enum {
     MUSIC_PILL_POS_TOPBAR_CENTER = 0,
@@ -40,8 +42,16 @@ typedef struct aurade_music_pill {
     int64_t track_position; // In microseconds
     uint64_t last_pos_update_ms;
 
-    // Waveform Animation & Fast Output Scheduling
+    // Waveform Animation & Real-Time Audio Spectrum
     double waveform_phase;
+    float audio_bands[5];       // Smoothed 0.0..1.0 levels for 5 bars
+    float audio_target[5];      // Raw target levels from audio monitor thread
+    bool audio_live;            // True when receiving live audio samples
+    bool audio_running;
+    pthread_t audio_thread;
+    pthread_mutex_t audio_lock;
+    pid_t audio_pid;
+    int audio_pipe_fd;
     struct wl_event_source *anim_timer;
 
     // Fluid Spring Opening / Morph Animation
