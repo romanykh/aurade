@@ -11,6 +11,8 @@ typedef struct {
     aura_image_t *icon_surface;
     double current_scale;
     double center_x;
+    double rest_center_x;
+    double slot_shift;
     double width;
     bool is_running;
     int window_count;
@@ -68,6 +70,7 @@ typedef struct aurade_dock {
     bool autohide;
     bool intellihide;
     double hide_progress;      // 0 = fully visible, 1 = fully hidden
+    double mc_progress;        // 0 = normal, 1 = hidden for Mission Control
     bool hide_target;
     uint64_t hide_at_ms;       // grace deadline before sliding away
     uint64_t last_tick_ms;
@@ -77,8 +80,14 @@ typedef struct aurade_dock {
     int drag_candidate_index;
     int drag_index;
     bool is_dragging;
+    bool drag_orig_pinned;
     double drag_start_x, drag_start_y;
     double drag_current_x;
+
+    // External drag-to-pin hover state (e.g. from Launchpad)
+    bool ext_drag_active;
+    int ext_drag_insert_idx;
+    double ext_drag_gap_anim;
 
     // Right-click context menu
     nvg_buffer_t *menu_nvg_buf;
@@ -105,6 +114,7 @@ void dock_apply_slide(aurade_dock_t *dock);
 bool dock_uses_pill_blur(aurade_dock_t *dock);
 bool dock_intersects_window(aurade_dock_t *dock);
 void dock_update_visibility(aurade_dock_t *dock);
+void dock_set_mc_progress(aurade_dock_t *dock, double progress);
 bool dock_contains_point(aurade_dock_t *dock, double x, double y);
 bool dock_get_item_center(aurade_dock_t *dock, const char *name, double *out_x, double *out_y);
 void dock_start_bounce(aurade_dock_t *dock, const char *name);
@@ -118,6 +128,10 @@ bool dock_is_magnifying(const aurade_dock_t *dock);
 void dock_tick_mag(aurade_dock_t *dock, double dt);
 bool dock_pin_app(aurade_dock_t *dock, const char *name, const char *exec,
                   const char *icon_name, aura_image_t *icon_surface);
+bool dock_pin_app_at(aurade_dock_t *dock, const char *name, const char *exec,
+                     const char *icon_name, aura_image_t *icon_surface, int insert_index);
+bool dock_is_app_pinned(aurade_dock_t *dock, const desktop_app_t *app);
+void dock_set_external_drag(aurade_dock_t *dock, bool active, double x);
 bool dock_has_app(aurade_dock_t *dock, const desktop_app_t *app);
 void dock_save_pinned(aurade_dock_t *dock);
 void dock_destroy(aurade_dock_t *dock);

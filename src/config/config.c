@@ -279,6 +279,12 @@ aurade_config_t config_get_defaults(void) {
     return cfg;
 }
 
+static bool path_is_json(const char *path) {
+    if (!path) return false;
+    size_t len = strlen(path);
+    return len >= 5 && strcasecmp(path + len - 5, ".json") == 0;
+}
+
 const char *config_get_default_path(void) {
     static char path[512];
     const char *home = getenv("HOME");
@@ -286,8 +292,17 @@ const char *config_get_default_path(void) {
         struct passwd *pw = getpwuid(getuid());
         home = pw ? pw->pw_dir : "/tmp";
     }
-    snprintf(path, sizeof(path), "%s/.config/aurade/config.json", home);
+    snprintf(path, sizeof(path), "%s/.config/aurade/aurade.conf", home);
     return path;
+}
+
+static void config_get_legacy_json_path(char *out, size_t cap) {
+    const char *home = getenv("HOME");
+    if (!home || !*home) {
+        struct passwd *pw = getpwuid(getuid());
+        home = pw ? pw->pw_dir : "/tmp";
+    }
+    snprintf(out, cap, "%s/.config/aurade/config.json", home);
 }
 
 static void ensure_parent_dir(const char *file_path) {
@@ -321,14 +336,28 @@ bool config_load(aurade_config_t *cfg, const char *path) {
 
     if (!path) path = config_get_default_path();
 
+    // New Hyprland-style .conf format (default)
+    if (!path_is_json(path)) {
+        if (access(path, F_OK) == 0) {
+            return config_load_conf(cfg, path);
+        }
+        // Auto-migrate legacy ~/.config/aurade/config.json -> aurade.conf
+        char legacy_json[512];
+        config_get_legacy_json_path(legacy_json, sizeof(legacy_json));
+        if (access(legacy_json, R_OK) == 0) {
+            config_load(cfg, legacy_json);
+            config_save_conf(cfg, path);
+            fprintf(stderr, "[AuraDE] Migrated %s -> %s\n", legacy_json, path);
+            return true;
+        }
+        // First run: write a nicely commented default aurade.conf
+        config_save_conf(cfg, path);
+        return true;
+    }
+
     struct json_object *root = json_object_from_file(path);
     if (!root) {
-        // A file that exists but does not parse is almost always a settings app
-        // caught mid-write. Keep the current configuration instead of
-        // overwriting the user's file with defaults.
         if (access(path, F_OK) == 0) return false;
-
-        // First run: save a default config so the user can inspect it.
         config_save(cfg, path);
         return true;
     }
@@ -803,6 +832,10 @@ bool config_save(const aurade_config_t *cfg, const char *path) {
     if (!cfg) return false;
     if (!path) path = config_get_default_path();
     ensure_parent_dir(path);
+
+    if (!path_is_json(path)) {
+        return config_save_conf(cfg, path);
+    }
 
     struct json_object *root = json_object_new_object();
 

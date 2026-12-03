@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include "dock.h"
 #include "launchpad.h"
+#include "mission_control.h"
 #include "music_pill.h"
 #include "wallpaper.h"
 #include "control_center.h"
@@ -127,6 +128,7 @@ bool dock_pointer_owns(aurade_dock_t *dock, double x, double y) {
         }
     }
 
+    if (dock->mc_progress > 0.05) return false;
     if (dock->hide_progress > 0.8 || (dock->hide_target && dock->hide_progress > 0.05)) return false;
 
     double top = dock_pill_top(dock);
@@ -150,11 +152,14 @@ bool dock_pointer_owns(aurade_dock_t *dock, double x, double y) {
 
 void dock_apply_slide(aurade_dock_t *dock) {
     if (!dock || !dock->scene_buffer) return;
-    double offset = dock->hide_progress * dock_slide_distance(dock);
+    double eff_hide = fmax(dock->hide_progress, dock->mc_progress);
+    double offset = eff_hide * dock_slide_distance(dock);
     int y = (int)lround(dock->screen_height - dock->buffer_height + offset);
     wlr_scene_node_set_position(&dock->scene_buffer->node, 0, y);
+    float mc_alpha = (float)fmax(0.0, fmin(1.0, 1.0 - dock->mc_progress));
+    wlr_scene_buffer_set_opacity(dock->scene_buffer, mc_alpha);
     // A hidden or disabled dock must not take part in scene hit-testing.
-    bool visible = dock->enabled && dock->hide_progress < 0.999;
+    bool visible = dock->enabled && eff_hide < 0.999 && mc_alpha > 0.005f;
     wlr_scene_node_set_enabled(&dock->scene_buffer->node, visible);
     if (dock->blur_node) {
         int bx = (int)round(dock->pill_x);
@@ -164,6 +169,7 @@ void dock_apply_slide(aurade_dock_t *dock) {
         wlr_scene_blur_set_liquid_glass(dock->blur_node, gd.liquid_glass);
         bool dock_glass = (gd.blur > 0.01 || gd.liquid_glass);
         wlr_scene_blur_set_strength(dock->blur_node, (float)gd.blur);
+        wlr_scene_blur_set_alpha(dock->blur_node, mc_alpha);
         wlr_scene_node_set_enabled(&dock->blur_node->node,
                                    visible &&
                                    dock_uses_pill_blur(dock) &&
@@ -326,6 +332,12 @@ bool dock_intersects_window(aurade_dock_t *dock) {
 void dock_update_visibility(aurade_dock_t *dock) {
     if (!dock || !dock->enabled) return;
 
+    bool mc_open = (dock->mc_progress > 0.001) ||
+                   (dock->server && dock->server->mission_control &&
+                    (dock->server->mission_control->active ||
+                     dock->server->gesture_mode == GESTURE_MODE_MISSION_CONTROL));
+    if (mc_open) return;
+
     if (dock->server && dock->server->launchpad &&
         (dock->server->launchpad->active || dock->server->gesture_mode == GESTURE_MODE_LAUNCHPAD)) {
         dock_request_visible(dock, true);
@@ -364,6 +376,59 @@ void dock_update_visibility(aurade_dock_t *dock) {
     }
 }
 
+void dock_set_mc_progress(aurade_dock_t *dock, double progress) {
+    if (!dock) return;
+    if (progress < 0.0) progress = 0.0;
+    if (progress > 1.0) progress = 1.0;
+
+    double prev = dock->mc_progress;
+    dock->mc_progress = progress;
+
+    if (progress > 0.001) {
+        if (dock->menu_open) {
+            dock_close_context_menu(dock);
+        }
+        if (dock->mouse_over_dock || dock->hovered_index >= 0 ||
+            dock->is_dragging || dock->drag_candidate_index >= 0 ||
+            dock->ext_drag_active || dock->ext_drag_gap_anim > 0.001) {
+            dock->mouse_over_dock = false;
+            dock->hovered_index = -1;
+            dock->is_dragging = false;
+            dock->drag_candidate_index = -1;
+            dock->drag_index = -1;
+            dock->ext_drag_active = false;
+            dock->ext_drag_gap_anim = 0.0;
+            dock->needs_render = true;
+        }
+    } else if (prev > 0.001 && dock->server) {
+        bool want_visible = true;
+        aurade_view_t *v;
+        wl_list_for_each(v, &dock->server->views, link) {
+            if (v->workspace == dock->server->current_workspace &&
+                !v->minimized && v->fullscreen &&
+                v->scene_tree && v->scene_tree->node.enabled) {
+                want_visible = false;
+                break;
+            }
+        }
+        bool near_edge = dock->mouse_y >= dock->screen_height - DOCK_REVEAL_EDGE;
+        if (want_visible && dock->autohide) {
+            want_visible = near_edge || dock->mouse_over_dock;
+        } else if (want_visible && dock->intellihide && dock_intersects_window(dock)) {
+            want_visible = near_edge || dock->mouse_over_dock;
+        }
+        dock->hide_at_ms = 0;
+        if (!want_visible) {
+            dock->hide_target = true;
+            dock->hide_progress = 1.0;
+        } else {
+            dock->hide_target = false;
+        }
+    }
+
+    dock_apply_slide(dock);
+}
+
 bool dock_contains_point(aurade_dock_t *dock, double x, double y) {
     if (!dock || !dock->enabled) return false;
     double top = dock_pill_top(dock) - dock_headroom(dock) - 20.0;
@@ -387,69 +452,6 @@ void dock_save_pinned(aurade_dock_t *dock) {
     }
     dock->server->config.dock_pinned_count = count;
     config_save(&dock->server->config, NULL);
-}
-
-bool dock_pin_app(aurade_dock_t *dock, const char *name, const char *exec,
-                  const char *icon_name, aura_image_t *icon_surface) {
-    if (!dock || !name || !*name) return false;
-
-    // Check if already pinned
-    for (int i = 0; i < dock->item_count; i++) {
-        if (dock->items[i].is_pinned &&
-            (strcasecmp(dock->items[i].name, name) == 0 ||
-             (dock->items[i].exec[0] && exec && strcmp(dock->items[i].exec, exec) == 0))) {
-            return true;
-        }
-    }
-
-    // Check if currently present as an unpinned running item
-    for (int i = 0; i < dock->item_count; i++) {
-        if (!dock->items[i].is_pinned && strcasecmp(dock->items[i].name, name) == 0) {
-            dock->items[i].is_pinned = true;
-            if (exec && *exec) snprintf(dock->items[i].exec, sizeof(dock->items[i].exec), "%s", exec);
-            if (icon_surface && !dock->items[i].icon_surface) {
-                dock->items[i].icon_surface = aura_image_ref(icon_surface);
-            }
-            dock_update_running_state(dock);
-            dock_render(dock);
-            dock_save_pinned(dock);
-            if (dock->server && dock->server->launchpad) {
-                launchpad_refresh(dock->server->launchpad);
-            }
-            return true;
-        }
-    }
-
-    int pinned_count = 0;
-    for (int i = 0; i < dock->item_count; i++) {
-        if (dock->items[i].is_pinned) pinned_count++;
-    }
-    if (dock->item_count >= 24) return false;
-
-    // Shift running items to insert new pinned item right after existing pinned items
-    for (int i = dock->item_count; i > pinned_count; i--) {
-        dock->items[i] = dock->items[i - 1];
-    }
-    dock_item_t *item = &dock->items[pinned_count];
-    memset(item, 0, sizeof(*item));
-    snprintf(item->name, sizeof(item->name), "%s", name);
-    if (exec) snprintf(item->exec, sizeof(item->exec), "%s", exec);
-    if (icon_name) snprintf(item->icon_name, sizeof(item->icon_name), "%s", icon_name);
-    if (icon_surface) {
-        item->icon_surface = aura_image_ref(icon_surface);
-    }
-    item->current_scale = 1.0;
-    item->is_pinned = true;
-    item->is_running = false;
-    dock->item_count++;
-
-    dock_update_running_state(dock);
-    dock_render(dock);
-    dock_save_pinned(dock);
-    if (dock->server && dock->server->launchpad) {
-        launchpad_refresh(dock->server->launchpad);
-    }
-    return true;
 }
 
 static void extract_exec_binary(const char *exec, char *out, size_t out_sz) {
@@ -480,37 +482,189 @@ static void extract_exec_binary(const char *exec, char *out, size_t out_sz) {
     out[len] = '\0';
 }
 
+static bool dock_item_matches_app_fields(const dock_item_t *item, const char *name,
+                                         const char *exec, const char *icon_name) {
+    if (!item || strcasecmp(item->name, "Launchpad") == 0) return false;
+
+    if (name && *name && strcasecmp(item->name, name) == 0) return true;
+    if (item->exec[0] && exec && *exec && strcasecmp(item->exec, exec) == 0) return true;
+
+    if (item->exec[0] && exec && *exec) {
+        char bin1[64] = {0}, bin2[64] = {0};
+        extract_exec_binary(item->exec, bin1, sizeof(bin1));
+        extract_exec_binary(exec, bin2, sizeof(bin2));
+        if (bin1[0] && bin2[0] && strcasecmp(bin1, bin2) == 0) return true;
+    }
+
+    if (item->icon_name[0] && icon_name && *icon_name &&
+        strcasecmp(item->icon_name, icon_name) == 0) {
+        return true;
+    }
+
+    if (item->name[0] && exec && *exec) {
+        char bin[64] = {0};
+        extract_exec_binary(exec, bin, sizeof(bin));
+        if (bin[0] && strcasecmp(item->name, bin) == 0) return true;
+    }
+
+    return false;
+}
+
+static int dock_min_pin_index(const aurade_dock_t *dock) {
+    if (!dock || dock->item_count <= 0) return 0;
+    if (dock->items[0].is_pinned && strcasecmp(dock->items[0].name, "Launchpad") == 0) {
+        return 1;
+    }
+    return 0;
+}
+
+static int dock_compute_insert_index(const aurade_dock_t *dock, double x) {
+    if (!dock) return 0;
+    int pinned_count = 0;
+    for (int i = 0; i < dock->item_count; i++) {
+        if (dock->items[i].is_pinned) pinned_count++;
+    }
+    int min_idx = dock_min_pin_index(dock);
+    int idx = min_idx;
+    for (int i = min_idx; i < pinned_count; i++) {
+        double rcx = dock->items[i].rest_center_x > 0.0 ? dock->items[i].rest_center_x : dock->items[i].center_x;
+        if (x > rcx) idx = i + 1;
+    }
+    if (idx < min_idx) idx = min_idx;
+    if (idx > pinned_count) idx = pinned_count;
+    return idx;
+}
+
+void dock_set_external_drag(aurade_dock_t *dock, bool active, double x) {
+    if (!dock) return;
+    if (active) {
+        int idx = dock_compute_insert_index(dock, x);
+        dock->mouse_over_dock = false;
+        dock->hovered_index = -1;
+        if (!dock->ext_drag_active || dock->ext_drag_insert_idx != idx) {
+            dock->ext_drag_active = true;
+            dock->ext_drag_insert_idx = idx;
+            dock->needs_render = true;
+            if (dock->server) schedule_all_outputs(dock->server);
+        }
+    } else if (dock->ext_drag_active) {
+        dock->ext_drag_active = false;
+        dock->needs_render = true;
+        if (dock->server) schedule_all_outputs(dock->server);
+    }
+}
+
+bool dock_is_app_pinned(aurade_dock_t *dock, const desktop_app_t *app) {
+    if (!dock || !app) return false;
+    for (int i = 0; i < dock->item_count; i++) {
+        if (!dock->items[i].is_pinned) continue;
+        if (dock_item_matches_app_fields(&dock->items[i], app->name, app->exec, app->icon_name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool dock_pin_app_at(aurade_dock_t *dock, const char *name, const char *exec,
+                     const char *icon_name, aura_image_t *icon_surface, int insert_index) {
+    if (!dock || !name || !*name) return false;
+
+    // Check if already pinned
+    for (int i = 0; i < dock->item_count; i++) {
+        if (dock->items[i].is_pinned &&
+            dock_item_matches_app_fields(&dock->items[i], name, exec, icon_name)) {
+            dock->ext_drag_active = false;
+            dock->ext_drag_gap_anim = 0.0;
+            dock->needs_render = true;
+            return true;
+        }
+    }
+
+    int pinned_count = 0;
+    for (int i = 0; i < dock->item_count; i++) {
+        if (dock->items[i].is_pinned) pinned_count++;
+    }
+    int min_idx = dock_min_pin_index(dock);
+    int idx = (insert_index >= 0) ? insert_index : (dock->ext_drag_active ? dock->ext_drag_insert_idx : pinned_count);
+    if (idx < min_idx) idx = min_idx;
+    if (idx > pinned_count) idx = pinned_count;
+
+    // Check if currently present as an unpinned running item
+    for (int i = 0; i < dock->item_count; i++) {
+        if (!dock->items[i].is_pinned &&
+            dock_item_matches_app_fields(&dock->items[i], name, exec, icon_name)) {
+            dock_item_t moved = dock->items[i];
+            moved.is_pinned = true;
+            moved.slot_shift = 0.0;
+            if (exec && *exec) snprintf(moved.exec, sizeof(moved.exec), "%s", exec);
+            if (icon_name && *icon_name && !moved.icon_name[0]) {
+                snprintf(moved.icon_name, sizeof(moved.icon_name), "%s", icon_name);
+            }
+            if (icon_surface && !moved.icon_surface) {
+                moved.icon_surface = aura_image_ref(icon_surface);
+            }
+            for (int j = i; j > idx; j--) {
+                dock->items[j] = dock->items[j - 1];
+            }
+            dock->items[idx] = moved;
+
+            dock->ext_drag_active = false;
+            dock->ext_drag_gap_anim = 0.0;
+            for (int k = 0; k < dock->item_count; k++) dock->items[k].slot_shift = 0.0;
+
+            dock_update_running_state(dock);
+            dock_render(dock);
+            dock_save_pinned(dock);
+            if (dock->server && dock->server->launchpad) {
+                launchpad_refresh(dock->server->launchpad);
+            }
+            if (dock->server) schedule_all_outputs(dock->server);
+            return true;
+        }
+    }
+
+    if (dock->item_count >= 24) return false;
+
+    for (int j = dock->item_count; j > idx; j--) {
+        dock->items[j] = dock->items[j - 1];
+    }
+    dock_item_t *item = &dock->items[idx];
+    memset(item, 0, sizeof(*item));
+    snprintf(item->name, sizeof(item->name), "%s", name);
+    if (exec) snprintf(item->exec, sizeof(item->exec), "%s", exec);
+    if (icon_name) snprintf(item->icon_name, sizeof(item->icon_name), "%s", icon_name);
+    if (icon_surface) {
+        item->icon_surface = aura_image_ref(icon_surface);
+    }
+    item->current_scale = 1.0;
+    item->is_pinned = true;
+    item->is_running = false;
+    dock->item_count++;
+
+    dock->ext_drag_active = false;
+    dock->ext_drag_gap_anim = 0.0;
+    for (int k = 0; k < dock->item_count; k++) dock->items[k].slot_shift = 0.0;
+
+    dock_update_running_state(dock);
+    dock_render(dock);
+    dock_save_pinned(dock);
+    if (dock->server && dock->server->launchpad) {
+        launchpad_refresh(dock->server->launchpad);
+    }
+    if (dock->server) schedule_all_outputs(dock->server);
+    return true;
+}
+
+bool dock_pin_app(aurade_dock_t *dock, const char *name, const char *exec,
+                  const char *icon_name, aura_image_t *icon_surface) {
+    return dock_pin_app_at(dock, name, exec, icon_name, icon_surface, -1);
+}
+
 bool dock_has_app(aurade_dock_t *dock, const desktop_app_t *app) {
     if (!dock || !app) return false;
     for (int i = 0; i < dock->item_count; i++) {
-        dock_item_t *item = &dock->items[i];
-        if (strcasecmp(item->name, "Launchpad") == 0) continue;
-
-        // 1. Exact match on name
-        if (strcasecmp(item->name, app->name) == 0) return true;
-
-        // 2. Exact match on exec
-        if (item->exec[0] && app->exec[0] && strcasecmp(item->exec, app->exec) == 0) return true;
-
-        // 3. Exec binary match (e.g. "nautilus --new-window" vs "nautilus %U")
-        if (item->exec[0] && app->exec[0]) {
-            char bin1[64] = {0}, bin2[64] = {0};
-            extract_exec_binary(item->exec, bin1, sizeof(bin1));
-            extract_exec_binary(app->exec, bin2, sizeof(bin2));
-            if (bin1[0] && bin2[0] && strcasecmp(bin1, bin2) == 0) return true;
-        }
-
-        // 4. Exact match on icon name
-        if (item->icon_name[0] && app->icon_name[0] &&
-            strcasecmp(item->icon_name, app->icon_name) == 0) {
+        if (dock_item_matches_app_fields(&dock->items[i], app->name, app->exec, app->icon_name)) {
             return true;
-        }
-
-        // 5. Dock item name matches binary
-        if (item->name[0] && app->exec[0]) {
-            char bin[64] = {0};
-            extract_exec_binary(app->exec, bin, sizeof(bin));
-            if (bin[0] && strcasecmp(item->name, bin) == 0) return true;
         }
     }
     return false;
@@ -973,7 +1127,7 @@ void dock_tick_bounce(aurade_dock_t *dock, double dt) {
 static double dock_target_item_scale(const aurade_dock_t *dock, int idx) {
     if (!dock || !dock->server) return 1.0;
     bool magnify = dock->server->config.dock_magnification &&
-                   dock->mouse_over_dock && !dock->menu_open && !dock->is_dragging;
+                   dock->mouse_over_dock && !dock->menu_open && !dock->is_dragging && !dock->ext_drag_active;
     if (!magnify) return 1.0;
 
     double max_scale = dock->server->config.dock_max_scale;
@@ -988,12 +1142,22 @@ static double dock_target_item_scale(const aurade_dock_t *dock, int idx) {
     return 1.0 + (max_scale - 1.0) * c * c;
 }
 
+static double dock_target_slot_shift(const aurade_dock_t *dock, int idx) {
+    if (!dock || !dock->ext_drag_active) return 0.0;
+    double base = dock->base_icon_size > 0 ? dock->base_icon_size : 52.0;
+    double half_slot = (base + DOCK_GAP) * 0.5;
+    return (idx < dock->ext_drag_insert_idx) ? -half_slot : half_slot;
+}
+
 bool dock_is_magnifying(const aurade_dock_t *dock) {
     if (!dock) return false;
+    double gap_target = dock->ext_drag_active ? 1.0 : 0.0;
+    if (fabs(dock->ext_drag_gap_anim - gap_target) > 0.002) return true;
     for (int i = 0; i < dock->item_count; i++) {
         double target = dock_target_item_scale(dock, i);
         double cur = dock->items[i].current_scale >= 1.0 ? dock->items[i].current_scale : 1.0;
         if (fabs(cur - target) > 0.002) return true;
+        if (fabs(dock->items[i].slot_shift - dock_target_slot_shift(dock, i)) > 0.25) return true;
     }
     return false;
 }
@@ -1003,8 +1167,20 @@ void dock_tick_mag(aurade_dock_t *dock, double dt) {
     if (dt <= 0.0 || dt > 0.1) dt = 0.016;
     double alpha = 1.0 - exp(-20.0 * dt);
     if (alpha > 1.0) alpha = 1.0;
+    double shift_alpha = 1.0 - exp(-22.0 * dt);
+    if (shift_alpha > 1.0) shift_alpha = 1.0;
 
     bool changed = false;
+    double gap_target = dock->ext_drag_active ? 1.0 : 0.0;
+    double gap_diff = gap_target - dock->ext_drag_gap_anim;
+    if (fabs(gap_diff) > 0.002) {
+        dock->ext_drag_gap_anim += gap_diff * shift_alpha;
+        changed = true;
+    } else if (dock->ext_drag_gap_anim != gap_target) {
+        dock->ext_drag_gap_anim = gap_target;
+        changed = true;
+    }
+
     for (int i = 0; i < dock->item_count; i++) {
         double target = dock_target_item_scale(dock, i);
         double cur = dock->items[i].current_scale >= 1.0 ? dock->items[i].current_scale : 1.0;
@@ -1014,6 +1190,16 @@ void dock_tick_mag(aurade_dock_t *dock, double dt) {
             changed = true;
         } else if (cur != target) {
             dock->items[i].current_scale = target;
+            changed = true;
+        }
+
+        double st = dock_target_slot_shift(dock, i);
+        double sdiff = st - dock->items[i].slot_shift;
+        if (fabs(sdiff) > 0.25) {
+            dock->items[i].slot_shift += sdiff * shift_alpha;
+            changed = true;
+        } else if (dock->items[i].slot_shift != st) {
+            dock->items[i].slot_shift = st;
             changed = true;
         }
     }
@@ -1271,6 +1457,23 @@ void dock_render(aurade_dock_t *dock) {
         used += mp_w + DOCK_GAP + 12.0;
     }
 
+    // Unshifted rest centers at scale 1.0 for stable external drop-slot calculation
+    double rest_used = count * (double)base + (count - 1) * DOCK_GAP + DOCK_PAD * 2.0;
+    if (has_separator) rest_used += 13.0;
+    if (has_mp_dock) rest_used += mp_w + DOCK_GAP + 12.0;
+    double rest_x = (dock->screen_width - rest_used) / 2.0 + DOCK_PAD;
+    if (has_mp_dock && mp_pos == MUSIC_PILL_POS_DOCK_LEFT) {
+        rest_x += mp_w + DOCK_GAP + 8.0;
+    }
+    for (int i = 0; i < count; i++) {
+        if (has_separator && i == pinned_count) rest_x += 13.0;
+        dock->items[i].rest_center_x = rest_x + (double)base * 0.5;
+        rest_x += (double)base + DOCK_GAP;
+    }
+
+    double gap_extra = ((double)base + DOCK_GAP) * dock->ext_drag_gap_anim;
+    used += gap_extra;
+
     bool is_3d = dock_is_3d(dock);
     bool is_plank = dock_is_plank(dock);
     bool dark = !dock->server || dock->server->config.dark_mode;
@@ -1312,24 +1515,24 @@ void dock_render(aurade_dock_t *dock) {
     dock->pill_local_y = pill_local_y;
 
     // Recompute the final icon centres.
-    double cur_x = pill_x + DOCK_PAD;
+    double base_pill_x = pill_x + gap_extra * 0.5;
+    double cur_x = base_pill_x + DOCK_PAD;
     double mp_draw_x = -1.0;
     double left_sep_x = -1.0;
     if (has_mp_dock && mp_pos == MUSIC_PILL_POS_DOCK_LEFT) {
-        mp_draw_x = cur_x;
-        cur_x += mp_w + DOCK_GAP;
-        left_sep_x = cur_x - DOCK_GAP / 2.0;
-        cur_x += 8.0;
+        mp_draw_x = pill_x + DOCK_PAD;
+        left_sep_x = mp_draw_x + mp_w + DOCK_GAP * 0.5;
+        cur_x = base_pill_x + DOCK_PAD + mp_w + DOCK_GAP + 8.0;
     }
 
     double pinned_sep_x = -1.0;
     for (int i = 0; i < count; i++) {
         if (has_separator && i == pinned_count) {
-            pinned_sep_x = cur_x + 5.0;
+            pinned_sep_x = cur_x + 5.0 + dock->items[pinned_count].slot_shift;
             cur_x += 13.0;
         }
         double w = width[i];
-        double cx = cur_x + w / 2.0;
+        double cx = cur_x + w / 2.0 + dock->items[i].slot_shift;
         dock->items[i].center_x = cx;
         dock->items[i].width = w;
         cur_x += w + DOCK_GAP;
@@ -1527,7 +1730,7 @@ void dock_render(aurade_dock_t *dock) {
                 nvg_draw_dock_item_icon(vg, cx, cy, w, &dock->items[drag_draw_idx]);
             }
 
-            if (!dock->is_dragging && dock->mouse_over_dock && dock->hovered_index >= 0) {
+            if (!dock->is_dragging && !dock->ext_drag_active && dock->mouse_over_dock && dock->hovered_index >= 0) {
                 dock_item_t *hitem = &dock->items[dock->hovered_index];
                 char tip[96];
                 if (hitem->window_count >= 2) {
@@ -1727,6 +1930,7 @@ void dock_open_context_menu(aurade_dock_t *dock, int item_index) {
 
 bool dock_handle_context_click(aurade_dock_t *dock, double x, double y) {
     if (!dock || !dock->enabled) return false;
+    if (dock->mc_progress > 0.05) return false;
     if (dock->hide_progress > 0.8 || (dock->hide_target && dock->hide_progress > 0.05)) return false;
 
     dock_handle_motion(dock, x, y);
@@ -1906,46 +2110,72 @@ void dock_handle_motion(aurade_dock_t *dock, double mouse_x, double mouse_y) {
         if (!dock->is_dragging && dist > 6.0) {
             dock->is_dragging = true;
             dock->drag_index = dock->drag_candidate_index;
+            dock->drag_orig_pinned = dock->items[dock->drag_index].is_pinned;
         }
         if (dock->is_dragging && dock->drag_index >= 0 && dock->drag_index < dock->item_count) {
             dock->drag_current_x = mouse_x;
             int idx = dock->drag_index;
-            bool pinned = dock->items[idx].is_pinned;
+            double step = (double)(dock->base_icon_size > 0 ? dock->base_icon_size : 52) + DOCK_GAP;
+            int min_idx = (strcasecmp(dock->items[idx].name, "Launchpad") == 0) ? 0 : dock_min_pin_index(dock);
+            bool swapped = false;
 
-            if (pinned) {
-                while (idx > 0 && dock->items[idx - 1].is_pinned && mouse_x < dock->items[idx - 1].center_x) {
+            if (dock->drag_orig_pinned) {
+                while (idx > min_idx && dock->items[idx - 1].is_pinned && mouse_x < dock->items[idx - 1].center_x) {
                     dock_item_t tmp = dock->items[idx];
                     dock->items[idx] = dock->items[idx - 1];
                     dock->items[idx - 1] = tmp;
+                    dock->items[idx].slot_shift -= step;
                     idx--;
                     dock->drag_index = idx;
                     dock->drag_candidate_index = idx;
+                    swapped = true;
                 }
                 while (idx < dock->item_count - 1 && dock->items[idx + 1].is_pinned && mouse_x > dock->items[idx + 1].center_x) {
                     dock_item_t tmp = dock->items[idx];
                     dock->items[idx] = dock->items[idx + 1];
                     dock->items[idx + 1] = tmp;
+                    dock->items[idx].slot_shift += step;
                     idx++;
                     dock->drag_index = idx;
                     dock->drag_candidate_index = idx;
+                    swapped = true;
                 }
             } else {
-                while (idx > 0 && !dock->items[idx - 1].is_pinned && mouse_x < dock->items[idx - 1].center_x) {
+                while (idx > min_idx && mouse_x < dock->items[idx - 1].center_x) {
+                    if (dock->items[idx - 1].is_pinned) {
+                        dock->items[idx].is_pinned = true;
+                    }
                     dock_item_t tmp = dock->items[idx];
                     dock->items[idx] = dock->items[idx - 1];
                     dock->items[idx - 1] = tmp;
+                    dock->items[idx].slot_shift -= step;
                     idx--;
                     dock->drag_index = idx;
                     dock->drag_candidate_index = idx;
+                    swapped = true;
                 }
-                while (idx < dock->item_count - 1 && !dock->items[idx + 1].is_pinned && mouse_x > dock->items[idx + 1].center_x) {
+                while (idx < dock->item_count - 1 && mouse_x > dock->items[idx + 1].center_x) {
+                    if (dock->items[idx].is_pinned && !dock->items[idx + 1].is_pinned) {
+                        dock->items[idx].is_pinned = false;
+                    }
                     dock_item_t tmp = dock->items[idx];
                     dock->items[idx] = dock->items[idx + 1];
                     dock->items[idx + 1] = tmp;
+                    dock->items[idx].slot_shift += step;
                     idx++;
                     dock->drag_index = idx;
                     dock->drag_candidate_index = idx;
+                    swapped = true;
                 }
+                if (dock->items[idx].is_pinned && idx == dock->item_count - 1 &&
+                    mouse_x > dock->items[idx].center_x + step * 0.5) {
+                    dock->items[idx].is_pinned = false;
+                    swapped = true;
+                }
+            }
+            if (swapped) {
+                dock->needs_render = true;
+                if (dock->server) schedule_all_outputs(dock->server);
             }
         }
     }
@@ -2121,6 +2351,7 @@ bool dock_handle_press(aurade_dock_t *dock, double x, double y) {
         dock_close_context_menu(dock);
     }
 
+    if (dock->mc_progress > 0.05) return false;
     if (dock->hide_progress > 0.8 || (dock->hide_target && dock->hide_progress > 0.05)) return false;
 
     dock_handle_motion(dock, x, y);
@@ -2164,14 +2395,21 @@ bool dock_handle_release(aurade_dock_t *dock, double x, double y) {
     if (!dock || !dock->enabled) return false;
 
     if (dock->is_dragging) {
+        bool promoted = (dock->drag_index >= 0 && dock->drag_index < dock->item_count &&
+                         !dock->drag_orig_pinned && dock->items[dock->drag_index].is_pinned);
         dock->is_dragging = false;
         dock->drag_candidate_index = -1;
         dock->drag_index = -1;
+        dock->drag_orig_pinned = false;
         dock_save_pinned(dock);
         dock_render(dock);
+        if (promoted && dock->server && dock->server->launchpad) {
+            launchpad_refresh(dock->server->launchpad);
+        }
         return true;
     }
 
+    if (dock->mc_progress > 0.05) return false;
     if (dock->hide_progress > 0.8 || (dock->hide_target && dock->hide_progress > 0.05)) return false;
 
     if (dock->drag_candidate_index >= 0) {
@@ -2196,6 +2434,7 @@ bool dock_handle_release(aurade_dock_t *dock, double x, double y) {
 
 bool dock_handle_click(aurade_dock_t *dock, double x, double y) {
     if (!dock || !dock->enabled) return false;
+    if (dock->mc_progress > 0.05) return false;
     if (dock->hide_progress > 0.8 || (dock->hide_target && dock->hide_progress > 0.05)) return false;
     if (dock_handle_press(dock, x, y)) {
         return dock_handle_release(dock, x, y);

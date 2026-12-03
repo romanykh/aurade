@@ -31,6 +31,7 @@ SRCS = src/main.c \
        src/gestures/gesture_engine.c \
        src/config/config.c \
        src/config/config_cli.c \
+       src/config/config_conf.c \
        src/render/nvg_buffer.c \
        deps/nanovg/nanovg.c \
        src/util/apps.c \

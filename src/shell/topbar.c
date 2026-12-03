@@ -1275,12 +1275,14 @@ static void bat_menu_render(aurade_topbar_t *bar) {
                 float frac = bd.found ? ((float)bd.capacity / 100.0f) : 0.0f;
                 if (frac < 0.0f) frac = 0.0f;
                 if (frac > 1.0f) frac = 1.0f;
+                float bar_ar, bar_ag, bar_ab;
+                nvg_get_accent_color(&bar_ar, &bar_ag, &bar_ab);
                 if (frac > 0.01f) {
                     nvgBeginPath(vg);
                     nvgRoundedRect(vg, bar_x, bar_y, bar_w * frac, bar_h, 3.0f);
-                    nvgFillColor(vg, bd.charging ? nvgRGBAf(0.30f, 0.86f, 0.48f, 0.95f)
-                                                 : (bd.capacity <= 20 ? nvgRGBAf(1.0f, 0.36f, 0.32f, 0.95f)
-                                                                      : nvgRGBAf(0.34f, 0.62f, 1.0f, 0.95f)));
+                    nvgFillColor(vg, (!bd.charging && bd.capacity <= 20)
+                                         ? nvgRGBAf(1.0f, 0.36f, 0.32f, 0.95f)
+                                         : nvgRGBAf(bar_ar, bar_ag, bar_ab, 0.95f));
                     nvgFill(vg);
                 }
 
@@ -1298,7 +1300,7 @@ static void bat_menu_render(aurade_topbar_t *bar) {
                     if (active || hov) {
                         nvgBeginPath(vg);
                         nvgRoundedRect(vg, px + 10.0f, ry, pw - 20.0f, 34.0f, 9.0f);
-                        nvgFillColor(vg, active ? nvgRGBAf(0.28f, 0.56f, 1.0f, hov ? 0.34f : 0.26f)
+                        nvgFillColor(vg, active ? nvgRGBAf(bar_ar, bar_ag, bar_ab, hov ? 0.34f : 0.26f)
                                                 : nvgRGBAf(1.0f, 1.0f, 1.0f, 0.12f));
                         nvgFill(vg);
                         nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, active ? 0.22f : 0.12f));
@@ -1309,7 +1311,7 @@ static void bat_menu_render(aurade_topbar_t *bar) {
                     nvgBeginPath(vg);
                     nvgCircle(vg, rcx, rcy, 6.0f);
                     if (active) {
-                        nvgFillColor(vg, nvgRGBAf(0.34f, 0.64f, 1.0f, 0.98f));
+                        nvgFillColor(vg, nvgRGBAf(bar_ar, bar_ag, bar_ab, 0.98f));
                         nvgFill(vg);
                         nvgBeginPath(vg);
                         nvgCircle(vg, rcx, rcy, 2.4f);

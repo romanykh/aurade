@@ -239,7 +239,7 @@ static void music_pill_load_artwork(aurade_music_pill_t *pill) {
     }
     pill->loaded_art_path[0] = '\0';
 
-    aura_image_t *img = aura_image_from_file(filepath, 0, 0);
+    aura_image_t *img = aura_image_from_file(filepath, 128, 128);
     if (!img) {
         return;
     }
@@ -723,7 +723,9 @@ static void nvg_draw_equalizer_waveform(NVGcontext *vg, float cx, float cy, floa
     static const double freqs[5] = { 1.5, 1.1, 1.9, 1.3, 1.7 };
     static const double phase_offsets[5] = { 0.0, 1.3, 2.7, 0.8, 3.5 };
     static const double weights[5] = { 0.92, 0.85, 1.0, 0.85, 0.78 };
-    nvgFillColor(vg, nvgRGBAf(0.18f, 0.88f, 0.38f, playing ? 1.0f : 0.65f));
+    float ar, ag, ab;
+    nvg_get_accent_color(&ar, &ag, &ab);
+    nvgFillColor(vg, nvgRGBAf(ar, ag, ab, playing ? 1.0f : 0.65f));
     for (int i = 0; i < bars; i++) {
         float bx = start_x + i * (bar_w + gap);
         float bh;
@@ -818,9 +820,11 @@ static void nvg_draw_compact_pill_content(NVGcontext *vg, aurade_music_pill_t *p
         nvgFillPaint(vg, nvgImagePattern(vg, ix, iy, isz, isz, 0.0f, art_img, 1.0f));
         nvgFill(vg);
     } else {
+        float ar, ag, ab;
+        nvg_get_accent_color(&ar, &ag, &ab);
         nvgFillPaint(vg, nvgLinearGradient(vg, ix, iy, ix + isz, iy + isz,
-                                           nvgRGBAf(1.0f, 0.20f, 0.45f, 1.0f),
-                                           nvgRGBAf(0.95f, 0.45f, 0.10f, 1.0f)));
+                                           nvgRGBAf(fminf(1.0f, ar * 1.12f + 0.06f), fminf(1.0f, ag * 1.12f + 0.06f), fminf(1.0f, ab * 1.12f + 0.06f), 1.0f),
+                                           nvgRGBAf(ar * 0.72f, ag * 0.72f, ab * 0.72f, 1.0f)));
         nvgFill(vg);
         nvg_draw_music_note_icon(vg, ix + isz * 0.5f, iy + isz * 0.5f, isz * 0.75f, nvgRGBAf(1, 1, 1, 0.95f));
     }
@@ -992,9 +996,11 @@ static void music_pill_render_overlay(aurade_music_pill_t *pill) {
                     nvgStrokeWidth(vg, 1.0f);
                     nvgStroke(vg);
                 } else {
+                    float ar, ag, ab;
+                    nvg_get_accent_color(&ar, &ag, &ab);
                     nvgFillPaint(vg, nvgLinearGradient(vg, art_x, art_y, art_x + art_sz, art_y + art_sz,
-                                                       nvgRGBAf(0.95f, 0.20f, 0.45f, 1.0f),
-                                                       nvgRGBAf(0.98f, 0.48f, 0.15f, 1.0f)));
+                                                       nvgRGBAf(fminf(1.0f, ar * 1.12f + 0.06f), fminf(1.0f, ag * 1.12f + 0.06f), fminf(1.0f, ab * 1.12f + 0.06f), 1.0f),
+                                                       nvgRGBAf(ar * 0.72f, ag * 0.72f, ab * 0.72f, 1.0f)));
                     nvgFill(vg);
                     nvg_draw_music_note_icon(vg, art_x + art_sz * 0.5f, art_y + art_sz * 0.5f, art_sz * 0.65f, nvgRGBAf(1, 1, 1, 0.96f));
                 }
@@ -1004,9 +1010,11 @@ static void music_pill_render_overlay(aurade_music_pill_t *pill) {
                 nvg_draw_text_clamped(vg, pill->artist[0] ? pill->artist : "Media Player", 11.0f, false, 1.0f, 1.0f, 1.0f, 0.65f, tx, fby + 38.0f, 145.0f);
 
                 float sy = fby + 52.0f;
+                float mar, mag, mab;
+                nvg_get_accent_color(&mar, &mag, &mab);
                 nvgBeginPath(vg);
                 nvgCircle(vg, tx + 3.0f, sy, 2.5f);
-                nvgFillColor(vg, pill->playing ? nvgRGBAf(0.20f, 0.88f, 0.40f, 0.95f) : nvgRGBAf(0.70f, 0.70f, 0.75f, 0.75f));
+                nvgFillColor(vg, pill->playing ? nvgRGBAf(mar, mag, mab, 0.95f) : nvgRGBAf(0.70f, 0.70f, 0.75f, 0.75f));
                 nvgFill(vg);
                 nvg_draw_text_clamped(vg, pill->playing ? "Playing" : "Paused", 9.5f, true, 1.0f, 1.0f, 1.0f, 0.60f, tx + 10.0f, sy, 80.0f);
 
@@ -1046,8 +1054,10 @@ static void music_pill_render_overlay(aurade_music_pill_t *pill) {
                     nvgBeginPath(vg);
                     nvgRoundedRect(vg, tr_x, tr_y, fw, tr_h, tr_r);
                     nvgFillPaint(vg, nvgLinearGradient(vg, tr_x, tr_y, tr_x + fw, tr_y,
-                                                       nvgRGBAf(0.18f, 0.88f, 0.38f, 0.95f),
-                                                       nvgRGBAf(0.28f, 0.95f, 0.48f, 1.0f)));
+                                                       nvgRGBAf(mar, mag, mab, 0.95f),
+                                                       nvgRGBAf(fminf(1.0f, mar * 1.15f + 0.12f),
+                                                                fminf(1.0f, mag * 1.15f + 0.12f),
+                                                                fminf(1.0f, mab * 1.15f + 0.12f), 1.0f)));
                     nvgFill(vg);
                 }
                 nvgBeginPath(vg);

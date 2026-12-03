@@ -56,6 +56,12 @@ bool nvg_get_icon_tint(float *r, float *g, float *b) {
     return g_icon_tint_enabled;
 }
 
+void nvg_get_accent_color(float *r, float *g, float *b) {
+    if (r) *r = g_icon_tint_r;
+    if (g) *g = g_icon_tint_g;
+    if (b) *b = g_icon_tint_b;
+}
+
 // ---------------------------------------------------------------------------
 // aura_image_t -> NanoVG GPU texture cache (256 slots)
 // ---------------------------------------------------------------------------

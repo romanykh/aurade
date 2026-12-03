@@ -3,6 +3,7 @@
 #include "dock.h"
 #include "widgets.h"
 #include "desktop_icons.h"
+#include "notifications.h"
 #include "../shell/wallpaper.h"
 #include "../util/apps.h"
 #include "../window/xdg_shell.h"
@@ -39,8 +40,10 @@ typedef struct {
 static mc_theme_t mc_get_theme(const aurade_mission_control_t *mc) {
     bool dark = (mc && mc->server) ? mc->server->config.dark_mode : true;
     mc_theme_t t = {0};
+    float ar = 0.0f, ag = 0.48f, ab = 1.0f;
+    nvg_get_accent_color(&ar, &ag, &ab);
     t.dark = dark;
-    t.accent = (mc_rgba_t){0.0, 0.48, 1.0, 1.0};
+    t.accent = (mc_rgba_t){ar, ag, ab, 1.0};
 
     if (dark) {
         t.panel_top    = (mc_rgba_t){0.17, 0.19, 0.23, 0.88};
@@ -66,6 +69,8 @@ typedef struct {
     double pad_x, pad_top, pad_bottom;
     double label_gap, label_h;
     double plus_cx, plus_cy, plus_r;
+    double tray_x, tray_y, tray_w, tray_h;
+    double plus_sz;
 } mc_bar_geom_t;
 
 static void mc_compute_bar_geom(const aurade_mission_control_t *mc, mc_bar_geom_t *g, double p) {
@@ -74,42 +79,55 @@ static void mc_compute_bar_geom(const aurade_mission_control_t *mc, mc_bar_geom_
     int screen_w = (mc && mc->screen_width > 0) ? mc->screen_width : 1920;
     int screen_h = (mc && mc->screen_height > 0) ? mc->screen_height : 1080;
 
-    double gap = 18.0;
-    double pad_top = 16.0;
-    double pad_bottom = 14.0;
+    double gap = 14.0;
+    double pad_top = 20.0;
+    double pad_bottom = 18.0;
     double label_gap = 8.0;
     double label_h = 18.0;
+    double plus_sz = 42.0;
+    double plus_gap = 16.0;
+    double tray_pad_x = 18.0;
+    double tray_pad_top = 12.0;
+    double tray_pad_bottom = 10.0;
 
     double aspect = (double)screen_h / (double)screen_w;
     if (aspect <= 0.1 || aspect > 2.0) aspect = 0.5625;
 
-    double thumb_h = 76.0;
+    double thumb_h = 74.0;
     double thumb_w = round(thumb_h / aspect);
 
-    double max_avail_w = (double)screen_w - 120.0;
+    double max_avail_w = (double)screen_w - 140.0 - plus_sz - plus_gap - tray_pad_x * 2.0;
     if (thumb_w * num_ws + gap * (num_ws - 1) > max_avail_w) {
         thumb_w = (max_avail_w - gap * (num_ws - 1)) / (double)num_ws;
-        if (thumb_w < 60.0) thumb_w = 60.0;
+        if (thumb_w < 56.0) thumb_w = 56.0;
         thumb_h = round(thumb_w * aspect);
     }
 
     double total_thumbs = thumb_w * num_ws + gap * (num_ws - 1);
+    double tray_w = total_thumbs + plus_gap + plus_sz + tray_pad_x * 2.0;
+    double tray_x = ((double)screen_w - tray_w) / 2.0;
+
     g->thumb_w = thumb_w;
     g->thumb_h = thumb_h;
     g->gap = gap;
-    g->pad_x = ((double)screen_w - total_thumbs) / 2.0;
+    g->pad_x = tray_x + tray_pad_x;
     g->pad_top = pad_top;
     g->pad_bottom = pad_bottom;
     g->label_gap = label_gap;
     g->label_h = label_h;
+    g->tray_x = tray_x;
+    g->tray_y = pad_top - tray_pad_top;
+    g->tray_w = tray_w;
+    g->tray_h = tray_pad_top + thumb_h + label_gap + label_h + tray_pad_bottom;
     g->bar_w = (double)screen_w;
     g->bar_h = pad_top + thumb_h + label_gap + label_h + pad_bottom;
     g->bar_x = 0.0;
     g->bar_y = (p - 1.0) * g->bar_h;
 
-    g->plus_cx = (double)screen_w - 38.0;
-    g->plus_cy = pad_top + thumb_h / 2.0;
-    g->plus_r = 16.0;
+    g->plus_sz = plus_sz;
+    g->plus_cx = g->pad_x + total_thumbs + plus_gap + plus_sz * 0.5;
+    g->plus_cy = pad_top + thumb_h * 0.5;
+    g->plus_r = plus_sz * 0.5;
 }
 
 /*
@@ -334,8 +352,8 @@ static void mc_init_slot_metadata(aurade_mission_control_t *mc) {
         if (!v) continue;
 
         const char *app_id = mc_view_app_id(v);
-        desktop_app_t *app = apps_find(mc->server->apps, app_id);
-        s->app = app;
+        desktop_app_t *app = (mc->server && mc->server->apps) ? apps_find(mc->server->apps, app_id) : NULL;
+        s->app = NULL; // Always resolved live on render so apps_reload cannot dangle it
 
         const char *title = (app && *app->name) ? app->name : mc_view_title(v);
         snprintf(s->display_title, sizeof(s->display_title), "%s", title ? title : "Window");
@@ -580,6 +598,9 @@ bool mission_control_is_animating(const aurade_mission_control_t *mc) {
 
 void mission_control_begin(aurade_mission_control_t *mc) {
     if (!mc || !mc->server) return;
+    if (mc->server->notifications && notifications_nc_is_open(mc->server->notifications)) {
+        notifications_nc_close(mc->server->notifications);
+    }
 
     // Settle any in-progress workspace transition
     if (mc->server->workspace_animating || mc->server->workspace_offset != 0.0) {
@@ -655,10 +676,11 @@ void mission_control_begin(aurade_mission_control_t *mc) {
             wlr_scene_node_set_enabled(&mc->server->topbar->blur_node->node, false);
         }
     }
-    if (mc->server->dock && mc->server->dock->blur_node) {
-        bool dock_glass = dock_uses_pill_blur(mc->server->dock) &&
-                          (mc->server->config.glass_dock.blur > 0.01 || mc->server->config.glass_dock.liquid_glass);
-        wlr_scene_node_set_enabled(&mc->server->dock->blur_node->node, dock_glass);
+    if (mc->server->dock) {
+        if (dock_context_menu_is_open(mc->server->dock)) {
+            dock_close_context_menu(mc->server->dock);
+        }
+        dock_set_mc_progress(mc->server->dock, 0.0);
     }
 
     if (mc->server && mc->server->widgets) {
@@ -706,6 +728,10 @@ void mission_control_update_progress(aurade_mission_control_t *mc, double progre
             topbar_set_mc_progress(mc->server->topbar, 0.0);
             topbar_update_visibility(mc->server->topbar);
         }
+        if (mc->server && mc->server->dock) {
+            dock_set_mc_progress(mc->server->dock, 0.0);
+            dock_update_visibility(mc->server->dock);
+        }
         return;
     }
 
@@ -718,6 +744,9 @@ void mission_control_update_progress(aurade_mission_control_t *mc, double progre
     float desktop_alpha = (float)(1.0 - ep);
     if (mc->server && mc->server->topbar) {
         topbar_set_mc_progress(mc->server->topbar, ep);
+    }
+    if (mc->server && mc->server->dock) {
+        dock_set_mc_progress(mc->server->dock, ep);
     }
     if (mc->server && mc->server->widgets) {
         widgets_set_opacity(mc->server->widgets, desktop_alpha);
@@ -783,10 +812,9 @@ void mission_control_end(aurade_mission_control_t *mc, bool opened) {
         if (mc->server && mc->server->desktop_icons) {
             desktop_icons_set_opacity(mc->server->desktop_icons, 1.0f);
         }
-        if (mc->server && mc->server->dock && mc->server->dock->blur_node) {
-            wlr_scene_node_set_enabled(&mc->server->dock->blur_node->node,
-                                       dock_uses_pill_blur(mc->server->dock) &&
-                                       (mc->server->config.glass_dock.blur > 0.01 || mc->server->config.glass_dock.liquid_glass));
+        if (mc->server && mc->server->dock) {
+            dock_set_mc_progress(mc->server->dock, 0.0);
+            dock_update_visibility(mc->server->dock);
         }
         if (mc->server && mc->server->popup_tree) {
             wlr_scene_node_set_enabled(&mc->server->popup_tree->node, true);
@@ -806,6 +834,9 @@ void mission_control_end(aurade_mission_control_t *mc, bool opened) {
     } else {
         if (mc->server && mc->server->topbar) {
             topbar_set_mc_progress(mc->server->topbar, 1.0);
+        }
+        if (mc->server && mc->server->dock) {
+            dock_set_mc_progress(mc->server->dock, 1.0);
         }
         if (mc->server && mc->server->widgets) {
             widgets_set_opacity(mc->server->widgets, 0.0f);
@@ -1941,23 +1972,70 @@ static void nvg_mc_draw_spaces_bar(NVGcontext *vg, aurade_mission_control_t *mc,
     nvgTranslate(vg, 0.0f, (float)bar->bar_y);
     float bw = (float)bar->bar_w;
     float bh = (float)bar->bar_h;
+    bool dark = mc->server ? mc->server->config.dark_mode : true;
+    float ar = 0.0f, ag = 0.48f, ab = 1.0f;
+    nvg_get_accent_color(&ar, &ag, &ab);
 
-    NVGpaint bg = nvgLinearGradient(vg, 0.0f, 0.0f, 0.0f, bh,
-                                    nvgRGBAf(0.10f, 0.11f, 0.15f, 0.88f * alpha),
-                                    nvgRGBAf(0.07f, 0.08f, 0.11f, 0.94f * alpha));
+    // Subtle top atmospheric scrim so the floating spaces tray stays legible over bright wallpapers
+    NVGpaint top_scrim = nvgLinearGradient(vg, 0.0f, 0.0f, 0.0f, bh + 34.0f,
+                                           nvgRGBAf(0.02f, 0.03f, 0.05f, (dark ? 0.44f : 0.28f) * alpha),
+                                           nvgRGBAf(0.02f, 0.03f, 0.05f, 0.0f));
     nvgBeginPath(vg);
-    nvgRect(vg, 0.0f, 0.0f, bw, bh);
-    nvgFillPaint(vg, bg);
+    nvgRect(vg, 0.0f, 0.0f, bw, bh + 34.0f);
+    nvgFillPaint(vg, top_scrim);
     nvgFill(vg);
 
-    nvgBeginPath(vg);
-    nvgMoveTo(vg, 0.0f, bh - 0.5f);
-    nvgLineTo(vg, bw, bh - 0.5f);
-    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.10f * alpha));
-    nvgStrokeWidth(vg, 1.0f);
-    nvgStroke(vg);
-
     int num_ws = mc->server->num_workspaces > 0 ? mc->server->num_workspaces : DEFAULT_WORKSPACES;
+    const double plus_gap = 16.0;
+    const double tray_pad_x = 18.0;
+    double anim_t = 0.0;
+    double adj_total = 0.0, adj_tray_w = 0.0, adj_tray_x = 0.0, adj_pad_x = 0.0, adj_plus_cx = 0.0;
+    double tray_x = bar->tray_x;
+    double tray_w = bar->tray_w;
+    double plus_cx = bar->plus_cx;
+
+    if (mc->ws_bar_anim.active && num_ws > 1) {
+        anim_t = mc_ease_out_cubic(fmin(1.0, mc->ws_bar_anim.progress));
+        adj_total = bar->thumb_w * (num_ws - 1) + bar->gap * (num_ws - 2);
+        adj_tray_w = adj_total + plus_gap + bar->plus_sz + tray_pad_x * 2.0;
+        adj_tray_x = ((double)mc->screen_width - adj_tray_w) / 2.0;
+        adj_pad_x = adj_tray_x + tray_pad_x;
+        adj_plus_cx = adj_pad_x + adj_total + plus_gap + bar->plus_sz * 0.5;
+        if (mc->ws_bar_anim.type == WS_BAR_ANIM_ADD) {
+            tray_x = mc_lerp(adj_tray_x, bar->tray_x, anim_t);
+            tray_w = mc_lerp(adj_tray_w, bar->tray_w, anim_t);
+            plus_cx = mc_lerp(adj_plus_cx, bar->plus_cx, anim_t);
+        } else if (mc->ws_bar_anim.type == WS_BAR_ANIM_DELETE) {
+            tray_x = mc_lerp(bar->tray_x, adj_tray_x, anim_t);
+            tray_w = mc_lerp(bar->tray_w, adj_tray_w, anim_t);
+            plus_cx = mc_lerp(bar->plus_cx, adj_plus_cx, anim_t);
+        }
+    }
+
+    // Centered floating Liquid Glass spaces tray
+    float tx = (float)tray_x;
+    float ty = (float)bar->tray_y;
+    float tw = (float)tray_w;
+    float th = (float)bar->tray_h;
+    float tr = 20.0f;
+
+    nvg_draw_drop_shadow(vg, tx, ty, tw, th, tr, 18.0f, 0.34f * alpha);
+    nvg_draw_glass_panel(vg, tx, ty, tw, th, tr,
+                         dark ? 0.13f : 0.90f,
+                         dark ? 0.14f : 0.91f,
+                         dark ? 0.19f : 0.95f,
+                         (dark ? 0.72f : 0.78f) * alpha);
+
+    NVGpaint sheen = nvgLinearGradient(vg, tx, ty, tx, ty + th * 0.55f,
+                                       nvgRGBAf(1.0f, 1.0f, 1.0f, (dark ? 0.08f : 0.22f) * alpha),
+                                       nvgRGBAf(1.0f, 1.0f, 1.0f, 0.0f));
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, tx + 1.0f, ty + 1.0f, tw - 2.0f, th * 0.55f, tr - 1.0f);
+    nvgFillPaint(vg, sheen);
+    nvgFill(vg);
+
+    nvg_draw_refractive_glass_rim(vg, tx, ty, tw, th, tr, (dark ? 0.55f : 0.75f) * alpha);
+
     for (int i = 0; i < num_ws; i++) {
         double sx = bar->pad_x + i * (bar->thumb_w + bar->gap);
         double sy = bar->pad_top;
@@ -1965,21 +2043,19 @@ static void nvg_mc_draw_spaces_bar(NVGcontext *vg, aurade_mission_control_t *mc,
         double card_alpha = 1.0;
 
         if (mc->ws_bar_anim.active && num_ws > 1) {
-            double t = mc_ease_out_cubic(fmin(1.0, mc->ws_bar_anim.progress));
-            double adj_total = bar->thumb_w * (num_ws - 1) + bar->gap * (num_ws - 2);
-            double adj_pad_x = ((double)mc->screen_width - adj_total) / 2.0;
             if (mc->ws_bar_anim.type == WS_BAR_ANIM_ADD) {
-                if (i == mc->ws_bar_anim.index) { card_scale = mc_lerp(0.3, 1.0, t); card_alpha = t; }
-                else sx = mc_lerp(adj_pad_x + i * (bar->thumb_w + bar->gap), sx, t);
+                if (i == mc->ws_bar_anim.index) { card_scale = mc_lerp(0.3, 1.0, anim_t); card_alpha = anim_t; }
+                else sx = mc_lerp(adj_pad_x + i * (bar->thumb_w + bar->gap), sx, anim_t);
             } else if (mc->ws_bar_anim.type == WS_BAR_ANIM_DELETE) {
-                if (i == mc->ws_bar_anim.index) { card_scale = mc_lerp(1.0, 0.3, t); card_alpha = fmax(0.0, 1.0 - t); }
-                else if (i < mc->ws_bar_anim.index) sx = mc_lerp(sx, adj_pad_x + i * (bar->thumb_w + bar->gap), t);
-                else sx = mc_lerp(sx, adj_pad_x + (i - 1) * (bar->thumb_w + bar->gap), t);
+                if (i == mc->ws_bar_anim.index) { card_scale = mc_lerp(1.0, 0.3, anim_t); card_alpha = fmax(0.0, 1.0 - anim_t); }
+                else if (i < mc->ws_bar_anim.index) sx = mc_lerp(sx, adj_pad_x + i * (bar->thumb_w + bar->gap), anim_t);
+                else sx = mc_lerp(sx, adj_pad_x + (i - 1) * (bar->thumb_w + bar->gap), anim_t);
             }
         }
         if (card_alpha <= 0.001) continue;
         float ca = (float)card_alpha * alpha;
         float fx = (float)sx, fy = (float)sy, fw = (float)bar->thumb_w, fh = (float)bar->thumb_h;
+        float cr = 8.0f;
 
         bool is_active = (i == mc->server->current_workspace);
         bool is_drag_target = (mc->is_dragging && mc->drag_target_workspace == i);
@@ -1989,7 +2065,7 @@ static void nvg_mc_draw_spaces_bar(NVGcontext *vg, aurade_mission_control_t *mc,
 
         if (is_reorder_source) {
             nvgBeginPath(vg);
-            nvgRoundedRect(vg, fx, fy, fw, fh, 5.0f);
+            nvgRoundedRect(vg, fx, fy, fw, fh, cr);
             nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.06f * ca));
             nvgFill(vg);
             nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.28f * ca));
@@ -2005,51 +2081,82 @@ static void nvg_mc_draw_spaces_bar(NVGcontext *vg, aurade_mission_control_t *mc,
             nvgTranslate(vg, -(fx + fw * 0.5f), -(fy + fh * 0.5f));
         }
 
-        nvgBeginPath(vg);
-        nvgRoundedRect(vg, fx, fy + 1.0f, fw, fh, 5.0f);
-        nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.35f * ca));
-        nvgFill(vg);
+        nvg_draw_drop_shadow(vg, fx, fy, fw, fh, cr, 8.0f, (is_active ? 0.36f : 0.24f) * ca);
 
         nvgSave(vg);
         nvgIntersectScissor(vg, fx, fy, fw, fh);
-        nvg_mc_paint_wallpaper(vg, mc, fx, fy, fw, fh, 0.95f * ca);
+        nvg_mc_paint_wallpaper(vg, mc, fx, fy, fw, fh, 0.96f * ca);
         if (!is_active && !is_drag_target && !is_reorder_target) {
             nvgBeginPath(vg);
-            nvgRoundedRect(vg, fx, fy, fw, fh, 5.0f);
-            nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, (is_ws_hover ? 0.08f : 0.22f) * ca));
+            nvgRoundedRect(vg, fx, fy, fw, fh, cr);
+            nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, (is_ws_hover ? 0.06f : 0.20f) * ca));
             nvgFill(vg);
         }
         nvg_mc_draw_mini_windows(vg, mc, i, fx, fy, fw, fh, ca);
+
+        NVGpaint card_glint = nvgLinearGradient(vg, fx, fy, fx, fy + fh * 0.35f,
+                                                nvgRGBAf(1.0f, 1.0f, 1.0f, (is_active ? 0.14f : 0.08f) * ca),
+                                                nvgRGBAf(1.0f, 1.0f, 1.0f, 0.0f));
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, fx, fy, fw, fh * 0.35f, cr);
+        nvgFillPaint(vg, card_glint);
+        nvgFill(vg);
         nvgRestore(vg);
 
-        nvgBeginPath(vg);
         if (is_reorder_target || is_drag_target) {
-            nvgRoundedRect(vg, fx - 1.0f, fy - 1.0f, fw + 2.0f, fh + 2.0f, 6.0f);
-            nvgStrokeColor(vg, nvgRGBAf(0.18f, 0.78f, 1.0f, ca));
-            nvgStrokeWidth(vg, 3.0f);
-        } else if (is_active) {
-            nvgRoundedRect(vg, fx - 1.0f, fy - 1.0f, fw + 2.0f, fh + 2.0f, 6.0f);
-            nvgStrokeColor(vg, nvgRGBAf(0.0f, 0.48f, 1.0f, ca));
+            float br_r = ar + (1.0f - ar) * 0.25f;
+            float br_g = ag + (1.0f - ag) * 0.25f;
+            float br_b = ab + (1.0f - ab) * 0.25f;
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, fx - 2.0f, fy - 2.0f, fw + 4.0f, fh + 4.0f, cr + 2.0f);
+            nvgStrokeColor(vg, nvgRGBAf(br_r, br_g, br_b, 0.28f * ca));
+            nvgStrokeWidth(vg, 4.5f);
+            nvgStroke(vg);
+
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, fx - 1.0f, fy - 1.0f, fw + 2.0f, fh + 2.0f, cr + 1.0f);
+            nvgStrokeColor(vg, nvgRGBAf(br_r, br_g, br_b, ca));
             nvgStrokeWidth(vg, 2.5f);
+            nvgStroke(vg);
+        } else if (is_active) {
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, fx - 2.0f, fy - 2.0f, fw + 4.0f, fh + 4.0f, cr + 2.0f);
+            nvgStrokeColor(vg, nvgRGBAf(ar, ag, ab, 0.25f * ca));
+            nvgStrokeWidth(vg, 4.0f);
+            nvgStroke(vg);
+
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, fx - 1.0f, fy - 1.0f, fw + 2.0f, fh + 2.0f, cr + 1.0f);
+            nvgStrokeColor(vg, nvgRGBAf(ar, ag, ab, ca));
+            nvgStrokeWidth(vg, 2.2f);
+            nvgStroke(vg);
         } else if (is_ws_hover) {
-            nvgRoundedRect(vg, fx - 0.5f, fy - 0.5f, fw + 1.0f, fh + 1.0f, 5.5f);
-            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.50f * ca));
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, fx - 0.5f, fy - 0.5f, fw + 1.0f, fh + 1.0f, cr + 0.5f);
+            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.58f * ca));
             nvgStrokeWidth(vg, 1.5f);
+            nvgStroke(vg);
         } else {
-            nvgRoundedRect(vg, fx + 0.5f, fy + 0.5f, fw - 1.0f, fh - 1.0f, 5.0f);
-            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.15f * ca));
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, fx + 0.5f, fy + 0.5f, fw - 1.0f, fh - 1.0f, cr);
+            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.18f * ca));
             nvgStrokeWidth(vg, 1.0f);
+            nvgStroke(vg);
         }
-        nvgStroke(vg);
 
         if (num_ws > 1 && !mc->is_dragging_ws && (is_ws_hover || mc->hovered_ws_close == i)) {
             float bx = fx + 12.0f, by = fy + 12.0f, br = 9.0f;
             bool ch = (mc->hovered_ws_close == i);
             nvgBeginPath(vg);
+            nvgCircle(vg, bx, by + 1.0f, br);
+            nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.30f * ca));
+            nvgFill(vg);
+
+            nvgBeginPath(vg);
             nvgCircle(vg, bx, by, br);
             nvgFillColor(vg, ch ? nvgRGBAf(0.95f, 0.24f, 0.20f, 0.98f * ca) : nvgRGBAf(0.12f, 0.14f, 0.18f, 0.88f * ca));
             nvgFill(vg);
-            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (ch ? 0.60f : 0.35f) * ca));
+            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (ch ? 0.65f : 0.38f) * ca));
             nvgStrokeWidth(vg, 1.0f);
             nvgStroke(vg);
             float carm = 3.2f;
@@ -2058,6 +2165,7 @@ static void nvg_mc_draw_spaces_bar(NVGcontext *vg, aurade_mission_control_t *mc,
             nvgMoveTo(vg, bx + carm, by - carm); nvgLineTo(vg, bx - carm, by + carm);
             nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, ca));
             nvgStrokeWidth(vg, 1.5f);
+            nvgLineCap(vg, NVG_ROUND);
             nvgStroke(vg);
         }
 
@@ -2066,24 +2174,63 @@ static void nvg_mc_draw_spaces_bar(NVGcontext *vg, aurade_mission_control_t *mc,
         else snprintf(label, sizeof(label), "Desktop %d", i + 1);
         float lcx = fx + fw * 0.5f;
         float lcy = fy + fh + (float)(bar->label_gap + bar->label_h * 0.5);
-        nvg_draw_text_shadowed(vg, label, 11.5f, is_active,
-                               is_active ? 1.0f : (is_ws_hover ? 0.95f : 0.82f),
-                               is_active ? 1.0f : (is_ws_hover ? 0.96f : 0.84f),
-                               is_active ? 1.0f : (is_ws_hover ? 1.00f : 0.88f),
-                               (is_active ? 0.98f : (is_ws_hover ? 0.95f : 0.75f)) * ca,
-                               0.70f * ca, lcx, lcy, true, true);
+
+        if (is_active || is_drag_target) {
+            float lw = nvg_text_width(vg, label, 11.0f, true);
+            float lpw = fminf(fw + 8.0f, lw + 16.0f);
+            float lph = 18.0f;
+            float lpx = lcx - lpw * 0.5f;
+            float lpy = lcy - lph * 0.5f;
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, lpx, lpy, lpw, lph, lph * 0.5f);
+            nvgFillColor(vg, nvgRGBAf(ar, ag, ab, (is_drag_target ? 0.44f : 0.32f) * ca));
+            nvgFill(vg);
+            nvgStrokeColor(vg, nvgRGBAf(ar + (1.0f - ar) * 0.3f,
+                                        ag + (1.0f - ag) * 0.3f,
+                                        ab + (1.0f - ab) * 0.3f, 0.55f * ca));
+            nvgStrokeWidth(vg, 1.0f);
+            nvgStroke(vg);
+        }
+
+        nvg_draw_text_shadowed(vg, label, 11.0f, (is_active || is_drag_target),
+                               (is_active || is_drag_target) ? 1.0f : (is_ws_hover ? 0.96f : (dark ? 0.84f : 0.92f)),
+                               (is_active || is_drag_target) ? 1.0f : (is_ws_hover ? 0.97f : (dark ? 0.86f : 0.93f)),
+                               (is_active || is_drag_target) ? 1.0f : (is_ws_hover ? 1.00f : (dark ? 0.90f : 0.96f)),
+                               ((is_active || is_drag_target) ? 1.0f : (is_ws_hover ? 0.96f : 0.72f)) * ca,
+                               0.55f * ca, lcx, lcy, true, true);
         nvgRestore(vg);
     }
 
-    // Plus (+) button on right
-    float arm = 7.0f;
+    // Integrated Plus (+) glass card button inside the floating spaces tray
+    float psz = (float)bar->plus_sz;
+    float pcx = (float)plus_cx;
+    float pcy = (float)bar->plus_cy;
+    float px = pcx - psz * 0.5f;
+    float py = pcy - psz * 0.5f;
+    float pr = 12.0f;
+
     nvgBeginPath(vg);
-    nvgMoveTo(vg, (float)bar->plus_cx - arm, (float)bar->plus_cy);
-    nvgLineTo(vg, (float)bar->plus_cx + arm, (float)bar->plus_cy);
-    nvgMoveTo(vg, (float)bar->plus_cx, (float)bar->plus_cy - arm);
-    nvgLineTo(vg, (float)bar->plus_cx, (float)bar->plus_cy + arm);
-    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (mc->hovered_plus ? 0.95f : 0.55f) * alpha));
-    nvgStrokeWidth(vg, 2.0f);
+    nvgRoundedRect(vg, px, py, psz, psz, pr);
+    if (mc->hovered_plus) {
+        nvgFillColor(vg, nvgRGBAf(ar * 0.45f + 0.14f, ag * 0.45f + 0.14f, ab * 0.45f + 0.16f, 0.55f * alpha));
+    } else {
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (dark ? 0.08f : 0.14f) * alpha));
+    }
+    nvgFill(vg);
+    nvgStrokeColor(vg, mc->hovered_plus
+                       ? nvgRGBAf(ar + (1.0f - ar) * 0.35f, ag + (1.0f - ag) * 0.35f, ab + (1.0f - ab) * 0.35f, 0.75f * alpha)
+                       : nvgRGBAf(1.0f, 1.0f, 1.0f, (dark ? 0.18f : 0.28f) * alpha));
+    nvgStrokeWidth(vg, mc->hovered_plus ? 1.4f : 1.0f);
+    nvgStroke(vg);
+
+    float arm = 6.5f;
+    nvgBeginPath(vg);
+    nvgMoveTo(vg, pcx - arm, pcy);
+    nvgLineTo(vg, pcx + arm, pcy);
+    nvgMoveTo(vg, pcx, pcy - arm);
+    nvgLineTo(vg, pcx, pcy + arm);
+    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (mc->hovered_plus ? 0.98f : 0.78f) * alpha));
+    nvgStrokeWidth(vg, 1.9f);
     nvgLineCap(vg, NVG_ROUND);
     nvgStroke(vg);
 
@@ -2132,6 +2279,21 @@ void mission_control_render(aurade_mission_control_t *mc) {
                 nvgFillColor(vg, nvgRGBAf(0.03f, 0.04f, 0.07f, (float)gwo.opacity * pf));
                 nvgFill(vg);
             }
+
+            // Atmospheric radial vignette for depth & separation over wallpapers
+            float vig_r = fmaxf((float)sw, (float)sh) * 0.72f;
+            NVGpaint vig = nvgRadialGradient(vg, (float)sw * 0.5f, (float)sh * 0.48f,
+                                             vig_r * 0.25f, vig_r,
+                                             nvgRGBAf(0.01f, 0.02f, 0.04f, 0.06f * pf),
+                                             nvgRGBAf(0.01f, 0.01f, 0.03f, 0.36f * pf));
+            nvgBeginPath(vg);
+            nvgRect(vg, 0.0f, 0.0f, (float)sw, (float)sh);
+            nvgFillPaint(vg, vig);
+            nvgFill(vg);
+
+            float ar = (float)theme.accent.r;
+            float ag = (float)theme.accent.g;
+            float ab = (float)theme.accent.b;
 
             double ep = mc_ease_out_cubic(p);
 
@@ -2187,22 +2349,41 @@ void mission_control_render(aurade_mission_control_t *mc) {
                 bool is_hover = (mc->hovered_view == view && !mc->slots[i].is_closing);
                 bool is_focused = (mc->hovered_view == NULL && mc->server && mc->server->focused_view == view && !mc->slots[i].is_closing);
 
-                nvgBeginPath(vg);
-                nvgRoundedRect(vg, cx, cy, cw, ch, 8.0f);
+                // Soft elevation shadow behind each window preview
+                nvg_draw_drop_shadow(vg, cx, cy, cw, ch, 8.0f,
+                                     is_hover ? 22.0f : 14.0f,
+                                     (is_hover ? 0.38f : 0.24f) * slot_alpha);
+
                 if (is_hover || is_focused) {
-                    nvgStrokeColor(vg, nvgRGBAf(0.0f, 0.48f, 1.0f, (is_hover ? 0.95f : 0.70f) * slot_alpha));
-                    nvgStrokeWidth(vg, is_hover ? 2.5f : 2.0f);
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, cx - 2.0f, cy - 2.0f, cw + 4.0f, ch + 4.0f, 10.0f);
+                    nvgStrokeColor(vg, nvgRGBAf(ar, ag, ab, (is_hover ? 0.30f : 0.18f) * slot_alpha));
+                    nvgStrokeWidth(vg, is_hover ? 5.0f : 4.0f);
+                    nvgStroke(vg);
+
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, cx - 0.5f, cy - 0.5f, cw + 1.0f, ch + 1.0f, 8.5f);
+                    nvgStrokeColor(vg, nvgRGBAf(ar, ag, ab, (is_hover ? 0.96f : 0.78f) * slot_alpha));
+                    nvgStrokeWidth(vg, is_hover ? 2.4f : 1.8f);
+                    nvgStroke(vg);
                 } else {
-                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.16f * slot_alpha));
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, cx + 0.5f, cy + 0.5f, cw - 1.0f, ch - 1.0f, 8.0f);
+                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.22f * slot_alpha));
                     nvgStrokeWidth(vg, 1.0f);
+                    nvgStroke(vg);
                 }
-                nvgStroke(vg);
 
                 if (is_hover) {
                     float btn_x = cx + 16.0f;
                     float btn_y = cy + 16.0f;
                     float btn_r = 12.0f;
                     bool is_btn_hover = (mc->hovered_close_view == view);
+
+                    nvgBeginPath(vg);
+                    nvgCircle(vg, btn_x, btn_y + 1.5f, btn_r);
+                    nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.32f * slot_alpha));
+                    nvgFill(vg);
 
                     if (is_btn_hover) {
                         nvgBeginPath(vg);
@@ -2214,9 +2395,9 @@ void mission_control_render(aurade_mission_control_t *mc) {
                     nvgCircle(vg, btn_x, btn_y, btn_r);
                     nvgFillColor(vg, is_btn_hover
                                      ? nvgRGBAf(0.95f, 0.26f, 0.21f, 0.98f * slot_alpha)
-                                     : nvgRGBAf(0.16f, 0.18f, 0.22f, 0.88f * slot_alpha));
+                                     : nvgRGBAf(0.14f, 0.16f, 0.20f, 0.90f * slot_alpha));
                     nvgFill(vg);
-                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (is_btn_hover ? 0.50f : 0.22f) * slot_alpha));
+                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (is_btn_hover ? 0.55f : 0.28f) * slot_alpha));
                     nvgStrokeWidth(vg, 1.0f);
                     nvgStroke(vg);
 
@@ -2226,50 +2407,95 @@ void mission_control_render(aurade_mission_control_t *mc) {
                     nvgLineTo(vg, btn_x + arm, btn_y + arm);
                     nvgMoveTo(vg, btn_x + arm, btn_y - arm);
                     nvgLineTo(vg, btn_x - arm, btn_y + arm);
-                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (is_btn_hover ? 1.0f : 0.85f) * slot_alpha));
+                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (is_btn_hover ? 1.0f : 0.88f) * slot_alpha));
                     nvgStrokeWidth(vg, 1.5f);
                     nvgLineCap(vg, NVG_ROUND);
                     nvgStroke(vg);
                 }
 
-                desktop_app_t *app = mc->slots[i].app;
+                desktop_app_t *app = (mc->slots[i].view && mc->server && mc->server->apps)
+                                     ? apps_find(mc->server->apps, mc_view_app_id(mc->slots[i].view))
+                                     : NULL;
                 const char *display_title = (app && *app->name)
                                             ? app->name : mc->slots[i].display_title;
-                float icon_sz = 38.0f;
-                float icon_cx = cx + cw * 0.5f;
-                float icon_cy = cy + ch;
+                if (!display_title || !*display_title) display_title = "Window";
 
-                nvgBeginPath(vg);
-                nvgRoundedRect(vg, icon_cx - icon_sz * 0.5f, icon_cy - icon_sz * 0.5f + 2.0f,
-                               icon_sz, icon_sz, icon_sz * 0.24f);
-                nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.40f * slot_alpha));
-                nvgFill(vg);
+                // Frosted glass caption pill centered along the bottom edge of the card
+                float icon_sz = 20.0f;
+                float pill_h = 30.0f;
+                float pill_pad_l = 8.0f;
+                float pill_pad_r = 12.0f;
+                float icon_gap = 8.0f;
+                float text_w = nvg_text_width(vg, display_title, 12.0f, true);
+                float max_pill_w = fminf(fmaxf(cw - 12.0f, 110.0f), 260.0f);
+                float pill_w = pill_pad_l + icon_sz + icon_gap + text_w + pill_pad_r;
+                if (pill_w > max_pill_w) pill_w = max_pill_w;
+                float pill_x = cx + (cw - pill_w) * 0.5f;
+                float pill_y = cy + ch - 10.0f;
+                float pill_r = pill_h * 0.5f;
+
+                nvg_draw_drop_shadow(vg, pill_x, pill_y, pill_w, pill_h, pill_r, 10.0f, 0.34f * slot_alpha);
+                nvg_draw_glass_panel(vg, pill_x, pill_y, pill_w, pill_h, pill_r,
+                                     theme.dark ? 0.13f : 0.90f,
+                                     theme.dark ? 0.14f : 0.91f,
+                                     theme.dark ? 0.19f : 0.95f,
+                                     (is_hover ? 0.90f : 0.80f) * slot_alpha);
+
+                if (is_hover || is_focused) {
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, pill_x + 0.5f, pill_y + 0.5f, pill_w - 1.0f, pill_h - 1.0f, pill_r);
+                    nvgStrokeColor(vg, nvgRGBAf(ar + (1.0f - ar) * 0.25f,
+                                                ag + (1.0f - ag) * 0.25f,
+                                                ab + (1.0f - ab) * 0.25f,
+                                                (is_hover ? 0.65f : 0.40f) * slot_alpha));
+                    nvgStrokeWidth(vg, 1.1f);
+                    nvgStroke(vg);
+                } else {
+                    nvg_draw_refractive_glass_rim(vg, pill_x, pill_y, pill_w, pill_h, pill_r,
+                                                  (theme.dark ? 0.45f : 0.65f) * slot_alpha);
+                }
+
+                float icon_x = pill_x + pill_pad_l;
+                float icon_y = pill_y + (pill_h - icon_sz) * 0.5f;
+                float icon_cx = icon_x + icon_sz * 0.5f;
+                float icon_cy = icon_y + icon_sz * 0.5f;
 
                 int icon_img = (app && app->icon_surface)
                                ? nvg_icon_image_from_aura(vg, app->icon_surface) : 0;
                 if (icon_img > 0) {
-                    NVGpaint ip = nvgImagePattern(vg, icon_cx - icon_sz * 0.5f, icon_cy - icon_sz * 0.5f,
+                    NVGpaint ip = nvgImagePattern(vg, icon_x, icon_y,
                                                   icon_sz, icon_sz, 0.0f, icon_img, slot_alpha);
                     nvgBeginPath(vg);
-                    nvgRoundedRect(vg, icon_cx - icon_sz * 0.5f, icon_cy - icon_sz * 0.5f,
-                                   icon_sz, icon_sz, icon_sz * 0.22f);
+                    nvgRoundedRect(vg, icon_x, icon_y, icon_sz, icon_sz, icon_sz * 0.24f);
                     nvgFillPaint(vg, ip);
                     nvgFill(vg);
                 } else {
                     nvgBeginPath(vg);
-                    nvgRoundedRect(vg, icon_cx - icon_sz * 0.5f, icon_cy - icon_sz * 0.5f,
-                                   icon_sz, icon_sz, icon_sz * 0.24f);
-                    nvgFillColor(vg, nvgRGBAf(0.24f, 0.36f, 0.62f, 0.94f * slot_alpha));
+                    nvgRoundedRect(vg, icon_x, icon_y, icon_sz, icon_sz, icon_sz * 0.26f);
+                    nvgFillColor(vg, nvgRGBAf(ar * 0.7f + 0.1f, ag * 0.7f + 0.1f, ab * 0.7f + 0.12f, 0.94f * slot_alpha));
                     nvgFill(vg);
-                    char init[2] = { (display_title && display_title[0]) ? display_title[0] : 'A', '\0' };
-                    nvg_draw_text(vg, init, 16.0f, true, 1.0f, 1.0f, 1.0f, 0.96f * slot_alpha,
+                    char ch_init = 'A';
+                    for (const char *tp = display_title; *tp; tp++) {
+                        unsigned char uc = (unsigned char)*tp;
+                        if ((uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z') || (uc >= '0' && uc <= '9')) {
+                            ch_init = (uc >= 'a' && uc <= 'z') ? (char)(uc - ('a' - 'A')) : (char)uc;
+                            break;
+                        }
+                    }
+                    char init[2] = { ch_init, '\0' };
+                    nvg_draw_text(vg, init, 11.0f, true, 1.0f, 1.0f, 1.0f, 0.96f * slot_alpha,
                                   icon_cx, icon_cy, true, true);
                 }
 
-                float text_y = icon_cy + icon_sz * 0.5f + 12.0f;
-                nvg_draw_text_shadowed(vg, display_title, 12.0f, true,
-                                       1.0f, 1.0f, 1.0f, 0.98f * slot_alpha, 0.70f * slot_alpha,
-                                       icon_cx, text_y, true, true);
+                float text_x = icon_x + icon_sz + icon_gap;
+                float text_max_w = pill_w - (pill_pad_l + icon_sz + icon_gap + pill_pad_r);
+                float text_cy = pill_y + pill_h * 0.5f;
+                nvg_draw_text_clamped(vg, display_title, 12.0f, true,
+                                      theme.dark ? 1.0f : (float)theme.text.r,
+                                      theme.dark ? 1.0f : (float)theme.text.g,
+                                      theme.dark ? 1.0f : (float)theme.text.b,
+                                      (is_hover ? 0.98f : 0.90f) * slot_alpha,
+                                      text_x, text_cy, text_max_w);
             }
 
             int num_ws = mc->server->num_workspaces > 0 ? mc->server->num_workspaces : DEFAULT_WORKSPACES;
@@ -2286,18 +2512,52 @@ void mission_control_render(aurade_mission_control_t *mc) {
                 float ws_cx = (float)(mc->screen_width * 0.5 +
                                       (double)(ws - mc->server->current_workspace) * mc->screen_width +
                                       mc->ws_slide_offset);
-                float pill_w = 220.0f;
-                float pill_h = 44.0f;
-                float pill_x = ws_cx - pill_w * 0.5f;
-                float pill_y = (sh - pill_h) * 0.5f;
-                if (pill_x + pill_w < -20.0f || pill_x > sw + 20.0f) continue;
+                float card_w = 284.0f;
+                float card_h = 94.0f;
+                float card_x = ws_cx - card_w * 0.5f;
+                float card_y = (sh - card_h) * 0.5f + 24.0f;
+                float card_r = 22.0f;
+                if (card_x + card_w < -20.0f || card_x > sw + 20.0f) continue;
 
-                nvg_draw_drop_shadow(vg, pill_x, pill_y, pill_w, pill_h, 22.0f, 14.0f, 0.35f * pf);
-                nvg_draw_glass_panel(vg, pill_x, pill_y, pill_w, pill_h, 22.0f,
-                                     (float)theme.panel_top.r, (float)theme.panel_top.g, (float)theme.panel_top.b, 0.88f * pf);
-                nvg_draw_text(vg, "No Windows Open", 14.0f, true,
-                              (float)theme.text.r, (float)theme.text.g, (float)theme.text.b, 0.85f * pf,
-                              ws_cx, sh * 0.5f, true, true);
+                nvg_draw_drop_shadow(vg, card_x, card_y, card_w, card_h, card_r, 22.0f, 0.36f * pf);
+                nvg_draw_glass_panel(vg, card_x, card_y, card_w, card_h, card_r,
+                                     theme.dark ? 0.14f : 0.90f,
+                                     theme.dark ? 0.15f : 0.91f,
+                                     theme.dark ? 0.20f : 0.95f,
+                                     0.78f * pf);
+                nvg_draw_refractive_glass_rim(vg, card_x, card_y, card_w, card_h, card_r,
+                                              (theme.dark ? 0.45f : 0.72f) * pf);
+
+                // Minimalist layered windows glyph tinted with accent color
+                float gx = ws_cx;
+                float gy = card_y + 27.0f;
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, gx - 11.0f, gy - 8.0f, 16.0f, 12.0f, 3.0f);
+                nvgFillColor(vg, nvgRGBAf(ar, ag, ab, 0.28f * pf));
+                nvgFill(vg);
+                nvgStrokeColor(vg, nvgRGBAf(ar + (1.0f - ar) * 0.25f,
+                                            ag + (1.0f - ag) * 0.25f,
+                                            ab + (1.0f - ab) * 0.25f, 0.85f * pf));
+                nvgStrokeWidth(vg, 1.3f);
+                nvgStroke(vg);
+
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, gx - 4.0f, gy - 2.0f, 16.0f, 12.0f, 3.0f);
+                nvgFillColor(vg, theme.dark
+                                 ? nvgRGBAf(0.16f, 0.18f, 0.24f, 0.92f * pf)
+                                 : nvgRGBAf(0.96f, 0.97f, 0.99f, 0.94f * pf));
+                nvgFill(vg);
+                nvgStrokeColor(vg, nvgRGBAf((float)theme.text.r, (float)theme.text.g, (float)theme.text.b, 0.75f * pf));
+                nvgStrokeWidth(vg, 1.3f);
+                nvgStroke(vg);
+
+                nvg_draw_text(vg, "No Windows Open", 14.5f, true,
+                              (float)theme.text.r, (float)theme.text.g, (float)theme.text.b, 0.94f * pf,
+                              ws_cx, card_y + 54.0f, true, true);
+                nvg_draw_text(vg, "Click anywhere to return to Desktop", 11.5f, false,
+                              (float)theme.text_dim.r, (float)theme.text_dim.g, (float)theme.text_dim.b,
+                              (float)theme.text_dim.a * pf,
+                              ws_cx, card_y + 74.0f, true, true);
             }
 
             nvg_buffer_end(mc->nvg_buf, mc->scene_buffer);

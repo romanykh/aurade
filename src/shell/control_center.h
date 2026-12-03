@@ -70,6 +70,15 @@ typedef struct {
 } cc_bt_codec_t;
 
 typedef struct {
+    int index;
+    char name[64];
+    double volume; // 0.0 to 1.0
+    bool muted;
+    cc_sub_rect_t mute_rect;
+    cc_sub_rect_t slider_rect;
+} cc_audio_app_t;
+
+typedef struct {
     bool wifi_enabled;
     bool wifi_available;
     char wifi_ssid[96];
@@ -122,6 +131,8 @@ typedef struct {
     int audio_output_count;
     cc_audio_device_t audio_inputs[12];
     int audio_input_count;
+    cc_audio_app_t audio_apps[8];
+    int audio_app_count;
 } cc_probe_snapshot_t;
 
 typedef struct aurade_control_center {
@@ -195,6 +206,8 @@ typedef struct aurade_control_center {
     int audio_output_count;
     cc_audio_device_t audio_inputs[12];
     int audio_input_count;
+    cc_audio_app_t audio_apps[8];
+    int audio_app_count;
 
     // Subpage click & interaction geometry
     cc_sub_rect_t sub_back_rect;
@@ -217,6 +230,8 @@ typedef struct aurade_control_center {
     bool sub_hover_cancel;
     bool sub_hover_mute;
     bool sub_dragging_slider;
+    int sub_dragging_app_idx;
+    int sub_hover_app_mute;
 
     // Subpage & toggle animations (60 FPS)
     struct wl_event_source *anim_timer;

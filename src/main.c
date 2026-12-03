@@ -160,6 +160,7 @@ void server_update_blur_config(aurade_server_t *server) {
         }
         bool dock_en = server->dock->enabled &&
                        server->dock->hide_progress < 0.999 &&
+                       server->dock->mc_progress < 0.995 &&
                        dock_uses_pill_blur(server->dock) &&
                        dock_glass &&
                        (g.opacity > 0.05);
@@ -307,7 +308,8 @@ static int config_inotify_handler(int fd, uint32_t mask, void *data) {
         char *ptr = buf;
         while (ptr < buf + len) {
             struct inotify_event *ev = (struct inotify_event *)ptr;
-            if (ev->len == 0 || strcmp(ev->name, "config.json") == 0) {
+            if (ev->len == 0 || strcmp(ev->name, "aurade.conf") == 0 ||
+                strstr(ev->name, ".conf") != NULL || strcmp(ev->name, "config.json") == 0) {
                 relevant = true;
             }
             ptr += sizeof(struct inotify_event) + ev->len;
@@ -1577,7 +1579,8 @@ static void cursor_motion(struct wl_listener *listener, void *data) {
         return;
     }
     if (server->launchpad && server->launchpad->active) {
-        if (server->dock && (dock_pointer_owns(server->dock, lx, ly) || server->dock->mouse_over_dock)) {
+        if (!server->launchpad->is_dragging && server->dock &&
+            (dock_pointer_owns(server->dock, lx, ly) || server->dock->mouse_over_dock)) {
             dock_handle_motion(server->dock, lx, ly);
         }
         launchpad_handle_motion(server->launchpad, lx, ly);
@@ -2008,9 +2011,10 @@ static void cursor_button(struct wl_listener *listener, void *data) {
 
         if (left && server->launchpad && server->launchpad->active) {
             if (server->launchpad->is_dragging && server->launchpad->dragged_app) {
-                if (server->dock && dock_contains_point(server->dock, lx, ly)) {
+                if (server->dock && server->launchpad->drag_over_dock &&
+                    dock_contains_point(server->dock, lx, ly)) {
                     desktop_app_t *dapp = server->launchpad->dragged_app;
-                    dock_pin_app(server->dock, dapp->name, dapp->exec, dapp->icon_name, dapp->icon_surface);
+                    dock_pin_app_at(server->dock, dapp->name, dapp->exec, dapp->icon_name, dapp->icon_surface, -1);
                     if (server->launchpad->drag_from_folder && server->launchpad->open_folder) {
                         int s_idx = server->launchpad->drag_source_idx;
                         for (int k = s_idx; k < server->launchpad->open_folder->app_count - 1; k++) {

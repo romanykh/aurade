@@ -36,6 +36,7 @@ extern const int GESTURE_ACTIONS_COUNT;
 // System helpers
 bool run_cmd_capture(const char *cmd, char *out, size_t size);
 void run_cmd_async(const char *cmd);
+bool run_argv_capture(const char *const *argv, char *out, size_t out_sz, char *err, size_t err_sz);
 
 // GSettings helpers
 bool gsettings_get_bool(const char *schema, const char *key, bool def);
@@ -71,6 +72,7 @@ GtkWidget *ui_entry(const char *text, const char *placeholder,
 // Page builder prototypes
 GtkWidget *build_page_wifi(void);
 GtkWidget *build_page_bluetooth(void);
+GtkWidget *build_page_printers(void);
 GtkWidget *build_page_sound(void);
 GtkWidget *build_page_display(void);
 GtkWidget *build_page_power(void);

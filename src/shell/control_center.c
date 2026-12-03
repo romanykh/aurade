@@ -47,7 +47,7 @@
 #define CC_MARGIN_RIGHT 10.0
 
 // Maximum height allocated for the scene buffer to accommodate subpages
-#define CC_MAX_PANEL_H 540.0
+#define CC_MAX_PANEL_H 640.0
 
 #define CC_FONT "Inter, Adwaita Sans, sans-serif"
 
@@ -139,7 +139,13 @@ static cc_theme_t cc_theme(bool dark, const char *accent) {
     cc_theme_t t = {0};
     double ar = 0.04, ag = 0.52, ab = 1.0;
     cc_hex_color(accent, &ar, &ag, &ab);
-    t.accent_blue = cc_rgba(0.0, 0.48, 1.0, 1.0);
+    t.accent_blue = cc_rgba(ar, ag, ab, 1.0);
+    double fl_r = fmin(1.0, ar * 1.12 + 0.06);
+    double fl_g = fmin(1.0, ag * 1.12 + 0.06);
+    double fl_b = fmin(1.0, ab * 1.12 + 0.06);
+    double fd_r = ar * 0.78;
+    double fd_g = ag * 0.78;
+    double fd_b = ab * 0.78;
 
     if (dark) {
         t.panel_top = cc_rgba(0.12, 0.14, 0.20, 0.42);
@@ -162,8 +168,8 @@ static cc_theme_t cc_theme(bool dark, const char *accent) {
         t.badge_off = cc_rgba(1.0, 1.0, 1.0, 0.14);
         t.badge_off_glyph = cc_rgba(1.0, 1.0, 1.0, 0.90);
         t.accent = cc_rgba(ar, ag, ab, 0.96);
-        t.focus_top = cc_rgba(0.45, 0.38, 0.95, 0.96);
-        t.focus_bottom = cc_rgba(0.33, 0.29, 0.82, 0.96);
+        t.focus_top = cc_rgba(fl_r, fl_g, fl_b, 0.96);
+        t.focus_bottom = cc_rgba(fd_r, fd_g, fd_b, 0.96);
         t.dark = true;
         t.shadow = 0.50;
     } else {
@@ -187,8 +193,8 @@ static cc_theme_t cc_theme(bool dark, const char *accent) {
         t.badge_off = cc_rgba(0.0, 0.0, 0.0, 0.10);
         t.badge_off_glyph = cc_rgba(0.12, 0.13, 0.16, 0.85);
         t.accent = cc_rgba(ar, ag, ab, 0.95);
-        t.focus_top = cc_rgba(0.45, 0.38, 0.95, 0.95);
-        t.focus_bottom = cc_rgba(0.33, 0.29, 0.82, 0.95);
+        t.focus_top = cc_rgba(fl_r, fl_g, fl_b, 0.95);
+        t.focus_bottom = cc_rgba(fd_r, fd_g, fd_b, 0.95);
         t.dark = false;
         t.shadow = 0.28;
     }
@@ -295,7 +301,11 @@ static cc_layout_t cc_layout_for_page(const aurade_control_center_t *cc, cc_page
         return L;
     } else if (page == CC_PAGE_SOUND) {
         double y = CC_PAD + 36.0;
-        y += 56.0;
+        y += 56.0 + 10.0;
+        if (cc->audio_app_count > 0) {
+            int n_apps = cc->audio_app_count > 4 ? 4 : cc->audio_app_count;
+            y += 20.0 + n_apps * 44.0 + 6.0;
+        }
         y += 22.0 + (cc->audio_output_count > 0 ? (cc->audio_output_count > 4 ? 4 : cc->audio_output_count) * 32.0 : 32.0);
         y += 22.0 + (cc->audio_input_count > 0 ? (cc->audio_input_count > 3 ? 3 : cc->audio_input_count) * 32.0 : 32.0);
         y += 42.0;
@@ -896,6 +906,53 @@ list_sound:
             json_object_put(root);
         }
     }
+
+    char inputs_buf[32768] = {0};
+    if (run_cmd_capture("pactl -f json list sink-inputs 2>/dev/null", inputs_buf, sizeof(inputs_buf)) > 0) {
+        struct json_object *root = json_tokener_parse(inputs_buf);
+        if (root && json_object_is_type(root, json_type_array)) {
+            int len = json_object_array_length(root);
+            for (int i = 0; i < len && snap->audio_app_count < 8; i++) {
+                struct json_object *obj = json_object_array_get_idx(root, i);
+                struct json_object *jidx = NULL, *jmute = NULL, *jvol = NULL, *jprops = NULL;
+                if (!json_object_object_get_ex(obj, "index", &jidx)) continue;
+                int s_idx = json_object_get_int(jidx);
+                bool s_mute = json_object_object_get_ex(obj, "mute", &jmute) ? json_object_get_boolean(jmute) : false;
+
+                int pct = 100;
+                if (json_object_object_get_ex(obj, "volume", &jvol) && json_object_is_type(jvol, json_type_object)) {
+                    json_object_object_foreach(jvol, ch_key, ch_val) {
+                        (void)ch_key;
+                        struct json_object *jpct = NULL;
+                        if (ch_val && json_object_object_get_ex(ch_val, "value_percent", &jpct)) {
+                            const char *ps = json_object_get_string(jpct);
+                            if (ps) pct = atoi(ps);
+                            break;
+                        }
+                    }
+                }
+                if (pct < 0) pct = 0;
+                if (pct > 100) pct = 100;
+
+                const char *app_name = NULL;
+                if (json_object_object_get_ex(obj, "properties", &jprops) && json_object_is_type(jprops, json_type_object)) {
+                    struct json_object *jn = NULL;
+                    if (json_object_object_get_ex(jprops, "application.name", &jn)) app_name = json_object_get_string(jn);
+                    if ((!app_name || !*app_name) && json_object_object_get_ex(jprops, "node.name", &jn)) app_name = json_object_get_string(jn);
+                    if ((!app_name || !*app_name) && json_object_object_get_ex(jprops, "application.process.binary", &jn)) app_name = json_object_get_string(jn);
+                }
+                if (!app_name || !*app_name) app_name = "Application";
+
+                cc_audio_app_t *a = &snap->audio_apps[snap->audio_app_count];
+                a->index = s_idx;
+                snprintf(a->name, sizeof(a->name), "%s", app_name);
+                a->volume = pct / 100.0;
+                a->muted = s_mute;
+                snap->audio_app_count++;
+            }
+            json_object_put(root);
+        }
+    }
 }
 
 static void probe_worker_now_playing(cc_probe_snapshot_t *snap) {
@@ -1245,6 +1302,20 @@ static int cc_probe_event_handler(int fd, uint32_t mask, void *data) {
             memcpy(cc->audio_outputs, snap.audio_outputs, sizeof(cc->audio_outputs));
             cc->audio_input_count = snap.audio_input_count;
             memcpy(cc->audio_inputs, snap.audio_inputs, sizeof(cc->audio_inputs));
+            int drag_id = (cc->sub_dragging_app_idx >= 0 && cc->sub_dragging_app_idx < cc->audio_app_count)
+                ? cc->audio_apps[cc->sub_dragging_app_idx].index : -1;
+            double drag_vol = (drag_id >= 0) ? cc->audio_apps[cc->sub_dragging_app_idx].volume : 0.0;
+            cc->audio_app_count = snap.audio_app_count;
+            memcpy(cc->audio_apps, snap.audio_apps, sizeof(cc->audio_apps));
+            if (drag_id >= 0) {
+                for (int i = 0; i < cc->audio_app_count; i++) {
+                    if (cc->audio_apps[i].index == drag_id) {
+                        cc->audio_apps[i].volume = drag_vol;
+                        cc->sub_dragging_app_idx = i;
+                        break;
+                    }
+                }
+            }
         }
 
         if (cc->active) {
@@ -1993,6 +2064,8 @@ aurade_control_center_t *control_center_create(aurade_server_t *server) {
     cc->wifi_ssid[0] = '\0';
     cc->bluetooth_device[0] = '\0';
     cc->np_available = playerctl_available();
+    cc->sub_dragging_app_idx = -1;
+    cc->sub_hover_app_mute = -1;
 
     // Fast direct sysfs read for initial brightness
     read_sysfs_brightness(&cc->brightness);
@@ -2194,6 +2267,8 @@ void control_center_end(aurade_control_center_t *cc, bool opened) {
         cc->wifi_status_msg[0] = '\0';
         cc->bt_status_msg[0] = '\0';
         cc->sub_dragging_slider = false;
+        cc->sub_dragging_app_idx = -1;
+        cc->sub_hover_app_mute = -1;
         cc->sub_hover_row = -1;
         cc->anim_panel_h = cc_layout(cc).panel_h;
         cc->dirty_slider = 0;
@@ -2634,7 +2709,7 @@ static void nvg_cc_draw_main(NVGcontext *vg, const cc_layout_t *L, const cc_them
         nvgBeginPath(vg);
         nvgRoundedRect(vg, (float)art.x, (float)art.y, (float)art.w, (float)art.h, 9.0f);
         nvgFillPaint(vg, nvgLinearGradient(vg, (float)art.x, (float)art.y, (float)(art.x + art.w), (float)(art.y + art.h),
-                                           nvgRGBAf(0.30f, 0.62f, 0.99f, 1.0f), nvgRGBAf(0.58f, 0.24f, 0.72f, 1.0f)));
+                                           nvg_cc_col(t->focus_top), nvg_cc_col(t->focus_bottom)));
         nvgFill(vg);
         nvg_cc_icon(vg, CC_ICON_NOTE, (float)(art.x + art.w * 0.5), (float)(art.y + art.h * 0.5), 18.0f, cc_rgba(1.0, 1.0, 1.0, 0.95));
 
@@ -3043,6 +3118,71 @@ static void nvg_cc_draw_sound_page(NVGcontext *vg, const cc_theme_t *t, aurade_c
                   (float)(CC_PAD + CC_CONTENT_W - 14.0), (float)(cur_y + card_h * 0.5), true, true);
     cur_y += card_h + 10.0;
 
+    if (cc->audio_app_count > 0) {
+        nvg_draw_text(vg, "APPLICATIONS", 10.0f, true, (float)t->text_faint.r, (float)t->text_faint.g, (float)t->text_faint.b, (float)t->text_faint.a,
+                      (float)(CC_PAD + 4.0), (float)(cur_y + 8.0), false, true);
+        cur_y += 20.0;
+        for (int i = 0; i < cc->audio_app_count && i < 4; i++) {
+            cc_audio_app_t *app = &cc->audio_apps[i];
+            double rh = 40.0;
+            cc_rect_t acard = {CC_PAD, cur_y, CC_CONTENT_W, rh};
+            nvg_cc_card(vg, acard, t->card, t->card_border);
+
+            // Top row: app name + volume %
+            nvg_draw_text_clamped(vg, app->name, 11.5f, true,
+                                  (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                                  (float)(CC_PAD + 10.0), (float)(cur_y + 12.0), (float)(CC_CONTENT_W - 62.0));
+            char avs[16];
+            if (app->muted) snprintf(avs, sizeof(avs), "Muted");
+            else snprintf(avs, sizeof(avs), "%d%%", (int)lround(app->volume * 100.0));
+            nvg_draw_text(vg, avs, 10.5f, false, (float)t->text_dim.r, (float)t->text_dim.g, (float)t->text_dim.b, (float)t->text_dim.a,
+                          (float)(CC_PAD + CC_CONTENT_W - 22.0), (float)(cur_y + 12.0), true, true);
+
+            // Bottom row: mute icon + slider track
+            app->mute_rect = (cc_sub_rect_t){CC_PAD + 6.0, cur_y + 20.0, 20.0, 18.0};
+            if (cc->sub_hover_app_mute == i) {
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, (float)app->mute_rect.x, (float)app->mute_rect.y,
+                               (float)app->mute_rect.w, (float)app->mute_rect.h, 5.0f);
+                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f));
+                nvgFill(vg);
+            }
+            nvg_draw_speaker_icon(vg, (float)(app->mute_rect.x + 10.0), (float)(app->mute_rect.y + 9.0),
+                                  11.5f, nvgRGBAf((float)t->text.r, (float)t->text.g, (float)t->text.b,
+                                                  app->muted ? 0.38f : 0.90f));
+
+            double sx = CC_PAD + 30.0;
+            double sw = CC_CONTENT_W - 42.0;
+            double sy = cur_y + 25.0;
+            double sh = 8.0;
+            // Generous vertical hit-box for easy dragging
+            app->slider_rect = (cc_sub_rect_t){sx, cur_y + 20.0, sw, 18.0};
+
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, (float)sx, (float)sy, (float)sw, (float)sh, 4.0f);
+            nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.16f));
+            nvgFill(vg);
+
+            double ap = app->muted ? 0.0 : app->volume;
+            if (ap < 0.0) ap = 0.0;
+            if (ap > 1.0) ap = 1.0;
+            if (ap > 0.01) {
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, (float)sx, (float)sy, (float)(sw * ap), (float)sh, 4.0f);
+                nvgFillColor(vg, nvg_cc_col(t->accent));
+                nvgFill(vg);
+            }
+            // Small crisp thumb
+            nvgBeginPath(vg);
+            nvgCircle(vg, (float)(sx + sw * ap), (float)(sy + sh * 0.5), 5.0f);
+            nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.96f));
+            nvgFill(vg);
+
+            cur_y += 44.0;
+        }
+        cur_y += 6.0;
+    }
+
     nvg_draw_text(vg, "OUTPUT", 10.0f, true, (float)t->text_faint.r, (float)t->text_faint.g, (float)t->text_faint.b, (float)t->text_faint.a,
                   (float)(CC_PAD + 4.0), (float)(cur_y + 8.0), false, true);
     cur_y += 18.0;
@@ -3379,6 +3519,31 @@ static bool cc_handle_subpage_click(aurade_control_center_t *cc, double px, doub
             control_center_render(cc);
             return true;
         }
+        for (int i = 0; i < cc->audio_app_count && i < 4; i++) {
+            cc_audio_app_t *app = &cc->audio_apps[i];
+            if (cc_sub_hit(px, py, app->mute_rect)) {
+                app->muted = !app->muted;
+                char cmd[128];
+                snprintf(cmd, sizeof(cmd), "pactl set-sink-input-mute %d %d", app->index, app->muted ? 1 : 0);
+                run_cmd_async(cmd);
+                control_center_render(cc);
+                return true;
+            }
+            if (cc_sub_hit(px, py, app->slider_rect)) {
+                cc->sub_dragging_app_idx = i;
+                double p = (px - app->slider_rect.x) / app->slider_rect.w;
+                if (p < 0.0) p = 0.0;
+                if (p > 1.0) p = 1.0;
+                app->volume = p;
+                app->muted = false;
+                char cmd[128];
+                snprintf(cmd, sizeof(cmd), "pactl set-sink-input-mute %d 0 && pactl set-sink-input-volume %d %d%%",
+                         app->index, app->index, (int)lround(p * 100.0));
+                run_cmd_async(cmd);
+                control_center_render(cc);
+                return true;
+            }
+        }
         for (int i = 0; i < cc->audio_output_count && i < 4; i++) {
             if (py >= cc->audio_outputs[i].y && py <= cc->audio_outputs[i].y + cc->audio_outputs[i].h) {
                 char cmd[256];
@@ -3422,8 +3587,30 @@ static void cc_handle_subpage_motion(aurade_control_center_t *cc, double px, dou
         return;
     }
 
+    if (cc->sub_dragging_app_idx >= 0 && cc->sub_dragging_app_idx < cc->audio_app_count &&
+        cc->current_page == CC_PAGE_SOUND) {
+        cc_audio_app_t *app = &cc->audio_apps[cc->sub_dragging_app_idx];
+        double p = (px - app->slider_rect.x) / app->slider_rect.w;
+        if (p < 0.0) p = 0.0;
+        if (p > 1.0) p = 1.0;
+        if (fabs(app->volume - p) < 0.002) return;
+        app->volume = p;
+        app->muted = false;
+        uint64_t now = cc_now_ms();
+        if (now - cc->last_drag_apply_ms >= 45) {
+            cc->last_drag_apply_ms = now;
+            char cmd[128];
+            snprintf(cmd, sizeof(cmd), "pactl set-sink-input-volume %d %d%%",
+                     app->index, (int)lround(p * 100.0));
+            run_cmd_async(cmd);
+        }
+        cc_request_render(cc);
+        return;
+    }
+
     int old_row = cc->sub_hover_row;
     int old_codec_hover = cc->bt_codec_hover;
+    int old_app_mute = cc->sub_hover_app_mute;
     bool old_back = cc->sub_hover_back;
     bool old_toggle = cc->sub_hover_toggle;
     bool old_scan = cc->sub_hover_scan;
@@ -3434,6 +3621,7 @@ static void cc_handle_subpage_motion(aurade_control_center_t *cc, double px, dou
 
     cc->sub_hover_row = -1;
     cc->bt_codec_hover = -1;
+    cc->sub_hover_app_mute = -1;
     cc->sub_hover_back = cc_sub_hit(px, py, cc->sub_back_rect);
     cc->sub_hover_toggle = cc_sub_hit(px, py, cc->sub_toggle_rect);
     cc->sub_hover_scan = cc_sub_hit(px, py, cc->sub_scan_rect);
@@ -3475,6 +3663,12 @@ static void cc_handle_subpage_motion(aurade_control_center_t *cc, double px, dou
         }
     } else if (cc->current_page == CC_PAGE_SOUND) {
         cc->sub_hover_mute = cc_sub_hit(px, py, cc->sound_sub_mute_rect);
+        for (int i = 0; i < cc->audio_app_count && i < 4; i++) {
+            if (cc_sub_hit(px, py, cc->audio_apps[i].mute_rect)) {
+                cc->sub_hover_app_mute = i;
+                break;
+            }
+        }
         if (in_panel_x) {
             for (int i = 0; i < cc->audio_output_count && i < 4; i++) {
                 if (py >= cc->audio_outputs[i].y && py <= cc->audio_outputs[i].y + cc->audio_outputs[i].h) {
@@ -3493,7 +3687,8 @@ static void cc_handle_subpage_motion(aurade_control_center_t *cc, double px, dou
         }
     }
 
-    if (old_row != cc->sub_hover_row || old_codec_hover != cc->bt_codec_hover || old_back != cc->sub_hover_back ||
+    if (old_row != cc->sub_hover_row || old_codec_hover != cc->bt_codec_hover ||
+        old_app_mute != cc->sub_hover_app_mute || old_back != cc->sub_hover_back ||
         old_toggle != cc->sub_hover_toggle || old_scan != cc->sub_hover_scan ||
         old_settings != cc->sub_hover_settings || old_cancel != cc->sub_hover_cancel ||
         old_connect != cc->sub_hover_connect || old_mute != cc->sub_hover_mute) {
@@ -3697,6 +3892,18 @@ void control_center_handle_release(aurade_control_center_t *cc, double x, double
         control_center_render(cc);
         return;
     }
+
+    if (cc->sub_dragging_app_idx >= 0 && cc->sub_dragging_app_idx < cc->audio_app_count) {
+        cc_audio_app_t *app = &cc->audio_apps[cc->sub_dragging_app_idx];
+        char cmd[128];
+        snprintf(cmd, sizeof(cmd), "pactl set-sink-input-volume %d %d%%",
+                 app->index, (int)lround(app->volume * 100.0));
+        run_cmd_async(cmd);
+        cc->sub_dragging_app_idx = -1;
+        control_center_render(cc);
+        return;
+    }
+    cc->sub_dragging_app_idx = -1;
 
     if (cc->dragging == 1) {
         double px = 0.0;

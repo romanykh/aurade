@@ -60,7 +60,9 @@ static void wallpaper_render(aurade_wallpaper_t *wp) {
     }
     wp->custom_image = false;
     if (path && access(path, R_OK) == 0) {
-        wp->image = aura_image_from_file(path, 0, 0);
+        int max_dim = (w > h ? w : h);
+        if (max_dim < 1080) max_dim = 1080;
+        wp->image = aura_image_from_file(path, max_dim, max_dim);
         if (wp->image) {
             wp->custom_image = true;
         }

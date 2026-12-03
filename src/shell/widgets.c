@@ -75,6 +75,8 @@ struct aurade_widgets {
     // Quick Notes state
     char notes_text[2048];
     int notes_len;
+    int notes_cursor;
+    int notes_scroll_line;
     bool notes_focused;
     int notes_widget_idx;
     time_t notes_saved_until;
@@ -179,10 +181,17 @@ static int widget_width_for_cfg(const aurade_config_t *cfg, int idx) {
     return WIDGET_SMALL_W;
 }
 
-static void notes_default_path(char *out, size_t cap) {
+static void notes_ensure_dir(char *dir_out, size_t cap) {
     const char *home = getenv("HOME");
-    if (!home) home = "/tmp";
-    snprintf(out, cap, "%s/.config/aurade/quick_note.txt", home);
+    if (!home || !home[0]) home = "/tmp";
+    snprintf(dir_out, cap, "%s/notes", home);
+    mkdir(dir_out, 0755);
+}
+
+static void notes_default_path(char *out, size_t cap) {
+    char dir[480];
+    notes_ensure_dir(dir, sizeof(dir));
+    snprintf(out, cap, "%s/quick_note.txt", dir);
 }
 
 static void notes_load(aurade_widgets_t *w, const char *custom_path) {
@@ -193,15 +202,28 @@ static void notes_load(aurade_widgets_t *w, const char *custom_path) {
         notes_default_path(path, sizeof(path));
     }
     FILE *f = fopen(path, "r");
+    if (!f && (!custom_path || !*custom_path)) {
+        // Fallback: migrate legacy quick_note.txt if present
+        const char *home = getenv("HOME");
+        if (home && home[0]) {
+            char legacy[512];
+            snprintf(legacy, sizeof(legacy), "%s/.config/aurade/quick_note.txt", home);
+            f = fopen(legacy, "r");
+        }
+    }
     if (!f) {
-        snprintf(w->notes_text, sizeof(w->notes_text), "Click to type a quick note...\nPress Save .txt to export.");
-        w->notes_len = (int)strlen(w->notes_text);
+        w->notes_text[0] = '\0';
+        w->notes_len = 0;
+        w->notes_cursor = 0;
+        w->notes_scroll_line = 0;
         return;
     }
     size_t n = fread(w->notes_text, 1, sizeof(w->notes_text) - 1, f);
     fclose(f);
     w->notes_text[n] = '\0';
     w->notes_len = (int)n;
+    w->notes_cursor = w->notes_len;
+    w->notes_scroll_line = 0;
 }
 
 static void notes_save_internal(const aurade_widgets_t *w, const char *custom_path) {
@@ -218,26 +240,25 @@ static void notes_save_internal(const aurade_widgets_t *w, const char *custom_pa
 }
 
 static void notes_export_desktop_txt(aurade_widgets_t *w) {
-    const char *home = getenv("HOME");
-    if (!home) home = "/tmp";
-    char desk_dir[512];
-    snprintf(desk_dir, sizeof(desk_dir), "%s/Desktop", home);
-    mkdir(desk_dir, 0755);
+    char notes_dir[480];
+    notes_ensure_dir(notes_dir, sizeof(notes_dir));
 
     time_t now = time(NULL);
     struct tm tm_now;
     localtime_r(&now, &tm_now);
     char fname[128], full[640];
     strftime(fname, sizeof(fname), "Note_%Y-%m-%d_%H-%M-%S.txt", &tm_now);
-    snprintf(full, sizeof(full), "%s/%s", desk_dir, fname);
+    snprintf(full, sizeof(full), "%s/%s", notes_dir, fname);
 
     FILE *f = fopen(full, "w");
     if (f) {
         fwrite(w->notes_text, 1, (size_t)w->notes_len, f);
         fclose(f);
         w->notes_saved_until = now + 3;
-        snprintf(w->notes_saved_label, sizeof(w->notes_saved_label), "Saved to Desktop");
+        snprintf(w->notes_saved_label, sizeof(w->notes_saved_label), "Saved to ~/notes");
     }
+    // Also update quick_note.txt in ~/notes
+    notes_save_internal(w, NULL);
 }
 
 /* ---- Background Battery & Bluetooth Headphones Probing ---- */
@@ -504,7 +525,9 @@ static void draw_widget_glass_bg(NVGcontext *vg, int w, int h, bool dark,
     if (focused) {
         nvgBeginPath(vg);
         nvgRoundedRect(vg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, (float)WIDGET_RADIUS);
-        nvgStrokeColor(vg, nvgRGBAf(0.28f, 0.62f, 1.0f, 0.85f));
+        float ar, ag, ab;
+        nvg_get_accent_color(&ar, &ag, &ab);
+        nvgStrokeColor(vg, nvgRGBAf(ar, ag, ab, 0.85f));
         nvgStrokeWidth(vg, 2.0f);
         nvgStroke(vg);
     } else if (hovered) {
@@ -609,16 +632,16 @@ static void render_batteries_widget(aurade_widgets_t *w, NVGcontext *vg, int ww,
             nvgBeginPath(vg);
             nvgArc(vg, cx, cy, ring_r, (float)(-M_PI / 2.0),
                    (float)(-M_PI / 2.0 + frac * 2.0 * M_PI), NVG_CW);
+            float bar_ar, bar_ag, bar_ab;
+            nvg_get_accent_color(&bar_ar, &bar_ag, &bar_ab);
             if (devs[i].charging) {
-                nvgStrokeColor(vg, nvgRGBAf(0.22f, 0.85f, 0.45f, 0.96f));
+                nvgStrokeColor(vg, nvgRGBAf(bar_ar, bar_ag, bar_ab, 0.96f));
             } else if (devs[i].percent <= 15) {
                 nvgStrokeColor(vg, nvgRGBAf(1.0f, 0.28f, 0.24f, 0.96f));
             } else if (devs[i].percent <= 30) {
                 nvgStrokeColor(vg, nvgRGBAf(1.0f, 0.65f, 0.08f, 0.96f));
-            } else if (dark) {
-                nvgStrokeColor(vg, nvgRGBAf(0.30f, 0.86f, 0.52f, 0.95f));
             } else {
-                nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.95f));
+                nvgStrokeColor(vg, nvgRGBAf(bar_ar, bar_ag, bar_ab, 0.95f));
             }
             nvgStrokeWidth(vg, 5.5f);
             nvgLineCap(vg, NVG_ROUND);
@@ -628,7 +651,8 @@ static void render_batteries_widget(aurade_widgets_t *w, NVGcontext *vg, int ww,
             draw_device_glyph(vg, devs[i].kind, cx, cy, dark);
 
             if (devs[i].charging) {
-                // Tiny lightning bolt at top of ring
+                // Tiny lightning bolt at top of ring with 1px black outline
+                nvgSave(vg);
                 nvgBeginPath(vg);
                 nvgMoveTo(vg, cx + 1.5f, cy - ring_r - 5.0f);
                 nvgLineTo(vg, cx - 2.5f, cy - ring_r + 1.0f);
@@ -637,8 +661,13 @@ static void render_batteries_widget(aurade_widgets_t *w, NVGcontext *vg, int ww,
                 nvgLineTo(vg, cx + 3.0f, cy - ring_r - 0.5f);
                 nvgLineTo(vg, cx + 0.2f, cy - ring_r - 0.5f);
                 nvgClosePath(vg);
-                nvgFillColor(vg, nvgRGBAf(0.25f, 0.92f, 0.50f, 1.0f));
+                nvgLineJoin(vg, NVG_ROUND);
+                nvgStrokeColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.95f));
+                nvgStrokeWidth(vg, 2.0f);
+                nvgStroke(vg);
+                nvgFillColor(vg, nvgRGBAf(bar_ar, bar_ag, bar_ab, 1.0f));
                 nvgFill(vg);
+                nvgRestore(vg);
             }
 
             char pct_str[16];
@@ -660,8 +689,10 @@ static void render_calendar_widget(NVGcontext *vg, int ww, int wh, bool dark) {
         "JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE",
         "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"
     };
+    float car, cag, cab;
+    nvg_get_accent_color(&car, &cag, &cab);
     draw_text_nvg(vg, MONTHS[tmv.tm_mon % 12], 11.5f, true,
-                  1.0f, dark ? 0.36f : 0.96f, dark ? 0.34f : 0.96f, 0.96f,
+                  car, cag, cab, 0.98f,
                   16.0f, 14.0f, (float)ww - 32.0f, W_ALIGN_LEFT, 1, !dark);
 
     static const char *DOW[] = { "S", "M", "T", "W", "T", "F", "S" };
@@ -698,8 +729,7 @@ static void render_calendar_widget(NVGcontext *vg, int ww, int wh, bool dark) {
         if (today) {
             nvgBeginPath(vg);
             nvgCircle(vg, dx + cw * 0.5f, dy + 6.5f, 9.0f);
-            if (dark) nvgFillColor(vg, nvgRGBAf(1.0f, 0.27f, 0.23f, 0.96f));
-            else nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.95f));
+            nvgFillColor(vg, nvgRGBAf(car, cag, cab, 0.96f));
             nvgFill(vg);
         }
 
@@ -774,7 +804,9 @@ static void render_clock_widget(NVGcontext *vg, int ww, int wh, bool dark) {
     nvgStroke(vg);
 
     // Second
-    NVGcolor sec_col = nvgRGBAf(1.0f, 0.55f, 0.08f, 0.98f);
+    float sar, sag, sab;
+    nvg_get_accent_color(&sar, &sag, &sab);
+    NVGcolor sec_col = nvgRGBAf(sar, sag, sab, 0.98f);
     nvgBeginPath(vg);
     nvgMoveTo(vg, cx - (float)cos(sec_ang) * r * 0.16f, cy - (float)sin(sec_ang) * r * 0.16f);
     nvgLineTo(vg, cx + (float)cos(sec_ang) * r * 0.82f, cy + (float)sin(sec_ang) * r * 0.82f);
@@ -791,47 +823,233 @@ static void render_clock_widget(NVGcontext *vg, int ww, int wh, bool dark) {
 }
 
 static void render_notes_widget(aurade_widgets_t *w, NVGcontext *vg, int ww, int wh, bool dark) {
-    // Header bar with yellow Notes accent
+    float nar, nag, nab;
+    nvg_get_accent_color(&nar, &nag, &nab);
+    float fww = (float)ww, fwh = (float)wh;
+    float hdr_h = 44.0f;
+
+    // 1. Subtle accent-tinted frosted header band
     nvgBeginPath(vg);
-    nvgRoundedRect(vg, 14.0f, 14.0f, 18.0f, 18.0f, 5.0f);
-    nvgFillColor(vg, nvgRGBAf(1.0f, 0.80f, 0.12f, 0.95f));
+    nvgRoundedRectVarying(vg, 1.0f, 1.0f, fww - 2.0f, hdr_h - 1.0f,
+                          (float)WIDGET_RADIUS - 1.0f, (float)WIDGET_RADIUS - 1.0f, 0.0f, 0.0f);
+    nvgFillPaint(vg, nvgLinearGradient(vg, 0.0f, 0.0f, 0.0f, hdr_h,
+                                       nvgRGBAf(nar, nag, nab, dark ? 0.24f : 0.20f),
+                                       nvgRGBAf(nar, nag, nab, dark ? 0.06f : 0.05f)));
     nvgFill(vg);
 
-    draw_text_nvg(vg, "Quick Notes", 13.0f, true, 1.0f, 1.0f, 1.0f, 0.96f,
-                  38.0f, 14.0f, (float)ww - 130.0f, W_ALIGN_LEFT, 1, true);
+    // 2. Accent notepad icon badge (22x22) with vector lines glyph
+    float ix = 14.0f, iy = 11.0f, isz = 22.0f;
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, ix, iy, isz, isz, 6.0f);
+    nvgFillPaint(vg, nvgLinearGradient(vg, ix, iy, ix, iy + isz,
+                                       nvgRGBAf(fminf(1.0f, nar * 1.15f + 0.08f),
+                                                fminf(1.0f, nag * 1.15f + 0.08f),
+                                                fminf(1.0f, nab * 1.15f + 0.08f), 0.98f),
+                                       nvgRGBAf(nar * 0.78f, nag * 0.78f, nab * 0.78f, 0.98f)));
+    nvgFill(vg);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, ix + 0.5f, iy + 0.5f, isz - 1.0f, isz - 1.0f, 5.5f);
+    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.30f));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
 
-    // "Save .txt" pill button in top-right
+    // Crisp mini notepad glyph inside badge
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, ix + 5.0f, iy + 5.5f, isz - 10.0f, 2.2f, 1.0f);
+    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.95f));
+    nvgFill(vg);
+    for (int ln = 0; ln < 3; ln++) {
+        float ly = iy + 10.2f + ln * 3.1f;
+        float lw = (ln == 2) ? (isz - 13.5f) : (isz - 10.0f);
+        nvgBeginPath(vg);
+        nvgMoveTo(vg, ix + 5.0f, ly);
+        nvgLineTo(vg, ix + 5.0f + lw, ly);
+        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.90f));
+        nvgStrokeWidth(vg, 1.3f);
+        nvgLineCap(vg, NVG_ROUND);
+        nvgStroke(vg);
+    }
+
+    // 3. Header title
+    nvg_draw_text_shadowed(vg, "Quick Notes", 13.5f, true, 1.0f, 1.0f, 1.0f, 0.96f, 0.35f,
+                           44.0f, hdr_h * 0.5f, false, true);
+
+    // 4. "Save .txt" pill button in top-right (perfectly centered)
     time_t now = time(NULL);
     bool show_saved = (now <= w->notes_saved_until);
-    float bx = (float)ww - 84.0f, by = 11.0f, bw = 70.0f, bh = 22.0f;
+    float bx = fww - 84.0f, by = 11.0f, bw = 70.0f, bh = 22.0f;
     nvgBeginPath(vg);
     nvgRoundedRect(vg, bx, by, bw, bh, 11.0f);
-    if (show_saved) nvgFillColor(vg, nvgRGBAf(0.20f, 0.78f, 0.42f, 0.85f));
-    else nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, dark ? 0.18f : 0.30f));
-    nvgFill(vg);
-    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, dark ? 0.24f : 0.55f));
-    nvgStrokeWidth(vg, 1.0f);
-    nvgStroke(vg);
-
-    draw_text_nvg(vg, show_saved ? "Saved!" : "Save .txt", 10.5f, true,
-                  1.0f, 1.0f, 1.0f, 0.96f, bx, by + 4.0f, bw, W_ALIGN_CENTER, 1, false);
-
-    // Subtle divider
-    nvgBeginPath(vg);
-    nvgMoveTo(vg, 14.0f, 40.0f);
-    nvgLineTo(vg, (float)ww - 14.0f, 40.0f);
-    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, dark ? 0.12f : 0.24f));
-    nvgStrokeWidth(vg, 1.0f);
-    nvgStroke(vg);
-
-    char display[2060];
-    if (w->notes_focused) {
-        snprintf(display, sizeof(display), "%s|", w->notes_text);
+    if (show_saved) {
+        nvgFillColor(vg, nvgRGBAf(nar, nag, nab, 0.92f));
     } else {
-        snprintf(display, sizeof(display), "%s", w->notes_text);
+        nvgFillColor(vg, nvgRGBAf(nar, nag, nab, dark ? 0.24f : 0.22f));
     }
-    draw_text_nvg(vg, display, 12.0f, false, 1.0f, 1.0f, 1.0f, 0.94f,
-                  16.0f, 48.0f, (float)ww - 32.0f, W_ALIGN_LEFT, (wh - 60) / 17, true);
+    nvgFill(vg);
+    nvgStrokeColor(vg, show_saved
+        ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.35f)
+        : nvgRGBAf(fminf(1.0f, nar * 0.65f + 0.35f),
+                   fminf(1.0f, nag * 0.65f + 0.35f),
+                   fminf(1.0f, nab * 0.65f + 0.35f), 0.42f));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
+
+    nvg_draw_text(vg, show_saved ? "Saved ✓" : "Save .txt", 10.5f, true,
+                  1.0f, 1.0f, 1.0f, 0.96f, bx + bw * 0.5f, by + bh * 0.5f, true, true);
+
+    // 5. Crisp accent-tinted header separator
+    nvgBeginPath(vg);
+    nvgMoveTo(vg, 12.0f, hdr_h);
+    nvgLineTo(vg, fww - 12.0f, hdr_h);
+    nvgStrokeColor(vg, nvgRGBAf(nar * 0.5f + 0.5f, nag * 0.5f + 0.5f, nab * 0.5f + 0.5f, dark ? 0.22f : 0.30f));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
+
+    // 6. Exact line layout (nvgTextBreakLines) + baseline-aligned ruled lines + auto-scroll
+    float body_x = 16.0f;
+    float body_w = fww - 34.0f;
+    float body_top = hdr_h + 6.0f;
+    float footer_y = fwh - 22.0f;
+    float line_h = 18.0f;
+    int visible_lines = (int)((footer_y - body_top) / line_h);
+    if (visible_lines < 1) visible_lines = 1;
+
+    if (w->notes_cursor < 0) w->notes_cursor = 0;
+    if (w->notes_cursor > w->notes_len) w->notes_cursor = w->notes_len;
+
+    nvgSave(vg);
+    nvgFontFace(vg, "sans");
+    nvgFontSize(vg, 12.0f);
+    nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_BASELINE);
+
+    NVGtextRow rows[256];
+    int total_rows = 0;
+    if (w->notes_len > 0) {
+        total_rows = nvgTextBreakLines(vg, w->notes_text, w->notes_text + w->notes_len,
+                                       body_w, rows, 255);
+    }
+    if (total_rows == 0 || (w->notes_len > 0 && w->notes_text[w->notes_len - 1] == '\n')) {
+        if (total_rows < 256) {
+            rows[total_rows].start = w->notes_text + w->notes_len;
+            rows[total_rows].end   = w->notes_text + w->notes_len;
+            rows[total_rows].next  = w->notes_text + w->notes_len;
+            rows[total_rows].width = 0.0f;
+            total_rows++;
+        }
+    }
+
+    // Locate which visual row contains notes_cursor
+    const char *cur_ptr = w->notes_text + w->notes_cursor;
+    int cursor_row = total_rows - 1;
+    for (int r = 0; r < total_rows; r++) {
+        bool is_last = (r == total_rows - 1);
+        const char *row_limit = is_last ? (w->notes_text + w->notes_len) : rows[r + 1].start;
+        if (cur_ptr >= rows[r].start && (cur_ptr < row_limit || is_last)) {
+            cursor_row = r;
+            break;
+        }
+    }
+
+    // Keep cursor row inside visible viewport
+    if (cursor_row < w->notes_scroll_line) {
+        w->notes_scroll_line = cursor_row;
+    } else if (cursor_row >= w->notes_scroll_line + visible_lines) {
+        w->notes_scroll_line = cursor_row - visible_lines + 1;
+    }
+    int max_scroll = total_rows - visible_lines;
+    if (max_scroll < 0) max_scroll = 0;
+    if (w->notes_scroll_line > max_scroll) w->notes_scroll_line = max_scroll;
+    if (w->notes_scroll_line < 0) w->notes_scroll_line = 0;
+
+    // Draw ruled lines aligned directly under each text baseline
+    for (int i = 0; i < visible_lines; i++) {
+        float base_y = body_top + (float)(i + 1) * line_h - 4.0f;
+        float rule_y = base_y + 3.5f;
+        nvgBeginPath(vg);
+        nvgMoveTo(vg, body_x, rule_y);
+        nvgLineTo(vg, fww - 16.0f, rule_y);
+        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, dark ? 0.065f : 0.11f));
+        nvgStrokeWidth(vg, 1.0f);
+        nvgStroke(vg);
+    }
+
+    // 7. Draw visible text lines (or placeholder) + crisp accent vertical caret
+    if (w->notes_len == 0 && !w->notes_focused) {
+        float base_y = body_top + line_h - 4.0f;
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.38f));
+        nvgText(vg, body_x, base_y, "Click to write a note…", NULL);
+    } else {
+        for (int i = 0; i < visible_lines; i++) {
+            int r = w->notes_scroll_line + i;
+            if (r >= total_rows) break;
+            float base_y = body_top + (float)(i + 1) * line_h - 4.0f;
+            if (rows[r].end > rows[r].start) {
+                nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.28f));
+                nvgText(vg, body_x, base_y + 1.0f, rows[r].start, rows[r].end);
+                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.94f));
+                nvgText(vg, body_x, base_y, rows[r].start, rows[r].end);
+            }
+            if (w->notes_focused && r == cursor_row) {
+                const char *seg_end = cur_ptr;
+                if (seg_end > rows[r].end) seg_end = rows[r].end;
+                if (seg_end < rows[r].start) seg_end = rows[r].start;
+                float cx = body_x;
+                if (seg_end > rows[r].start) {
+                    cx += nvgTextBounds(vg, 0.0f, 0.0f, rows[r].start, seg_end, NULL);
+                }
+                if (cx > body_x + body_w) cx = body_x + body_w;
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, cx, base_y - 11.5f, 1.6f, 13.5f, 0.8f);
+                nvgFillColor(vg, nvgRGBAf(fminf(1.0f, nar * 0.75f + 0.25f),
+                                          fminf(1.0f, nag * 0.75f + 0.25f),
+                                          fminf(1.0f, nab * 0.75f + 0.25f), 0.98f));
+                nvgFill(vg);
+            }
+        }
+    }
+
+    // Mini vertical scrollbar when note exceeds viewport height
+    if (total_rows > visible_lines) {
+        float track_h = (float)visible_lines * line_h - 4.0f;
+        float track_y = body_top + 2.0f;
+        float thumb_h = fmaxf(16.0f, track_h * ((float)visible_lines / (float)total_rows));
+        float frac = (max_scroll > 0) ? ((float)w->notes_scroll_line / (float)max_scroll) : 0.0f;
+        float thumb_y = track_y + frac * (track_h - thumb_h);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, fww - 9.0f, thumb_y, 3.0f, thumb_h, 1.5f);
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.28f));
+        nvgFill(vg);
+    }
+    nvgRestore(vg);
+
+    // 8. Subtle bottom status strip (~/notes path + edit/char status)
+    float fy = fwh - 13.0f;
+    if (show_saved) {
+        nvg_draw_text(vg, w->notes_saved_label[0] ? w->notes_saved_label : "Saved to ~/notes",
+                      9.5f, true, fminf(1.0f, nar * 0.7f + 0.3f),
+                      fminf(1.0f, nag * 0.7f + 0.3f),
+                      fminf(1.0f, nab * 0.7f + 0.3f), 0.92f,
+                      16.0f, fy, false, true);
+    } else {
+        nvg_draw_text(vg, "~/notes", 9.5f, false, 1.0f, 1.0f, 1.0f, 0.36f,
+                      16.0f, fy, false, true);
+    }
+
+    char right_lbl[32];
+    if (w->notes_focused) {
+        snprintf(right_lbl, sizeof(right_lbl), "Editing · %d", w->notes_len);
+    } else if (w->notes_len > 0) {
+        snprintf(right_lbl, sizeof(right_lbl), "%d chars", w->notes_len);
+    } else {
+        snprintf(right_lbl, sizeof(right_lbl), "Click to edit");
+    }
+    float rw = nvg_text_width(vg, right_lbl, 9.5f, w->notes_focused);
+    nvg_draw_text(vg, right_lbl, 9.5f, w->notes_focused,
+                  w->notes_focused ? fminf(1.0f, nar * 0.7f + 0.3f) : 1.0f,
+                  w->notes_focused ? fminf(1.0f, nag * 0.7f + 0.3f) : 1.0f,
+                  w->notes_focused ? fminf(1.0f, nab * 0.7f + 0.3f) : 1.0f,
+                  w->notes_focused ? 0.90f : 0.36f,
+                  fww - 16.0f - rw, fy, false, true);
 }
 
 static void render_custom_widget(aurade_widgets_t *w, int idx, NVGcontext *vg, int ww, int wh, bool dark) {
@@ -1418,6 +1636,32 @@ bool widgets_handle_button(aurade_widgets_t *w, double lx, double ly,
     return false;
 }
 
+static int notes_utf8_prev(const char *s, int pos) {
+    if (pos <= 0) return 0;
+    int p = pos - 1;
+    while (p > 0 && (((unsigned char)s[p]) & 0xC0) == 0x80) p--;
+    return p;
+}
+
+static int notes_utf8_next(const char *s, int len, int pos) {
+    if (pos >= len) return len;
+    int p = pos + 1;
+    while (p < len && (((unsigned char)s[p]) & 0xC0) == 0x80) p++;
+    return p;
+}
+
+static int notes_line_start(const char *s, int pos) {
+    int p = pos;
+    while (p > 0 && s[p - 1] != '\n') p--;
+    return p;
+}
+
+static int notes_line_end(const char *s, int len, int pos) {
+    int p = pos;
+    while (p < len && s[p] != '\n') p++;
+    return p;
+}
+
 bool widgets_handle_key(aurade_widgets_t *w, xkb_keysym_t sym,
                         struct xkb_state *xkb_state, bool pressed) {
     if (!w || !w->notes_focused || !pressed) return false;
@@ -1427,18 +1671,95 @@ bool widgets_handle_key(aurade_widgets_t *w, xkb_keysym_t sym,
         return false;
     }
 
+    if (w->notes_cursor < 0) w->notes_cursor = 0;
+    if (w->notes_cursor > w->notes_len) w->notes_cursor = w->notes_len;
+
     if (sym == XKB_KEY_Escape) {
         w->notes_focused = false;
         render_slot(w, idx);
         schedule_all_outputs(w->server);
         return true;
     }
+    if (sym == XKB_KEY_Left) {
+        w->notes_cursor = notes_utf8_prev(w->notes_text, w->notes_cursor);
+        render_slot(w, idx);
+        schedule_all_outputs(w->server);
+        return true;
+    }
+    if (sym == XKB_KEY_Right) {
+        w->notes_cursor = notes_utf8_next(w->notes_text, w->notes_len, w->notes_cursor);
+        render_slot(w, idx);
+        schedule_all_outputs(w->server);
+        return true;
+    }
+    if (sym == XKB_KEY_Home) {
+        w->notes_cursor = notes_line_start(w->notes_text, w->notes_cursor);
+        render_slot(w, idx);
+        schedule_all_outputs(w->server);
+        return true;
+    }
+    if (sym == XKB_KEY_End) {
+        w->notes_cursor = notes_line_end(w->notes_text, w->notes_len, w->notes_cursor);
+        render_slot(w, idx);
+        schedule_all_outputs(w->server);
+        return true;
+    }
+    if (sym == XKB_KEY_Up) {
+        int ls = notes_line_start(w->notes_text, w->notes_cursor);
+        if (ls > 0) {
+            int col_chars = 0;
+            for (int p = ls; p < w->notes_cursor; p = notes_utf8_next(w->notes_text, w->notes_len, p)) col_chars++;
+            int prev_end = ls - 1; // '\n'
+            int prev_start = notes_line_start(w->notes_text, prev_end);
+            int p = prev_start;
+            for (int c = 0; c < col_chars && p < prev_end; c++) p = notes_utf8_next(w->notes_text, prev_end, p);
+            w->notes_cursor = p;
+        } else {
+            w->notes_cursor = 0;
+        }
+        render_slot(w, idx);
+        schedule_all_outputs(w->server);
+        return true;
+    }
+    if (sym == XKB_KEY_Down) {
+        int ls = notes_line_start(w->notes_text, w->notes_cursor);
+        int le = notes_line_end(w->notes_text, w->notes_len, w->notes_cursor);
+        if (le < w->notes_len) {
+            int col_chars = 0;
+            for (int p = ls; p < w->notes_cursor; p = notes_utf8_next(w->notes_text, w->notes_len, p)) col_chars++;
+            int next_start = le + 1;
+            int next_end = notes_line_end(w->notes_text, w->notes_len, next_start);
+            int p = next_start;
+            for (int c = 0; c < col_chars && p < next_end; c++) p = notes_utf8_next(w->notes_text, next_end, p);
+            w->notes_cursor = p;
+        } else {
+            w->notes_cursor = w->notes_len;
+        }
+        render_slot(w, idx);
+        schedule_all_outputs(w->server);
+        return true;
+    }
     if (sym == XKB_KEY_BackSpace) {
-        if (w->notes_len > 0) {
-            int l = w->notes_len;
-            do { l--; } while (l > 0 && (((unsigned char)w->notes_text[l]) & 0xC0) == 0x80);
-            w->notes_text[l] = '\0';
-            w->notes_len = l;
+        if (w->notes_cursor > 0) {
+            int prev = notes_utf8_prev(w->notes_text, w->notes_cursor);
+            int del = w->notes_cursor - prev;
+            memmove(w->notes_text + prev, w->notes_text + w->notes_cursor,
+                    (size_t)(w->notes_len - w->notes_cursor + 1));
+            w->notes_len -= del;
+            w->notes_cursor = prev;
+            notes_save_internal(w, w->server->config.widgets[idx].command);
+            render_slot(w, idx);
+            schedule_all_outputs(w->server);
+        }
+        return true;
+    }
+    if (sym == XKB_KEY_Delete) {
+        if (w->notes_cursor < w->notes_len) {
+            int nxt = notes_utf8_next(w->notes_text, w->notes_len, w->notes_cursor);
+            int del = nxt - w->notes_cursor;
+            memmove(w->notes_text + w->notes_cursor, w->notes_text + nxt,
+                    (size_t)(w->notes_len - nxt + 1));
+            w->notes_len -= del;
             notes_save_internal(w, w->server->config.widgets[idx].command);
             render_slot(w, idx);
             schedule_all_outputs(w->server);
@@ -1447,8 +1768,10 @@ bool widgets_handle_key(aurade_widgets_t *w, xkb_keysym_t sym,
     }
     if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
         if (w->notes_len < (int)sizeof(w->notes_text) - 2) {
-            w->notes_text[w->notes_len++] = '\n';
-            w->notes_text[w->notes_len] = '\0';
+            memmove(w->notes_text + w->notes_cursor + 1, w->notes_text + w->notes_cursor,
+                    (size_t)(w->notes_len - w->notes_cursor + 1));
+            w->notes_text[w->notes_cursor++] = '\n';
+            w->notes_len++;
             notes_save_internal(w, w->server->config.widgets[idx].command);
             render_slot(w, idx);
             schedule_all_outputs(w->server);
@@ -1457,17 +1780,16 @@ bool widgets_handle_key(aurade_widgets_t *w, xkb_keysym_t sym,
     }
 
     if (xkb_state) {
-        char utf8[16] = "";
-        int n = xkb_state_key_get_utf8(xkb_state, xkb_keysym_to_utf32(sym) ? 0 : 0, utf8, sizeof(utf8));
-        (void)n;
         uint32_t cp = xkb_keysym_to_utf32(sym);
         if (cp >= 32) {
             gchar gbuf[8];
             int gl = g_unichar_to_utf8((gunichar)cp, gbuf);
             if (gl > 0 && w->notes_len + gl < (int)sizeof(w->notes_text) - 1) {
-                memcpy(w->notes_text + w->notes_len, gbuf, (size_t)gl);
+                memmove(w->notes_text + w->notes_cursor + gl, w->notes_text + w->notes_cursor,
+                        (size_t)(w->notes_len - w->notes_cursor + 1));
+                memcpy(w->notes_text + w->notes_cursor, gbuf, (size_t)gl);
+                w->notes_cursor += gl;
                 w->notes_len += gl;
-                w->notes_text[w->notes_len] = '\0';
                 notes_save_internal(w, w->server->config.widgets[idx].command);
                 render_slot(w, idx);
                 schedule_all_outputs(w->server);

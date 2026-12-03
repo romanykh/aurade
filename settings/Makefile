@@ -11,7 +11,7 @@ endif
 INCLUDES = -I../src $(shell pkg-config --cflags $(PKGS))
 LIBS = $(shell pkg-config --libs $(PKGS)) -lm
 
-SRCS = main.c pages.c ui_helpers.c ../src/config/config.c ../src/config/config_cli.c ../src/gestures/physics.c
+SRCS = main.c pages.c ui_helpers.c ../src/config/config.c ../src/config/config_cli.c ../src/config/config_conf.c ../src/gestures/physics.c
 OBJS = $(SRCS:.c=.o)
 TARGET = aurade-settings
 

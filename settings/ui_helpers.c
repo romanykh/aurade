@@ -1,4 +1,5 @@
 #include "settings.h"
+#include <sys/wait.h>
 
 bool run_cmd_capture(const char *cmd, char *out, size_t size) {
     if (!out || size < 2) return false;
@@ -23,6 +24,45 @@ void run_cmd_async(const char *cmd) {
         execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
         _exit(127);
     }
+}
+
+static void trim_copy_output(const char *src, char *dst, size_t dst_sz) {
+    if (!dst || dst_sz == 0) return;
+    dst[0] = '\0';
+    if (!src) return;
+    snprintf(dst, dst_sz, "%s", src);
+    size_t n = strlen(dst);
+    while (n > 0 && (dst[n - 1] == '\n' || dst[n - 1] == '\r' ||
+                     dst[n - 1] == ' ' || dst[n - 1] == '\t')) {
+        dst[--n] = '\0';
+    }
+}
+
+bool run_argv_capture(const char *const *argv, char *out, size_t out_sz, char *err, size_t err_sz) {
+    if (out && out_sz > 0) out[0] = '\0';
+    if (err && err_sz > 0) err[0] = '\0';
+    if (!argv || !argv[0]) return false;
+
+    gchar *stdout_buf = NULL;
+    gchar *stderr_buf = NULL;
+    gint exit_status = 0;
+    GError *gerr = NULL;
+
+    gboolean spawned = g_spawn_sync(
+        NULL, (gchar **)argv, NULL, G_SPAWN_SEARCH_PATH,
+        NULL, NULL, &stdout_buf, &stderr_buf, &exit_status, &gerr);
+
+    if (out && out_sz > 0) trim_copy_output(stdout_buf, out, out_sz);
+    if (err && err_sz > 0) {
+        if (stderr_buf && *stderr_buf) trim_copy_output(stderr_buf, err, err_sz);
+        else if (gerr && gerr->message) trim_copy_output(gerr->message, err, err_sz);
+    }
+
+    bool ok = (spawned == TRUE) && WIFEXITED(exit_status) && (WEXITSTATUS(exit_status) == 0);
+    g_free(stdout_buf);
+    g_free(stderr_buf);
+    if (gerr) g_error_free(gerr);
+    return ok;
 }
 
 #include <gio/gio.h>

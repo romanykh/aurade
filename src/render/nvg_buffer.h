@@ -77,6 +77,7 @@ int nvg_image_from_aura(NVGcontext *vg, aura_image_t *img);
 int nvg_icon_image_from_aura(NVGcontext *vg, aura_image_t *img);
 void nvg_set_icon_tint(bool enabled, float r, float g, float b);
 bool nvg_get_icon_tint(float *r, float *g, float *b);
+void nvg_get_accent_color(float *r, float *g, float *b);
 void nvg_image_invalidate_aura(aura_image_t *img);
 
 /**

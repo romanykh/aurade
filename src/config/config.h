@@ -217,15 +217,21 @@ bool shortcut_matches_event(const char *combo,
 aurade_config_t config_get_defaults(void);
 
 /**
- * Load configuration from path (typically ~/.config/aurade/config.json).
- * Creates with defaults if not found.
+ * Load configuration from path (typically ~/.config/aurade/aurade.conf).
+ * Auto-migrates legacy config.json if aurade.conf does not exist yet.
  */
 bool config_load(aurade_config_t *cfg, const char *path);
 
 /**
- * Save configuration to path.
+ * Save configuration to path (in-place comment-preserving for .conf files).
  */
 bool config_save(const aurade_config_t *cfg, const char *path);
+
+/**
+ * Human-friendly Hyprland-style .conf loader & comment-preserving saver.
+ */
+bool config_load_conf(aurade_config_t *cfg, const char *path);
+bool config_save_conf(const aurade_config_t *cfg, const char *path);
 
 /**
  * Helper to parse action string (e.g. "mission_control", "custom:foot").
@@ -233,12 +239,12 @@ bool config_save(const aurade_config_t *cfg, const char *path);
 gesture_action_t action_from_string(const char *str);
 
 /**
- * Helper to convert action to string for JSON saving.
+ * Helper to convert action to string for config saving.
  */
 const char *action_to_string(const gesture_action_t *action, char *buf, size_t buf_size);
 
 /**
- * Get default config file path in ~/.config/aurade/config.json.
+ * Get default config file path in ~/.config/aurade/aurade.conf.
  */
 const char *config_get_default_path(void);
 

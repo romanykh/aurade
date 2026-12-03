@@ -99,7 +99,7 @@ static const key_def_t KEYS[] = {
     KD("blur.glass_bezel", glass_bezel, 4.0, 64.0), KD("blur.glass_refraction", glass_refraction, 0.0, 48.0),
     KG(windows), KG(dock), KG(topbar), KG(control_center), KG(power_menu), KG(notifications),
     KG(notification_center), KG(osd), KG(music_pill), KG(lockscreen), KG(launchpad),
-    KG(workspace_overview),
+    KG(workspace_overview), KG(widgets),
 
     /* Power */
     KI("power.idle_dim_min", power_idle_dim_min, 0, 600),

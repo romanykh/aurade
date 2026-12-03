@@ -101,6 +101,7 @@ typedef struct {
 static page_meta_t PAGES[] = {
     { "wifi",        "Wi-Fi",            "network-wireless-symbolic",             "badge-wifi",        build_page_wifi,        NULL, NULL, false },
     { "bluetooth",   "Bluetooth",        "bluetooth-symbolic",                    "badge-bluetooth",   build_page_bluetooth,   NULL, NULL, false },
+    { "printers",    "Printers",         "printer-symbolic",                      "badge-printers",    build_page_printers,    NULL, NULL, false },
     { "sound",       "Sound",            "audio-volume-high-symbolic",            "badge-sound",       build_page_sound,       NULL, NULL, false },
     { "display",     "Displays",         "video-display-symbolic",                "badge-display",     build_page_display,     NULL, NULL, false },
     { "power",       "Battery & Power",  "battery-full-charged-symbolic",         "badge-sound",       build_page_power,       NULL, NULL, false },
@@ -120,8 +121,23 @@ static const int PAGES_COUNT = sizeof(PAGES) / sizeof(PAGES[0]);
 
 void apply_theme(bool dark_mode) {
     if (!g_css_provider) return;
-    const char *css = settings_get_css(dark_mode);
-    gtk_css_provider_load_from_string(g_css_provider, css);
+    const char *base_css = settings_get_css(dark_mode);
+    const char *acc = (g_config.accent_color[0] == '#') ? g_config.accent_color : "#007AFF";
+    char accent_css[1024];
+    snprintf(accent_css, sizeof(accent_css),
+        "\n"
+        "@define-color accent_bg_color %s;\n"
+        "@define-color accent_color %s;\n"
+        ".sidebar row:selected { background-color: %s; }\n"
+        ".profile-avatar { background: linear-gradient(145deg, %s, shade(%s, 0.72)); }\n"
+        ".btn-primary { background: linear-gradient(180deg, shade(%s, 1.12) 0%%, %s 100%%); }\n"
+        "switch:checked { background-color: %s; background-image: none; }\n"
+        "scale highlight { background-color: %s; }\n"
+        "checkbutton check:checked, radiobutton radio:checked { background-color: %s; border-color: %s; }\n",
+        acc, acc, acc, acc, acc, acc, acc, acc, acc, acc, acc);
+    char *full_css = g_strconcat(base_css, accent_css, NULL);
+    gtk_css_provider_load_from_string(g_css_provider, full_css);
+    g_free(full_css);
     if (g_frame_bg) gtk_widget_queue_draw(g_frame_bg);
 }
 
@@ -169,6 +185,7 @@ static void ensure_page_built(int idx) {
     if (PAGES[idx].built) {
         if (strcmp(PAGES[idx].id, "wifi") == 0 ||
             strcmp(PAGES[idx].id, "bluetooth") == 0 ||
+            strcmp(PAGES[idx].id, "printers") == 0 ||
             strcmp(PAGES[idx].id, "extensions") == 0) {
             GtkWidget *fresh = PAGES[idx].builder();
             gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(PAGES[idx].scroll_widget), fresh);

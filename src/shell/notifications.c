@@ -1,6 +1,8 @@
 #include "notifications.h"
 #include "topbar.h"
 #include "control_center.h"
+#include "launchpad.h"
+#include "mission_control.h"
 #include "../util/apps.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -540,7 +542,9 @@ static void nvg_nc_draw_calendar_card(aurade_notifications_t *notif, NVGcontext 
     if (!is_cur_month) {
         nvgBeginPath(vg);
         nvgCircle(vg, cx + 150.0f, title_y, 3.0f);
-        nvgFillColor(vg, nvgRGBAf(0.35f, 0.62f, 1.0f, 0.90f * a));
+        float car, cag, cab;
+        nvg_get_accent_color(&car, &cag, &cab);
+        nvgFillColor(vg, nvgRGBAf(car, cag, cab, 0.90f * a));
         nvgFill(vg);
     }
 
@@ -628,7 +632,9 @@ static void nvg_nc_draw_calendar_card(aurade_notifications_t *notif, NVGcontext 
 
             nvgBeginPath(vg);
             nvgCircle(vg, dcx, dcy, 10.5f);
-            nvgFillColor(vg, nvgRGBAf(0.28f, 0.56f, 1.0f, 0.96f * a));
+            float tar, tag, tab;
+            nvg_get_accent_color(&tar, &tag, &tab);
+            nvgFillColor(vg, nvgRGBAf(tar, tag, tab, 0.96f * a));
             nvgFill(vg);
 
             nvg_draw_text(vg, dstr, 11.5f, true, 1.0f, 1.0f, 1.0f, a, dcx, dcy, true, true);
@@ -1847,6 +1853,14 @@ bool notifications_handle_click(aurade_notifications_t *notif, double mouse_x, d
 
 void notifications_nc_open(aurade_notifications_t *notif) {
     if (!notif) return;
+    if (notif->server) {
+        if ((notif->server->launchpad && notif->server->launchpad->active) ||
+            (notif->server->mission_control && notif->server->mission_control->active) ||
+            notif->server->gesture_mode == GESTURE_MODE_LAUNCHPAD ||
+            notif->server->gesture_mode == GESTURE_MODE_MISSION_CONTROL) {
+            return;
+        }
+    }
     nc_cal_reset_today(notif);
     notif->nc_show_calendar = true;
     notif->cal_hover_nav = 0;

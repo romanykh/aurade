@@ -3,6 +3,7 @@
 #include "dock.h"
 #include "wallpaper.h"
 #include "topbar.h"
+#include "notifications.h"
 #include "../util/apps.h"
 #include <json-c/json.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
@@ -1306,6 +1307,9 @@ void launchpad_resize(aurade_launchpad_t *lp, int width, int height) {
 
 void launchpad_begin(aurade_launchpad_t *lp) {
     if (!lp) return;
+    if (lp->server && lp->server->notifications && notifications_nc_is_open(lp->server->notifications)) {
+        notifications_nc_close(lp->server->notifications);
+    }
     lp->search_query[0] = '\0';
     lp->search_sel_idx = -1;
     lp->hovered_index = -1;
@@ -1678,8 +1682,14 @@ void launchpad_handle_motion(aurade_launchpad_t *lp, double x, double y) {
                 }
             }
 
-            bool over_dock = lp->server && lp->server->dock && dock_contains_point(lp->server->dock, x, y);
+            bool can_pin_to_dock = (lp->dragged_app != NULL && lp->server && lp->server->dock &&
+                                    !dock_is_app_pinned(lp->server->dock, lp->dragged_app) &&
+                                    (lp->server->dock->item_count < 24 || dock_has_app(lp->server->dock, lp->dragged_app)));
+            bool over_dock = can_pin_to_dock && dock_contains_point(lp->server->dock, x, y);
             lp->drag_over_dock = over_dock;
+            if (lp->server && lp->server->dock) {
+                dock_set_external_drag(lp->server->dock, over_dock, x);
+            }
 
             launchpad_check_drag_edge(lp);
 
@@ -1859,6 +1869,9 @@ bool launchpad_handle_press(aurade_launchpad_t *lp, double x, double y) {
 
 void launchpad_cancel_drag(aurade_launchpad_t *lp) {
     if (!lp) return;
+    if (lp->server && lp->server->dock) {
+        dock_set_external_drag(lp->server->dock, false, 0.0);
+    }
     lp->is_dragging = false;
     lp->drag_candidate = NULL;
     lp->drag_folder_candidate = NULL;
@@ -1937,8 +1950,8 @@ int launchpad_handle_release(aurade_launchpad_t *lp, double x, double y) {
             }
 
             if (lp->drag_over_dock && lp->server && lp->server->dock) {
-                dock_pin_app(lp->server->dock, moved_app->name, moved_app->exec,
-                             moved_app->icon_name, moved_app->icon_surface);
+                dock_pin_app_at(lp->server->dock, moved_app->name, moved_app->exec,
+                                moved_app->icon_name, moved_app->icon_surface, -1);
             }
 
             if (dst_folder && dst_folder->app_count < LAUNCHPAD_MAX_FOLDER_ITEMS) {
@@ -1967,8 +1980,8 @@ int launchpad_handle_release(aurade_launchpad_t *lp, double x, double y) {
         }
 
         if (lp->drag_over_dock && lp->dragged_app && lp->server && lp->server->dock) {
-            dock_pin_app(lp->server->dock, lp->dragged_app->name, lp->dragged_app->exec,
-                         lp->dragged_app->icon_name, lp->dragged_app->icon_surface);
+            dock_pin_app_at(lp->server->dock, lp->dragged_app->name, lp->dragged_app->exec,
+                            lp->dragged_app->icon_name, lp->dragged_app->icon_surface, -1);
             launchpad_cancel_drag(lp);
             launchpad_render(lp);
             return 1;

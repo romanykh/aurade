@@ -35,7 +35,7 @@ static aura_image_t *try_file(const char *path) {
     }
     if (strstr(path, ".png") || strstr(path, ".PNG") ||
         strstr(path, ".jpg") || strstr(path, ".jpeg") || strstr(path, ".webp")) {
-        return aura_image_from_file(path, 0, 0);
+        return aura_image_from_file(path, 96, 96);
     }
     return NULL;
 }
@@ -481,13 +481,123 @@ bool app_launch_aura_connect(void) {
     return app_launch_command(cmd);
 }
 
-desktop_app_t *apps_find(desktop_apps_t *list, const char *name) {
-    if (!list || !name || !*name) return NULL;
-    for (int i = 0; i < list->count; i++) {
-        if (strcasestr(list->apps[i].name, name) || strcasestr(list->apps[i].exec, name)) {
-            return &list->apps[i];
+static void apps_extract_bin(const char *exec, char *out, size_t cap) {
+    out[0] = '\0';
+    if (!exec || !*exec) return;
+    while (*exec == ' ' || *exec == '\t') exec++;
+    const char *end = exec;
+    while (*end && *end != ' ' && *end != '\t') end++;
+    const char *slash = NULL;
+    for (const char *p = exec; p < end; p++) {
+        if (*p == '/') slash = p;
+    }
+    const char *start = slash ? slash + 1 : exec;
+    size_t len = (size_t)(end - start);
+    if (len >= cap) len = cap - 1;
+    memcpy(out, start, len);
+    out[len] = '\0';
+}
+
+static void apps_norm_alnum(const char *src, char *out, size_t cap) {
+    size_t j = 0;
+    for (size_t i = 0; src && src[i] && j + 1 < cap; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            out[j++] = (char)c;
+        } else if (c >= 'A' && c <= 'Z') {
+            out[j++] = (char)(c + ('a' - 'A'));
         }
     }
+    out[j] = '\0';
+}
+
+static bool apps_is_generic_rdns_seg(const char *seg) {
+    static const char *const skip[] = {
+        "org", "com", "net", "io", "app", "desktop", "gtk", "kde", "gnome",
+        "freedesktop", "linux", "github", "gitlab", "flatpak", "client", NULL
+    };
+    for (int i = 0; skip[i]; i++) {
+        if (strcasecmp(seg, skip[i]) == 0) return true;
+    }
+    return false;
+}
+
+desktop_app_t *apps_find(desktop_apps_t *list, const char *name) {
+    if (!list || !name || !*name) return NULL;
+
+    // Pass 1: exact match on name, icon_name, or exec binary
+    for (int i = 0; i < list->count; i++) {
+        desktop_app_t *a = &list->apps[i];
+        char bin[64];
+        apps_extract_bin(a->exec, bin, sizeof(bin));
+        if (strcasecmp(a->name, name) == 0 ||
+            (a->icon_name[0] && strcasecmp(a->icon_name, name) == 0) ||
+            (bin[0] && strcasecmp(bin, name) == 0)) {
+            return a;
+        }
+    }
+
+    // Pass 2: direct substring match on name, exec, or icon_name
+    for (int i = 0; i < list->count; i++) {
+        desktop_app_t *a = &list->apps[i];
+        if (strcasestr(a->name, name) ||
+            strcasestr(a->exec, name) ||
+            (a->icon_name[0] && strcasestr(a->icon_name, name))) {
+            return a;
+        }
+    }
+
+    // Pass 3: reverse containment (e.g. query="org.telegram.desktop" contains "telegram")
+    for (int i = 0; i < list->count; i++) {
+        desktop_app_t *a = &list->apps[i];
+        char bin[64];
+        apps_extract_bin(a->exec, bin, sizeof(bin));
+        if ((strlen(a->name) >= 3 && strcasestr(name, a->name)) ||
+            (strlen(a->icon_name) >= 3 && strcasestr(name, a->icon_name)) ||
+            (strlen(bin) >= 3 && strcasestr(name, bin))) {
+            return a;
+        }
+    }
+
+    // Pass 4: reverse-DNS dot segments (e.g. "org.telegram.desktop" -> "telegram")
+    if (strchr(name, '.')) {
+        char copy[256];
+        snprintf(copy, sizeof(copy), "%s", name);
+        char *saveptr = NULL;
+        for (char *tok = strtok_r(copy, ".", &saveptr); tok; tok = strtok_r(NULL, ".", &saveptr)) {
+            if (strlen(tok) < 3 || apps_is_generic_rdns_seg(tok)) continue;
+            for (int i = 0; i < list->count; i++) {
+                desktop_app_t *a = &list->apps[i];
+                char bin[64];
+                apps_extract_bin(a->exec, bin, sizeof(bin));
+                if (strcasestr(a->name, tok) ||
+                    (a->icon_name[0] && strcasestr(a->icon_name, tok)) ||
+                    (bin[0] && strcasestr(bin, tok))) {
+                    return a;
+                }
+            }
+        }
+    }
+
+    // Pass 5: normalized alphanumeric match (e.g. "TelegramDesktop" vs "telegram-desktop")
+    char qnorm[128];
+    apps_norm_alnum(name, qnorm, sizeof(qnorm));
+    if (strlen(qnorm) >= 3) {
+        for (int i = 0; i < list->count; i++) {
+            desktop_app_t *a = &list->apps[i];
+            char nn[128], in[128], bn[64], bin[64];
+            apps_extract_bin(a->exec, bin, sizeof(bin));
+            apps_norm_alnum(a->name, nn, sizeof(nn));
+            apps_norm_alnum(a->icon_name, in, sizeof(in));
+            apps_norm_alnum(bin, bn, sizeof(bn));
+            if ((nn[0] && (strstr(nn, qnorm) || (strlen(nn) >= 3 && strstr(qnorm, nn)))) ||
+                (in[0] && (strstr(in, qnorm) || (strlen(in) >= 3 && strstr(qnorm, in)))) ||
+                (bn[0] && (strstr(bn, qnorm) || (strlen(bn) >= 3 && strstr(qnorm, bn))))) {
+                return a;
+            }
+        }
+    }
+
     return NULL;
 }
 

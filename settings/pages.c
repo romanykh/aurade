@@ -47,148 +47,1025 @@ static gesture_action_type_t dropdown_index_to_action(int idx) {
 }
 
 // -------------------------------------------------------------
+// SHARED PAGE HELPERS (WI-FI & BLUETOOTH)
+// -------------------------------------------------------------
+
+static void ui_clear_box(GtkWidget *box) {
+    if (!box) return;
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(box)) != NULL) {
+        gtk_box_remove(GTK_BOX(box), child);
+    }
+}
+
+static GtkWidget *ui_section_header_with_actions(GtkWidget *parent, const char *title,
+                                                 GtkWidget **out_right_box) {
+    GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(bar, "section-bar");
+
+    GtkWidget *lbl = gtk_label_new(title);
+    gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
+    gtk_widget_set_hexpand(lbl, TRUE);
+    gtk_widget_set_valign(lbl, GTK_ALIGN_CENTER);
+    gtk_widget_add_css_class(lbl, "section");
+    gtk_box_append(GTK_BOX(bar), lbl);
+
+    GtkWidget *right = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_valign(right, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(bar), right);
+    gtk_box_append(GTK_BOX(parent), bar);
+    if (out_right_box) *out_right_box = right;
+    return bar;
+}
+
+static GtkWidget *ui_make_banner(GtkWidget *parent, GtkWidget **out_lbl) {
+    GtkWidget *banner = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(banner, "status-banner");
+    gtk_widget_set_visible(banner, FALSE);
+
+    GtkWidget *lbl = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(lbl), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(lbl), PANGO_WRAP_WORD_CHAR);
+    gtk_widget_set_hexpand(lbl, TRUE);
+    gtk_box_append(GTK_BOX(banner), lbl);
+    gtk_box_append(GTK_BOX(parent), banner);
+    if (out_lbl) *out_lbl = lbl;
+    return banner;
+}
+
+static void ui_set_banner_text(GtkWidget *banner, GtkWidget *lbl, guint *timer_id,
+                               const char *msg, bool is_err,
+                               GSourceFunc timeout_cb, gpointer ud) {
+    if (!banner || !lbl) return;
+    if (timer_id && *timer_id > 0) {
+        g_source_remove(*timer_id);
+        *timer_id = 0;
+    }
+    gtk_label_set_text(GTK_LABEL(lbl), msg ? msg : "");
+    gtk_widget_remove_css_class(banner, "status-banner-ok");
+    gtk_widget_remove_css_class(banner, "status-banner-err");
+    gtk_widget_add_css_class(banner, is_err ? "status-banner-err" : "status-banner-ok");
+    gtk_widget_set_visible(banner, (msg && *msg));
+    if (timer_id && msg && *msg && timeout_cb) {
+        *timer_id = g_timeout_add(6000, timeout_cb, ud);
+    }
+}
+
+// -------------------------------------------------------------
 // PAGE: WI-FI
 // -------------------------------------------------------------
 
-static void on_wifi_power_toggled(bool active, gpointer user_data) {
-    (void)user_data;
-    if (active) {
-        run_cmd_async("nmcli radio wifi on");
-    } else {
-        run_cmd_async("nmcli radio wifi off");
-    }
-}
-
-static void on_wifi_disconnect_clicked(GtkButton *btn, gpointer user_data) {
-    (void)btn; (void)user_data;
-    run_cmd_async("nmcli dev disconnect $(nmcli -t -f DEVICE,TYPE dev 2>/dev/null | grep ':wifi' | cut -d: -f1 | head -n1)");
-}
+#define MAX_WIFI_NETS 24
+#define MAX_WIFI_SAVED 64
 
 typedef struct {
     char ssid[128];
-    GtkWidget *entry;
-    GtkWidget *popover;
-} wifi_connect_data_t;
+    int signal;
+    char security[64];
+    char freq[32];
+    bool is_saved;
+} wifi_net_info_t;
 
-static void on_wifi_connect_submit(GtkButton *btn, gpointer user_data) {
-    (void)btn;
-    wifi_connect_data_t *d = user_data;
-    const char *pw = gtk_editable_get_text(GTK_EDITABLE(d->entry));
-    char cmd[512];
-    if (pw && *pw) {
-        snprintf(cmd, sizeof(cmd), "nmcli dev wifi connect \"%s\" password \"%s\" >/dev/null 2>&1 &", d->ssid, pw);
-    } else {
-        snprintf(cmd, sizeof(cmd), "nmcli dev wifi connect \"%s\" >/dev/null 2>&1 &", d->ssid);
-    }
-    run_cmd_async(cmd);
-    if (d->popover) gtk_popover_popdown(GTK_POPOVER(d->popover));
+typedef struct {
+    bool wifi_enabled;
+    bool connected;
+    char ifname[64];
+    char active_ssid[128];
+    int active_signal;
+    char active_security[64];
+    char active_freq[32];
+    char ip4[64];
+    char gateway[64];
+    char dns[128];
+    wifi_net_info_t avail[MAX_WIFI_NETS];
+    int avail_count;
+    char saved[MAX_WIFI_SAVED][128];
+    int saved_count;
+} wifi_snapshot_t;
+
+typedef struct {
+    gint refcnt;
+    bool alive;
+    bool syncing;
+    bool scanning;
+    char busy_ssid[128];
+    char active_ifname[64];
+    char active_ssid[128];
+    wifi_snapshot_t *last_snap;
+
+    GtkWidget *page;
+    GtkWidget *banner;
+    GtkWidget *banner_lbl;
+    guint banner_timer_id;
+
+    GtkWidget *sw_power;
+    GtkWidget *state_pill;
+    GtkWidget *scan_btn;
+    GtkWidget *scan_spinner;
+    GtkWidget *current_sec;
+    GtkWidget *current_card;
+    GtkWidget *avail_card;
+    GtkWidget *known_expander;
+    GtkWidget *known_card;
+} wifi_page_t;
+
+static wifi_page_t *wifi_page_ref(wifi_page_t *st) {
+    if (st) g_atomic_int_inc(&st->refcnt);
+    return st;
 }
 
-static void on_wifi_connect_clicked(GtkButton *btn, gpointer user_data) {
-    const char *ssid = (const char *)user_data;
+static void wifi_page_unref(wifi_page_t *st) {
+    if (!st) return;
+    if (g_atomic_int_dec_and_test(&st->refcnt)) {
+        g_free(st->last_snap);
+        g_free(st);
+    }
+}
+
+static gboolean on_wifi_banner_timeout(gpointer ud) {
+    wifi_page_t *st = (wifi_page_t *)ud;
+    if (!st) return G_SOURCE_REMOVE;
+    st->banner_timer_id = 0;
+    if (st->alive && st->banner) {
+        gtk_widget_set_visible(st->banner, FALSE);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void wifi_show_banner(wifi_page_t *st, const char *msg, bool is_err) {
+    if (!st || !st->alive) return;
+    ui_set_banner_text(st->banner, st->banner_lbl, &st->banner_timer_id,
+                       msg, is_err, on_wifi_banner_timeout, st);
+}
+
+static int nmcli_split_escaped(const char *line, char fields[][128], int max_fields) {
+    int f = 0, pos = 0;
+    memset(fields, 0, (size_t)max_fields * 128);
+    if (!line) return 0;
+    for (const char *p = line; *p && f < max_fields; p++) {
+        if (*p == '\\' && *(p + 1) != '\0') {
+            p++;
+            if (pos < 127) fields[f][pos++] = *p;
+        } else if (*p == ':') {
+            fields[f][pos] = '\0';
+            f++;
+            pos = 0;
+        } else {
+            if (pos < 127) fields[f][pos++] = *p;
+        }
+    }
+    if (f < max_fields) {
+        fields[f][pos] = '\0';
+        f++;
+    }
+    return f;
+}
+
+static void format_freq_band(const char *freq_raw, char *out, size_t out_sz) {
+    out[0] = '\0';
+    if (!freq_raw || !*freq_raw) return;
+    int mhz = atoi(freq_raw);
+    if (mhz >= 5925) snprintf(out, out_sz, "6 GHz");
+    else if (mhz >= 4900) snprintf(out, out_sz, "5 GHz");
+    else if (mhz > 0) snprintf(out, out_sz, "2.4 GHz");
+}
+
+static const char *wifi_signal_icon(int sig) {
+    if (sig >= 75) return "network-wireless-signal-excellent-symbolic";
+    if (sig >= 50) return "network-wireless-signal-good-symbolic";
+    if (sig >= 25) return "network-wireless-signal-ok-symbolic";
+    return "network-wireless-signal-weak-symbolic";
+}
+
+static bool wifi_is_ssid_saved(const wifi_snapshot_t *snap, const char *ssid) {
+    if (!snap || !ssid || !*ssid) return false;
+    for (int i = 0; i < snap->saved_count; i++) {
+        if (strcmp(snap->saved[i], ssid) == 0) return true;
+    }
+    return false;
+}
+
+static int cmp_wifi_net_desc(const void *a, const void *b) {
+    const wifi_net_info_t *na = (const wifi_net_info_t *)a;
+    const wifi_net_info_t *nb = (const wifi_net_info_t *)b;
+    if (na->is_saved != nb->is_saved) return nb->is_saved - na->is_saved;
+    return nb->signal - na->signal;
+}
+
+static wifi_snapshot_t *wifi_fetch_snapshot(bool do_rescan) {
+    wifi_snapshot_t *snap = g_new0(wifi_snapshot_t, 1);
+
+    if (do_rescan) {
+        const char *rescan_argv[] = { "nmcli", "dev", "wifi", "rescan", NULL };
+        run_argv_capture(rescan_argv, NULL, 0, NULL, 0);
+    }
+
+    char out[8192] = "";
+    const char *radio_argv[] = { "nmcli", "radio", "wifi", NULL };
+    if (run_argv_capture(radio_argv, out, sizeof(out), NULL, 0)) {
+        snap->wifi_enabled = (strstr(out, "enabled") != NULL);
+    } else {
+        snap->wifi_enabled = false;
+    }
+
+    const char *dev_argv[] = { "nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev", NULL };
+    if (run_argv_capture(dev_argv, out, sizeof(out), NULL, 0)) {
+        char *saveptr = NULL;
+        for (char *line = strtok_r(out, "\n", &saveptr); line; line = strtok_r(NULL, "\n", &saveptr)) {
+            char f[4][128];
+            if (nmcli_split_escaped(line, f, 4) >= 3 && strcmp(f[1], "wifi") == 0) {
+                snprintf(snap->ifname, sizeof(snap->ifname), "%.63s", f[0]);
+                if (strcmp(f[2], "connected") == 0 && f[3][0]) {
+                    snap->connected = true;
+                    snprintf(snap->active_ssid, sizeof(snap->active_ssid), "%s", f[3]);
+                }
+                break;
+            }
+        }
+    }
+
+    if (snap->connected && snap->ifname[0]) {
+        const char *show_argv[] = {
+            "nmcli", "-t", "-f", "IP4.ADDRESS,IP4.GATEWAY,IP4.DNS", "dev", "show", snap->ifname, NULL
+        };
+        if (run_argv_capture(show_argv, out, sizeof(out), NULL, 0)) {
+            char *saveptr = NULL;
+            for (char *line = strtok_r(out, "\n", &saveptr); line; line = strtok_r(NULL, "\n", &saveptr)) {
+                char *sep = strchr(line, ':');
+                if (!sep) continue;
+                *sep = '\0';
+                const char *val = sep + 1;
+                if (strncmp(line, "IP4.ADDRESS", 11) == 0 && !snap->ip4[0]) {
+                    snprintf(snap->ip4, sizeof(snap->ip4), "%s", val);
+                } else if (strncmp(line, "IP4.GATEWAY", 11) == 0 && !snap->gateway[0]) {
+                    snprintf(snap->gateway, sizeof(snap->gateway), "%s", val);
+                } else if (strncmp(line, "IP4.DNS", 7) == 0) {
+                    if (!snap->dns[0]) {
+                        snprintf(snap->dns, sizeof(snap->dns), "%s", val);
+                    } else if (strlen(snap->dns) + strlen(val) + 3 < sizeof(snap->dns)) {
+                        strcat(snap->dns, ", ");
+                        strcat(snap->dns, val);
+                    }
+                }
+            }
+        }
+    }
+
+    const char *con_argv[] = { "nmcli", "-t", "-f", "NAME,TYPE", "con", "show", NULL };
+    if (run_argv_capture(con_argv, out, sizeof(out), NULL, 0)) {
+        char *saveptr = NULL;
+        for (char *line = strtok_r(out, "\n", &saveptr); line; line = strtok_r(NULL, "\n", &saveptr)) {
+            char f[2][128];
+            if (nmcli_split_escaped(line, f, 2) >= 2 && strcmp(f[1], "802-11-wireless") == 0) {
+                if (f[0][0] && snap->saved_count < MAX_WIFI_SAVED) {
+                    snprintf(snap->saved[snap->saved_count++], 128, "%s", f[0]);
+                }
+            }
+        }
+    }
+
+    if (snap->wifi_enabled) {
+        const char *list_argv[] = {
+            "nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY,FREQ",
+            "dev", "wifi", "list", "--rescan", "no", NULL
+        };
+        if (run_argv_capture(list_argv, out, sizeof(out), NULL, 0)) {
+            char *saveptr = NULL;
+            for (char *line = strtok_r(out, "\n", &saveptr); line; line = strtok_r(NULL, "\n", &saveptr)) {
+                char f[5][128];
+                if (nmcli_split_escaped(line, f, 5) < 4) continue;
+                const char *in_use = f[0];
+                const char *ssid = f[1];
+                int sig = atoi(f[2]);
+                const char *sec = f[3];
+                char band[32] = "";
+                format_freq_band(f[4], band, sizeof(band));
+
+                if (!ssid[0]) continue;
+
+                bool is_cur = (strchr(in_use, '*') != NULL) ||
+                              (snap->connected && strcmp(ssid, snap->active_ssid) == 0);
+                if (is_cur) {
+                    if (sig >= snap->active_signal) {
+                        snap->active_signal = sig;
+                        snprintf(snap->active_security, sizeof(snap->active_security), "%.63s",
+                                 (sec[0] && strcmp(sec, "--") != 0) ? sec : "Open");
+                        snprintf(snap->active_freq, sizeof(snap->active_freq), "%s", band);
+                    }
+                    continue;
+                }
+
+                int existing = -1;
+                for (int k = 0; k < snap->avail_count; k++) {
+                    if (strcmp(snap->avail[k].ssid, ssid) == 0) {
+                        existing = k;
+                        break;
+                    }
+                }
+                if (existing >= 0) {
+                    if (sig > snap->avail[existing].signal) {
+                        snap->avail[existing].signal = sig;
+                        snprintf(snap->avail[existing].security, 64, "%.63s",
+                                 (sec[0] && strcmp(sec, "--") != 0) ? sec : "Open");
+                        snprintf(snap->avail[existing].freq, 32, "%s", band);
+                    }
+                } else if (snap->avail_count < MAX_WIFI_NETS) {
+                    wifi_net_info_t *n = &snap->avail[snap->avail_count++];
+                    snprintf(n->ssid, sizeof(n->ssid), "%s", ssid);
+                    n->signal = sig;
+                    snprintf(n->security, sizeof(n->security), "%.63s",
+                             (sec[0] && strcmp(sec, "--") != 0) ? sec : "Open");
+                    snprintf(n->freq, sizeof(n->freq), "%s", band);
+                    n->is_saved = wifi_is_ssid_saved(snap, ssid);
+                }
+            }
+            if (snap->avail_count > 1) {
+                qsort(snap->avail, (size_t)snap->avail_count, sizeof(wifi_net_info_t), cmp_wifi_net_desc);
+            }
+        }
+    }
+
+    return snap;
+}
+
+static void wifi_apply_snapshot(wifi_page_t *st, wifi_snapshot_t *snap);
+static void wifi_refresh_async(wifi_page_t *st, bool do_rescan);
+
+typedef struct {
+    wifi_page_t *st;
+    bool do_rescan;
+    wifi_snapshot_t *snap;
+} wifi_refresh_task_t;
+
+static gboolean wifi_refresh_idle(gpointer ud) {
+    wifi_refresh_task_t *t = (wifi_refresh_task_t *)ud;
+    if (t->st && t->st->alive) {
+        if (t->do_rescan) t->st->scanning = false;
+        wifi_apply_snapshot(t->st, t->snap);
+    } else {
+        g_free(t->snap);
+    }
+    wifi_page_unref(t->st);
+    g_free(t);
+    return G_SOURCE_REMOVE;
+}
+
+static gpointer wifi_refresh_worker(gpointer ud) {
+    wifi_refresh_task_t *t = (wifi_refresh_task_t *)ud;
+    t->snap = wifi_fetch_snapshot(t->do_rescan);
+    g_idle_add(wifi_refresh_idle, t);
+    return NULL;
+}
+
+static void wifi_refresh_async(wifi_page_t *st, bool do_rescan) {
+    if (!st || !st->alive) return;
+    if (do_rescan) {
+        st->scanning = true;
+        if (st->scan_btn) gtk_widget_set_sensitive(st->scan_btn, FALSE);
+        if (st->scan_spinner) {
+            gtk_widget_set_visible(st->scan_spinner, TRUE);
+            gtk_spinner_start(GTK_SPINNER(st->scan_spinner));
+        }
+    }
+    wifi_refresh_task_t *t = g_new0(wifi_refresh_task_t, 1);
+    t->st = wifi_page_ref(st);
+    t->do_rescan = do_rescan;
+    g_thread_new("wifi-scan", wifi_refresh_worker, t);
+}
+
+typedef enum {
+    WIFI_ACT_POWER = 0,
+    WIFI_ACT_DISCONNECT,
+    WIFI_ACT_CONNECT,
+    WIFI_ACT_FORGET,
+    WIFI_ACT_JOIN_HIDDEN
+} wifi_act_kind_t;
+
+typedef struct {
+    wifi_page_t *st;
+    wifi_act_kind_t kind;
+    bool power_on;
+    char ssid[128];
+    char ifname[64];
+    char password[128];
+    bool use_saved_up;
+    bool ok;
+    char err[256];
+    wifi_snapshot_t *snap;
+} wifi_act_task_t;
+
+static gboolean wifi_act_idle(gpointer ud) {
+    wifi_act_task_t *t = (wifi_act_task_t *)ud;
+    wifi_page_t *st = t->st;
+    if (st && st->alive) {
+        st->busy_ssid[0] = '\0';
+        if (t->snap) {
+            wifi_apply_snapshot(st, t->snap);
+            t->snap = NULL;
+        }
+        if (!t->ok) {
+            wifi_show_banner(st, t->err[0] ? t->err : "Wi-Fi operation failed.", true);
+        } else if (t->kind == WIFI_ACT_CONNECT || t->kind == WIFI_ACT_JOIN_HIDDEN) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "Connected to \"%s\"", t->ssid);
+            wifi_show_banner(st, msg, false);
+        } else if (t->kind == WIFI_ACT_FORGET) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "Forgot network \"%s\"", t->ssid);
+            wifi_show_banner(st, msg, false);
+        } else if (t->kind == WIFI_ACT_DISCONNECT) {
+            wifi_show_banner(st, "Disconnected from Wi-Fi", false);
+        }
+        if (t->kind == WIFI_ACT_POWER && t->power_on && t->ok) {
+            wifi_refresh_async(st, true);
+        }
+    }
+    g_free(t->snap);
+    wifi_page_unref(st);
+    g_free(t);
+    return G_SOURCE_REMOVE;
+}
+
+static gpointer wifi_act_worker(gpointer ud) {
+    wifi_act_task_t *t = (wifi_act_task_t *)ud;
+    char out[1024] = "";
+
+    switch (t->kind) {
+    case WIFI_ACT_POWER: {
+        const char *argv[] = { "nmcli", "radio", "wifi", t->power_on ? "on" : "off", NULL };
+        t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        if (t->power_on && t->ok) g_usleep(350000);
+        break;
+    }
+    case WIFI_ACT_DISCONNECT: {
+        const char *argv[] = { "nmcli", "dev", "disconnect", t->ifname, NULL };
+        t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        break;
+    }
+    case WIFI_ACT_CONNECT: {
+        if (t->use_saved_up && !t->password[0]) {
+            const char *argv[] = { "nmcli", "con", "up", t->ssid, NULL };
+            t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        } else if (t->password[0]) {
+            const char *argv[] = { "nmcli", "dev", "wifi", "connect", t->ssid, "password", t->password, NULL };
+            t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        } else {
+            const char *argv[] = { "nmcli", "dev", "wifi", "connect", t->ssid, NULL };
+            t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        }
+        break;
+    }
+    case WIFI_ACT_JOIN_HIDDEN: {
+        if (t->password[0]) {
+            const char *argv[] = {
+                "nmcli", "dev", "wifi", "connect", t->ssid, "password", t->password, "hidden", "yes", NULL
+            };
+            t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        } else {
+            const char *argv[] = {
+                "nmcli", "dev", "wifi", "connect", t->ssid, "hidden", "yes", NULL
+            };
+            t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        }
+        break;
+    }
+    case WIFI_ACT_FORGET: {
+        const char *argv[] = { "nmcli", "con", "delete", t->ssid, NULL };
+        t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        break;
+    }
+    }
+
+    t->snap = wifi_fetch_snapshot(false);
+    g_idle_add(wifi_act_idle, t);
+    return NULL;
+}
+
+static void wifi_start_action(wifi_page_t *st, wifi_act_task_t *t) {
+    t->st = wifi_page_ref(st);
+    if (st->last_snap) {
+        // Re-render current snapshot immediately so the row shows Connecting...
+        wifi_snapshot_t *dup = g_memdup2(st->last_snap, sizeof(wifi_snapshot_t));
+        wifi_apply_snapshot(st, dup);
+    }
+    g_thread_new("wifi-act", wifi_act_worker, t);
+}
+
+typedef struct {
+    wifi_page_t *st;
+    char ssid[128];
+    bool is_hidden;
+    GtkWidget *ssid_entry;
+    GtkWidget *pw_entry;
+    GtkWidget *popover;
+} wifi_pw_dialog_t;
+
+static void free_wifi_pw_dialog(gpointer ud) {
+    wifi_pw_dialog_t *d = (wifi_pw_dialog_t *)ud;
+    if (!d) return;
+    wifi_page_unref(d->st);
+    g_free(d);
+}
+
+static void on_wifi_pw_submit(GtkWidget *w, gpointer ud) {
+    (void)w;
+    wifi_pw_dialog_t *d = (wifi_pw_dialog_t *)ud;
+    if (!d || !d->st || !d->st->alive) return;
+
+    char target_ssid[128] = "";
+    if (d->is_hidden && d->ssid_entry) {
+        snprintf(target_ssid, sizeof(target_ssid), "%s",
+                 gtk_editable_get_text(GTK_EDITABLE(d->ssid_entry)));
+        if (!target_ssid[0]) return;
+    } else {
+        snprintf(target_ssid, sizeof(target_ssid), "%s", d->ssid);
+    }
+
+    const char *pw = d->pw_entry ? gtk_editable_get_text(GTK_EDITABLE(d->pw_entry)) : "";
+    if (d->popover) gtk_popover_popdown(GTK_POPOVER(d->popover));
+
+    snprintf(d->st->busy_ssid, sizeof(d->st->busy_ssid), "%s", target_ssid);
+    wifi_act_task_t *t = g_new0(wifi_act_task_t, 1);
+    t->kind = d->is_hidden ? WIFI_ACT_JOIN_HIDDEN : WIFI_ACT_CONNECT;
+    snprintf(t->ssid, sizeof(t->ssid), "%s", target_ssid);
+    if (pw && *pw) snprintf(t->password, sizeof(t->password), "%s", pw);
+    wifi_start_action(d->st, t);
+}
+
+static void on_wifi_pw_cancel(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    GtkWidget *pop = GTK_WIDGET(ud);
+    if (pop) gtk_popover_popdown(GTK_POPOVER(pop));
+}
+
+static void wifi_open_connect_popover(wifi_page_t *st, GtkWidget *anchor,
+                                      const char *ssid, bool is_hidden, bool ask_password) {
     GtkWidget *pop = gtk_popover_new();
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    gtk_widget_set_margin_start(box, 12);
-    gtk_widget_set_margin_end(box, 12);
-    gtk_widget_set_margin_top(box, 12);
-    gtk_widget_set_margin_bottom(box, 12);
+    g_signal_connect_swapped(anchor, "destroy", G_CALLBACK(gtk_widget_unparent), pop);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_margin_start(box, 10);
+    gtk_widget_set_margin_end(box, 10);
+    gtk_widget_set_margin_top(box, 10);
+    gtk_widget_set_margin_bottom(box, 10);
+    gtk_widget_set_size_request(box, 250, -1);
 
     char title_buf[196];
-    snprintf(title_buf, sizeof(title_buf), "Connect to \"%s\"", ssid);
+    if (is_hidden) snprintf(title_buf, sizeof(title_buf), "Join Hidden Network");
+    else snprintf(title_buf, sizeof(title_buf), "Connect to \"%s\"", ssid);
     GtkWidget *lbl = gtk_label_new(title_buf);
+    gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
     gtk_label_set_wrap(GTK_LABEL(lbl), TRUE);
     gtk_label_set_wrap_mode(GTK_LABEL(lbl), PANGO_WRAP_WORD_CHAR);
     gtk_widget_add_css_class(lbl, "title");
     gtk_box_append(GTK_BOX(box), lbl);
 
-    GtkWidget *entry = gtk_password_entry_new();
-    gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(entry), TRUE);
-    gtk_box_append(GTK_BOX(box), entry);
-
-    wifi_connect_data_t *d = g_new0(wifi_connect_data_t, 1);
-    strncpy(d->ssid, ssid, sizeof(d->ssid) - 1);
-    d->entry = entry;
+    wifi_pw_dialog_t *d = g_new0(wifi_pw_dialog_t, 1);
+    d->st = wifi_page_ref(st);
+    d->is_hidden = is_hidden;
+    if (ssid) snprintf(d->ssid, sizeof(d->ssid), "%s", ssid);
     d->popover = pop;
+
+    if (is_hidden) {
+        GtkWidget *se = gtk_entry_new();
+        gtk_entry_set_placeholder_text(GTK_ENTRY(se), "Network name (SSID)");
+        gtk_box_append(GTK_BOX(box), se);
+        d->ssid_entry = se;
+    }
+
+    if (ask_password || is_hidden) {
+        GtkWidget *pe = gtk_password_entry_new();
+        gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(pe), TRUE);
+        g_object_set(pe, "placeholder-text", is_hidden ? "Password (optional)" : "Wi-Fi Password", NULL);
+        g_signal_connect(pe, "activate", G_CALLBACK(on_wifi_pw_submit), d);
+        gtk_box_append(GTK_BOX(box), pe);
+        d->pw_entry = pe;
+    }
+
+    GtkWidget *btn_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(btn_row, GTK_ALIGN_END);
+    GtkWidget *btn_cancel = gtk_button_new_with_label("Cancel");
+    gtk_widget_add_css_class(btn_cancel, "btn-subtle");
+    g_signal_connect(btn_cancel, "clicked", G_CALLBACK(on_wifi_pw_cancel), pop);
+    gtk_box_append(GTK_BOX(btn_row), btn_cancel);
 
     GtkWidget *btn_conn = gtk_button_new_with_label("Connect");
     gtk_widget_add_css_class(btn_conn, "btn-primary");
-    g_signal_connect(btn_conn, "clicked", G_CALLBACK(on_wifi_connect_submit), d);
-    gtk_box_append(GTK_BOX(box), btn_conn);
+    g_signal_connect(btn_conn, "clicked", G_CALLBACK(on_wifi_pw_submit), d);
+    gtk_box_append(GTK_BOX(btn_row), btn_conn);
+    gtk_box_append(GTK_BOX(box), btn_row);
+
+    g_signal_connect_swapped(pop, "destroy", G_CALLBACK(free_wifi_pw_dialog), d);
+    gtk_popover_set_child(GTK_POPOVER(pop), box);
+    gtk_widget_set_parent(pop, anchor);
+    gtk_popover_popup(GTK_POPOVER(pop));
+}
+
+typedef struct {
+    wifi_page_t *st;
+    char ssid[128];
+    bool is_saved;
+    bool is_open;
+} wifi_row_act_t;
+
+static void free_wifi_row_act(gpointer ud, GClosure *closure) {
+    (void)closure;
+    wifi_row_act_t *d = (wifi_row_act_t *)ud;
+    if (!d) return;
+    wifi_page_unref(d->st);
+    g_free(d);
+}
+
+static void on_wifi_row_connect(GtkButton *btn, gpointer ud) {
+    wifi_row_act_t *d = (wifi_row_act_t *)ud;
+    if (!d || !d->st || !d->st->alive || d->st->busy_ssid[0]) return;
+
+    if (d->is_saved || d->is_open) {
+        snprintf(d->st->busy_ssid, sizeof(d->st->busy_ssid), "%s", d->ssid);
+        wifi_act_task_t *t = g_new0(wifi_act_task_t, 1);
+        t->kind = WIFI_ACT_CONNECT;
+        t->use_saved_up = d->is_saved;
+        snprintf(t->ssid, sizeof(t->ssid), "%s", d->ssid);
+        wifi_start_action(d->st, t);
+    } else {
+        wifi_open_connect_popover(d->st, GTK_WIDGET(btn), d->ssid, false, true);
+    }
+}
+
+static void on_wifi_row_password(GtkButton *btn, gpointer ud) {
+    wifi_row_act_t *d = (wifi_row_act_t *)ud;
+    if (!d || !d->st || !d->st->alive || d->st->busy_ssid[0]) return;
+    wifi_open_connect_popover(d->st, GTK_WIDGET(btn), d->ssid, false, true);
+}
+
+static void on_wifi_row_forget(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    wifi_row_act_t *d = (wifi_row_act_t *)ud;
+    if (!d || !d->st || !d->st->alive || d->st->busy_ssid[0]) return;
+    snprintf(d->st->busy_ssid, sizeof(d->st->busy_ssid), "%s", d->ssid);
+    wifi_act_task_t *t = g_new0(wifi_act_task_t, 1);
+    t->kind = WIFI_ACT_FORGET;
+    snprintf(t->ssid, sizeof(t->ssid), "%s", d->ssid);
+    wifi_start_action(d->st, t);
+}
+
+static void on_wifi_power_notify(GObject *obj, GParamSpec *pspec, gpointer ud) {
+    (void)pspec;
+    wifi_page_t *st = (wifi_page_t *)ud;
+    if (!st || !st->alive || st->syncing) return;
+    bool active = gtk_switch_get_active(GTK_SWITCH(obj));
+    wifi_act_task_t *t = g_new0(wifi_act_task_t, 1);
+    t->kind = WIFI_ACT_POWER;
+    t->power_on = active;
+    wifi_start_action(st, t);
+}
+
+static void on_wifi_rescan_clicked(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    wifi_page_t *st = (wifi_page_t *)ud;
+    if (!st || !st->alive || st->scanning) return;
+    wifi_refresh_async(st, true);
+}
+
+static void on_wifi_join_hidden_clicked(GtkButton *btn, gpointer ud) {
+    wifi_page_t *st = (wifi_page_t *)ud;
+    if (!st || !st->alive) return;
+    wifi_open_connect_popover(st, GTK_WIDGET(btn), "", true, true);
+}
+
+static void on_wifi_disconnect_clicked(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    wifi_page_t *st = (wifi_page_t *)ud;
+    if (!st || !st->alive || !st->active_ifname[0]) return;
+    wifi_act_task_t *t = g_new0(wifi_act_task_t, 1);
+    t->kind = WIFI_ACT_DISCONNECT;
+    snprintf(t->ifname, sizeof(t->ifname), "%s", st->active_ifname);
+    wifi_start_action(st, t);
+}
+
+static void on_wifi_details_clicked(GtkButton *btn, gpointer ud) {
+    wifi_page_t *st = (wifi_page_t *)ud;
+    if (!st || !st->alive || !st->last_snap) return;
+    wifi_snapshot_t *snap = st->last_snap;
+
+    GtkWidget *pop = gtk_popover_new();
+    g_signal_connect_swapped(btn, "destroy", G_CALLBACK(gtk_widget_unparent), pop);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_margin_start(box, 12);
+    gtk_widget_set_margin_end(box, 12);
+    gtk_widget_set_margin_top(box, 10);
+    gtk_widget_set_margin_bottom(box, 10);
+    gtk_widget_set_size_request(box, 260, -1);
+
+    GtkWidget *hdr = gtk_label_new(snap->active_ssid);
+    gtk_label_set_xalign(GTK_LABEL(hdr), 0.0f);
+    gtk_widget_add_css_class(hdr, "title");
+    gtk_box_append(GTK_BOX(box), hdr);
+
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 5);
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 14);
+
+    char sig_s[32];
+    snprintf(sig_s, sizeof(sig_s), "%d%%", snap->active_signal);
+    const char *keys[] = { "Interface", "IPv4 Address", "Router / Gateway", "DNS", "Security", "Signal", "Band" };
+    const char *vals[] = {
+        snap->ifname[0] ? snap->ifname : "—",
+        snap->ip4[0] ? snap->ip4 : "—",
+        snap->gateway[0] ? snap->gateway : "—",
+        snap->dns[0] ? snap->dns : "—",
+        snap->active_security[0] ? snap->active_security : "—",
+        snap->active_signal > 0 ? sig_s : "—",
+        snap->active_freq[0] ? snap->active_freq : "—"
+    };
+    for (int r = 0; r < 7; r++) {
+        GtkWidget *kl = gtk_label_new(keys[r]);
+        gtk_label_set_xalign(GTK_LABEL(kl), 0.0f);
+        gtk_widget_add_css_class(kl, "subtitle");
+        GtkWidget *vl = gtk_label_new(vals[r]);
+        gtk_label_set_xalign(GTK_LABEL(vl), 1.0f);
+        gtk_widget_set_hexpand(vl, TRUE);
+        gtk_label_set_selectable(GTK_LABEL(vl), TRUE);
+        gtk_widget_add_css_class(vl, "title");
+        gtk_grid_attach(GTK_GRID(grid), kl, 0, r, 1, 1);
+        gtk_grid_attach(GTK_GRID(grid), vl, 1, r, 1, 1);
+    }
+    gtk_box_append(GTK_BOX(box), grid);
+
+    wifi_row_act_t *fd = g_new0(wifi_row_act_t, 1);
+    fd->st = wifi_page_ref(st);
+    snprintf(fd->ssid, sizeof(fd->ssid), "%s", snap->active_ssid);
+    GtkWidget *btn_fgt = gtk_button_new_with_label("Forget This Network");
+    gtk_widget_add_css_class(btn_fgt, "btn-destructive");
+    g_signal_connect_data(btn_fgt, "clicked", G_CALLBACK(on_wifi_row_forget), fd, free_wifi_row_act, 0);
+    g_signal_connect(btn_fgt, "clicked", G_CALLBACK(on_wifi_pw_cancel), pop);
+    gtk_box_append(GTK_BOX(box), btn_fgt);
 
     gtk_popover_set_child(GTK_POPOVER(pop), box);
     gtk_widget_set_parent(pop, GTK_WIDGET(btn));
     gtk_popover_popup(GTK_POPOVER(pop));
 }
 
-GtkWidget *build_page_wifi(void) {
-    GtkWidget *page = ui_page_container("Wi-Fi", "Connect to wireless networks, manage internet connections and security.");
-
-    // 1. Wi-Fi Power Switch Card
-    char radio_out[32] = "";
-    bool wifi_enabled = true;
-    if (run_cmd_capture("nmcli radio wifi 2>/dev/null", radio_out, sizeof(radio_out))) {
-        wifi_enabled = (strstr(radio_out, "enabled") != NULL);
+static void wifi_apply_snapshot(wifi_page_t *st, wifi_snapshot_t *snap) {
+    if (!st || !st->alive || !snap) {
+        g_free(snap);
+        return;
     }
-    GtkWidget *c_pwr = ui_card(page, NULL);
-    GtkWidget *sw_pwr = ui_switch(wifi_enabled, on_wifi_power_toggled, NULL);
-    ui_add_row(c_pwr, "Wi-Fi Power", "Turn Wi-Fi wireless networking on or off", sw_pwr, "network-wireless-symbolic", "badge-wifi");
 
-    // 2. Active Connection Card
-    char act_buf[256] = "";
-    bool has_active = run_cmd_capture("nmcli -t -f TYPE,STATE,CONNECTION dev 2>/dev/null | grep '^wifi:connected' | cut -d: -f3",
-                                      act_buf, sizeof(act_buf));
-    if (has_active && act_buf[0]) {
-        GtkWidget *c_act = ui_card(page, "CURRENT NETWORK");
+    g_free(st->last_snap);
+    st->last_snap = snap;
+
+    snprintf(st->active_ifname, sizeof(st->active_ifname), "%s", snap->ifname);
+    snprintf(st->active_ssid, sizeof(st->active_ssid), "%s", snap->active_ssid);
+
+    st->syncing = true;
+    gtk_switch_set_active(GTK_SWITCH(st->sw_power), snap->wifi_enabled);
+    st->syncing = false;
+
+    if (st->state_pill) {
+        gtk_widget_remove_css_class(st->state_pill, "connected-pill");
+        gtk_widget_remove_css_class(st->state_pill, "disconnected-pill");
+        if (!snap->wifi_enabled) {
+            gtk_label_set_text(GTK_LABEL(st->state_pill), "Off");
+            gtk_widget_add_css_class(st->state_pill, "disconnected-pill");
+        } else if (snap->connected) {
+            gtk_label_set_text(GTK_LABEL(st->state_pill), "Connected");
+            gtk_widget_add_css_class(st->state_pill, "connected-pill");
+        } else {
+            gtk_label_set_text(GTK_LABEL(st->state_pill), "Not Connected");
+            gtk_widget_add_css_class(st->state_pill, "disconnected-pill");
+        }
+    }
+
+    if (st->scan_btn) {
+        gtk_widget_set_sensitive(st->scan_btn, snap->wifi_enabled && !st->scanning);
+    }
+    if (st->scan_spinner) {
+        if (!st->scanning) gtk_spinner_stop(GTK_SPINNER(st->scan_spinner));
+        gtk_widget_set_visible(st->scan_spinner, st->scanning);
+    }
+
+    // Current Network card
+    ui_clear_box(st->current_card);
+    if (snap->wifi_enabled && snap->connected && snap->active_ssid[0]) {
+        gtk_widget_set_visible(st->current_sec, TRUE);
+        char sub[256] = "Connected";
+        if (snap->active_signal > 0) {
+            snprintf(sub, sizeof(sub), "Connected • %d%%", snap->active_signal);
+        }
+        if (snap->active_freq[0]) {
+            strncat(sub, " • ", sizeof(sub) - strlen(sub) - 1);
+            strncat(sub, snap->active_freq, sizeof(sub) - strlen(sub) - 1);
+        }
+        if (snap->active_security[0]) {
+            strncat(sub, " • ", sizeof(sub) - strlen(sub) - 1);
+            strncat(sub, snap->active_security, sizeof(sub) - strlen(sub) - 1);
+        }
+        if (snap->ip4[0]) {
+            strncat(sub, " • ", sizeof(sub) - strlen(sub) - 1);
+            strncat(sub, snap->ip4, sizeof(sub) - strlen(sub) - 1);
+        }
+
+        GtkWidget *ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        GtkWidget *btn_det = gtk_button_new_with_label("Details");
+        gtk_widget_add_css_class(btn_det, "btn-subtle");
+        g_signal_connect(btn_det, "clicked", G_CALLBACK(on_wifi_details_clicked), st);
+        gtk_box_append(GTK_BOX(ctrl), btn_det);
+
         GtkWidget *btn_disc = gtk_button_new_with_label("Disconnect");
         gtk_widget_add_css_class(btn_disc, "btn-destructive");
-        g_signal_connect(btn_disc, "clicked", G_CALLBACK(on_wifi_disconnect_clicked), NULL);
-        ui_add_row(c_act, act_buf, "Connected and active", btn_disc, "network-wireless-symbolic", "badge-wifi");
-    }
+        g_signal_connect(btn_disc, "clicked", G_CALLBACK(on_wifi_disconnect_clicked), st);
+        gtk_box_append(GTK_BOX(ctrl), btn_disc);
 
-    // 3. Known / Available Networks Card
-    GtkWidget *c_nets = ui_card(page, "AVAILABLE NETWORKS");
-    char scan_buf[4096] = "";
-    if (run_cmd_capture("nmcli dev wifi list --rescan no -t -f IN-USE,SSID,SIGNAL,SECURITY 2>/dev/null | head -n 12", scan_buf, sizeof(scan_buf))) {
-        char *line = strtok(scan_buf, "\n");
-        int count = 0;
-        while (line && count < 8) {
-            char in_use[8] = "", ssid[128] = "", sig[16] = "", sec[64] = "";
-            char *colon1 = strchr(line, ':');
-            if (colon1) {
-                *colon1 = '\0';
-                strncpy(in_use, line, sizeof(in_use) - 1);
-                char *colon2 = strchr(colon1 + 1, ':');
-                if (colon2) {
-                    *colon2 = '\0';
-                    strncpy(ssid, colon1 + 1, sizeof(ssid) - 1);
-                    char *colon3 = strchr(colon2 + 1, ':');
-                    if (colon3) {
-                        *colon3 = '\0';
-                        strncpy(sig, colon2 + 1, sizeof(sig) - 1);
-                        strncpy(sec, colon3 + 1, sizeof(sec) - 1);
-                    }
-                }
-            }
-            if (ssid[0] != '\0') {
-                char sub_buf[128];
-                snprintf(sub_buf, sizeof(sub_buf), "Signal: %s%%  •  Security: %s", sig, sec[0] ? sec : "Open");
-
-                GtkWidget *btn = gtk_button_new_with_label("Connect");
-                gtk_widget_add_css_class(btn, "btn-primary");
-                g_signal_connect(btn, "clicked", G_CALLBACK(on_wifi_connect_clicked), g_strdup(ssid));
-
-                const char *icon = (strstr(sec, "WPA") || strstr(sec, "WEP")) ? "network-wireless-encrypted-symbolic" : "network-wireless-symbolic";
-                ui_add_row(c_nets, ssid, sub_buf, btn, icon, "badge-wifi");
-                count++;
-            }
-            line = strtok(NULL, "\n");
-        }
-        if (count == 0) {
-            ui_add_row(c_nets, "No Wi-Fi Networks Found", "Ensure Wi-Fi is enabled and in range", NULL, "network-wireless-offline-symbolic", "badge-wifi");
-        }
+        ui_add_row(st->current_card, snap->active_ssid, sub, ctrl,
+                   snap->active_signal > 0 ? wifi_signal_icon(snap->active_signal) : "network-wireless-symbolic",
+                   "badge-wifi");
     } else {
-        ui_add_row(c_nets, "Scanning for Wi-Fi Networks...", "Please wait a moment", NULL, "network-wireless-symbolic", "badge-wifi");
+        gtk_widget_set_visible(st->current_sec, FALSE);
     }
+
+    // Available Networks card
+    ui_clear_box(st->avail_card);
+    if (!snap->wifi_enabled) {
+        ui_add_row(st->avail_card, "Wi-Fi is Turned Off",
+                   "Turn on Wi-Fi to view and connect to nearby networks",
+                   NULL, "network-wireless-offline-symbolic", "badge-wifi");
+    } else if (snap->avail_count == 0) {
+        ui_add_row(st->avail_card,
+                   st->scanning ? "Scanning for Networks…" : "No Other Wi-Fi Networks Found",
+                   st->scanning ? "Searching nearby access points" : "Click Rescan to search again",
+                   NULL, "network-wireless-symbolic", "badge-wifi");
+    } else {
+        for (int i = 0; i < snap->avail_count; i++) {
+            const wifi_net_info_t *n = &snap->avail[i];
+            bool is_open = (strcmp(n->security, "Open") == 0);
+            bool is_busy = (st->busy_ssid[0] && strcmp(st->busy_ssid, n->ssid) == 0);
+
+            char sub[192];
+            snprintf(sub, sizeof(sub), "%d%%", n->signal);
+            if (n->freq[0]) {
+                strncat(sub, " • ", sizeof(sub) - strlen(sub) - 1);
+                strncat(sub, n->freq, sizeof(sub) - strlen(sub) - 1);
+            }
+            strncat(sub, " • ", sizeof(sub) - strlen(sub) - 1);
+            strncat(sub, n->security, sizeof(sub) - strlen(sub) - 1);
+
+            GtkWidget *ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+            if (n->is_saved) {
+                GtkWidget *pill = gtk_label_new("Saved");
+                gtk_widget_add_css_class(pill, "tag-pill");
+                gtk_widget_set_valign(pill, GTK_ALIGN_CENTER);
+                gtk_box_append(GTK_BOX(ctrl), pill);
+
+                wifi_row_act_t *pd = g_new0(wifi_row_act_t, 1);
+                pd->st = wifi_page_ref(st);
+                snprintf(pd->ssid, sizeof(pd->ssid), "%s", n->ssid);
+                GtkWidget *btn_pw = gtk_button_new_from_icon_name("dialog-password-symbolic");
+                gtk_widget_add_css_class(btn_pw, "btn-subtle");
+                gtk_widget_set_tooltip_text(btn_pw, "Connect with New Password");
+                gtk_widget_set_sensitive(btn_pw, st->busy_ssid[0] == '\0');
+                g_signal_connect_data(btn_pw, "clicked", G_CALLBACK(on_wifi_row_password), pd, free_wifi_row_act, 0);
+                gtk_box_append(GTK_BOX(ctrl), btn_pw);
+            }
+
+            if (is_busy) {
+                GtkWidget *sp = gtk_spinner_new();
+                gtk_spinner_start(GTK_SPINNER(sp));
+                gtk_box_append(GTK_BOX(ctrl), sp);
+            }
+
+            GtkWidget *btn_conn = gtk_button_new_with_label(is_busy ? "Connecting…" : "Connect");
+            gtk_widget_add_css_class(btn_conn, n->is_saved ? "btn-subtle" : "btn-primary");
+            gtk_widget_set_sensitive(btn_conn, st->busy_ssid[0] == '\0');
+
+            wifi_row_act_t *cd = g_new0(wifi_row_act_t, 1);
+            cd->st = wifi_page_ref(st);
+            snprintf(cd->ssid, sizeof(cd->ssid), "%s", n->ssid);
+            cd->is_saved = n->is_saved;
+            cd->is_open = is_open;
+            g_signal_connect_data(btn_conn, "clicked", G_CALLBACK(on_wifi_row_connect), cd, free_wifi_row_act, 0);
+            gtk_box_append(GTK_BOX(ctrl), btn_conn);
+
+            ui_add_row(st->avail_card, n->ssid, sub, ctrl, wifi_signal_icon(n->signal), "badge-wifi");
+        }
+    }
+
+    // Saved / Known Networks
+    if (st->known_expander && st->known_card) {
+        char exp_lbl[64];
+        snprintf(exp_lbl, sizeof(exp_lbl), "Saved Networks (%d)", snap->saved_count);
+        gtk_expander_set_label(GTK_EXPANDER(st->known_expander), exp_lbl);
+
+        ui_clear_box(st->known_card);
+        if (snap->saved_count == 0) {
+            ui_add_row(st->known_card, "No Saved Networks", "Connected Wi-Fi profiles appear here",
+                       NULL, "network-wireless-symbolic", "badge-wifi");
+        } else {
+            for (int i = 0; i < snap->saved_count; i++) {
+                const char *sname = snap->saved[i];
+                bool is_active = snap->connected && strcmp(sname, snap->active_ssid) == 0;
+
+                GtkWidget *ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+                if (is_active) {
+                    GtkWidget *pill = gtk_label_new("Active");
+                    gtk_widget_add_css_class(pill, "connected-pill");
+                    gtk_box_append(GTK_BOX(ctrl), pill);
+                }
+                GtkWidget *btn_del = gtk_button_new_from_icon_name("user-trash-symbolic");
+                gtk_widget_add_css_class(btn_del, "btn-icon-destructive");
+                gtk_widget_set_tooltip_text(btn_del, "Forget Network");
+                gtk_widget_set_sensitive(btn_del, st->busy_ssid[0] == '\0');
+                wifi_row_act_t *fd = g_new0(wifi_row_act_t, 1);
+                fd->st = wifi_page_ref(st);
+                snprintf(fd->ssid, sizeof(fd->ssid), "%s", sname);
+                g_signal_connect_data(btn_del, "clicked", G_CALLBACK(on_wifi_row_forget), fd, free_wifi_row_act, 0);
+                gtk_box_append(GTK_BOX(ctrl), btn_del);
+
+                ui_add_row(st->known_card, sname, is_active ? "Currently connected" : "Saved Wi-Fi profile",
+                           ctrl, "network-wireless-encrypted-symbolic", "badge-wifi");
+            }
+        }
+    }
+}
+
+static void on_wifi_page_destroy(GtkWidget *w, gpointer ud) {
+    (void)w;
+    wifi_page_t *st = (wifi_page_t *)ud;
+    if (!st) return;
+    st->alive = false;
+    if (st->banner_timer_id > 0) {
+        g_source_remove(st->banner_timer_id);
+        st->banner_timer_id = 0;
+    }
+    wifi_page_unref(st);
+}
+
+GtkWidget *build_page_wifi(void) {
+    GtkWidget *page = ui_page_container("Wi-Fi", "Connect to wireless networks, view connection details, and manage saved networks.");
+
+    wifi_page_t *st = g_new0(wifi_page_t, 1);
+    st->refcnt = 1;
+    st->alive = true;
+    st->page = page;
+    g_signal_connect(page, "destroy", G_CALLBACK(on_wifi_page_destroy), st);
+
+    st->banner = ui_make_banner(page, &st->banner_lbl);
+
+    // 1. Power Card
+    GtkWidget *c_pwr = ui_card(page, NULL);
+    GtkWidget *pwr_ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    st->state_pill = gtk_label_new("Checking…");
+    gtk_widget_add_css_class(st->state_pill, "disconnected-pill");
+    gtk_widget_set_valign(st->state_pill, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(pwr_ctrl), st->state_pill);
+
+    st->sw_power = gtk_switch_new();
+    g_signal_connect(st->sw_power, "notify::active", G_CALLBACK(on_wifi_power_notify), st);
+    gtk_box_append(GTK_BOX(pwr_ctrl), st->sw_power);
+    ui_add_row(c_pwr, "Wi-Fi", "Enable or disable wireless networking", pwr_ctrl, "network-wireless-symbolic", "badge-wifi");
+
+    GtkWidget *btn_hidden = gtk_button_new_with_label("Join Other…");
+    gtk_widget_add_css_class(btn_hidden, "btn-subtle");
+    g_signal_connect(btn_hidden, "clicked", G_CALLBACK(on_wifi_join_hidden_clicked), st);
+    ui_add_row(c_pwr, "Other Network", "Connect to a hidden SSID or custom network", btn_hidden,
+               "network-wireless-encrypted-symbolic", "badge-wifi");
+
+    // 2. Current Network Section
+    st->current_sec = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_append(GTK_BOX(page), st->current_sec);
+    st->current_card = ui_card(st->current_sec, "CURRENT NETWORK");
+    gtk_widget_set_visible(st->current_sec, FALSE);
+
+    // 3. Available Networks Section
+    GtkWidget *avail_hdr_actions = NULL;
+    ui_section_header_with_actions(page, "AVAILABLE NETWORKS", &avail_hdr_actions);
+
+    st->scan_spinner = gtk_spinner_new();
+    gtk_widget_set_visible(st->scan_spinner, FALSE);
+    gtk_box_append(GTK_BOX(avail_hdr_actions), st->scan_spinner);
+
+    st->scan_btn = gtk_button_new_with_label("Rescan");
+    gtk_widget_add_css_class(st->scan_btn, "btn-subtle");
+    g_signal_connect(st->scan_btn, "clicked", G_CALLBACK(on_wifi_rescan_clicked), st);
+    gtk_box_append(GTK_BOX(avail_hdr_actions), st->scan_btn);
+
+    st->avail_card = ui_card(page, NULL);
+    ui_add_row(st->avail_card, "Loading Wi-Fi Networks…", "Reading nearby access points",
+               NULL, "network-wireless-symbolic", "badge-wifi");
+
+    // 4. Saved Networks Collapsible Section
+    st->known_expander = gtk_expander_new("Saved Networks");
+    gtk_widget_set_margin_top(st->known_expander, 8);
+    st->known_card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(st->known_card, "card");
+    gtk_expander_set_child(GTK_EXPANDER(st->known_expander), st->known_card);
+    gtk_box_append(GTK_BOX(page), st->known_expander);
+
+    // Immediate cached list + background rescan
+    wifi_refresh_async(st, false);
+    wifi_refresh_async(st, true);
 
     return page;
 }
@@ -197,24 +1074,589 @@ GtkWidget *build_page_wifi(void) {
 // PAGE: BLUETOOTH
 // -------------------------------------------------------------
 
-static void on_bt_power_toggled(bool active, gpointer user_data) {
-    (void)user_data;
-    if (active) run_cmd_async("bluetoothctl power on");
-    else run_cmd_async("bluetoothctl power off");
+#define MAX_BT_DEVS 24
+
+typedef struct {
+    char mac[32];
+    char name[128];
+    char icon[64];
+    bool paired;
+    bool connected;
+    bool trusted;
+    int battery; // -1 if unknown
+} bt_dev_info_t;
+
+typedef struct {
+    bool powered;
+    bool discoverable;
+    char alias[128];
+    char ctrl_mac[32];
+    bt_dev_info_t paired[MAX_BT_DEVS];
+    int paired_count;
+    bt_dev_info_t nearby[MAX_BT_DEVS];
+    int nearby_count;
+    char cards_json[32768];
+} bt_snapshot_t;
+
+typedef struct {
+    gint refcnt;
+    bool alive;
+    bool syncing;
+    bool scanning;
+    char busy_mac[32];
+    char busy_action[24];
+    bt_snapshot_t *last_snap;
+
+    GSubprocess *scan_proc;
+    guint scan_poll_id;
+    guint scan_stop_id;
+    guint banner_timer_id;
+
+    GtkWidget *page;
+    GtkWidget *banner;
+    GtkWidget *banner_lbl;
+    GtkWidget *sw_power;
+    GtkWidget *sw_disc;
+    GtkWidget *adapter_sub_lbl;
+    GtkWidget *power_pill;
+    GtkWidget *my_card;
+    GtkWidget *nearby_sec;
+    GtkWidget *nearby_card;
+    GtkWidget *scan_btn;
+    GtkWidget *scan_spinner;
+    GtkWidget *codecs_card;
+} bt_page_t;
+
+static bt_page_t *bt_page_ref(bt_page_t *st) {
+    if (st) g_atomic_int_inc(&st->refcnt);
+    return st;
 }
 
-static void on_bt_disc_toggled(bool active, gpointer user_data) {
-    (void)user_data;
-    if (active) run_cmd_async("bluetoothctl discoverable on");
-    else run_cmd_async("bluetoothctl discoverable off");
+static void bt_page_unref(bt_page_t *st) {
+    if (!st) return;
+    if (g_atomic_int_dec_and_test(&st->refcnt)) {
+        g_free(st->last_snap);
+        g_free(st);
+    }
 }
 
-static void on_bt_device_action(GtkButton *btn, gpointer user_data) {
+static gboolean on_bt_banner_timeout(gpointer ud) {
+    bt_page_t *st = (bt_page_t *)ud;
+    if (!st) return G_SOURCE_REMOVE;
+    st->banner_timer_id = 0;
+    if (st->alive && st->banner) {
+        gtk_widget_set_visible(st->banner, FALSE);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void bt_show_banner(bt_page_t *st, const char *msg, bool is_err) {
+    if (!st || !st->alive) return;
+    ui_set_banner_text(st->banner, st->banner_lbl, &st->banner_timer_id,
+                       msg, is_err, on_bt_banner_timeout, st);
+}
+
+static void bt_strip_ansi(char *s) {
+    if (!s) return;
+    char *dst = s;
+    for (const char *src = s; *src; src++) {
+        if ((unsigned char)*src == 0x1b && *(src + 1) == '[') {
+            src += 2;
+            while (*src && !((*src >= '@' && *src <= '~'))) src++;
+            if (!*src) break;
+            continue;
+        }
+        *dst++ = *src;
+    }
+    *dst = '\0';
+}
+
+static bool bt_is_raw_mac_name(const char *name, const char *mac) {
+    if (!name || !*name || !mac || !*mac) return true;
+    char a[32] = "", b[32] = "";
+    int ai = 0, bi = 0;
+    for (const char *p = name; *p && ai < 31; p++) {
+        if (*p != ':' && *p != '-' && *p != ' ') a[ai++] = (char)g_ascii_toupper(*p);
+    }
+    for (const char *p = mac; *p && bi < 31; p++) {
+        if (*p != ':' && *p != '-' && *p != ' ') b[bi++] = (char)g_ascii_toupper(*p);
+    }
+    return ai > 0 && strcmp(a, b) == 0;
+}
+
+static const char *bt_device_icon(const char *icon_prop) {
+    if (!icon_prop || !*icon_prop) return "bluetooth-symbolic";
+    if (strstr(icon_prop, "headset") || strstr(icon_prop, "headphone")) return "audio-headphones-symbolic";
+    if (strstr(icon_prop, "audio") || strstr(icon_prop, "speaker")) return "audio-speakers-symbolic";
+    if (strstr(icon_prop, "mouse")) return "input-mouse-symbolic";
+    if (strstr(icon_prop, "keyboard")) return "input-keyboard-symbolic";
+    if (strstr(icon_prop, "gaming")) return "input-gaming-symbolic";
+    if (strstr(icon_prop, "phone")) return "phone-symbolic";
+    if (strstr(icon_prop, "computer")) return "computer-symbolic";
+    return "bluetooth-symbolic";
+}
+
+static void bt_parse_device_info(bt_dev_info_t *d) {
+    if (!d || !d->mac[0]) return;
+    d->battery = -1;
+    char info[4096] = "";
+    const char *argv[] = { "bluetoothctl", "info", d->mac, NULL };
+    if (!run_argv_capture(argv, info, sizeof(info), NULL, 0)) return;
+    bt_strip_ansi(info);
+
+    d->connected = (strstr(info, "Connected: yes") != NULL);
+    d->trusted = (strstr(info, "Trusted: yes") != NULL);
+    if (strstr(info, "Paired: yes") != NULL) d->paired = true;
+
+    const char *ic = strstr(info, "Icon:");
+    if (ic) {
+        ic += 5;
+        while (*ic == ' ' || *ic == '\t') ic++;
+        int k = 0;
+        while (ic[k] && ic[k] != '\n' && ic[k] != '\r' && k < (int)sizeof(d->icon) - 1) {
+            d->icon[k] = ic[k];
+            k++;
+        }
+        d->icon[k] = '\0';
+    }
+
+    const char *bat = strstr(info, "Battery Percentage:");
+    if (bat) {
+        const char *lp = strchr(bat, '(');
+        if (lp) {
+            int pct = atoi(lp + 1);
+            if (pct >= 0 && pct <= 100) d->battery = pct;
+        }
+    }
+}
+
+static int cmp_bt_paired(const void *a, const void *b) {
+    const bt_dev_info_t *da = (const bt_dev_info_t *)a;
+    const bt_dev_info_t *db = (const bt_dev_info_t *)b;
+    if (da->connected != db->connected) return db->connected - da->connected;
+    return g_ascii_strcasecmp(da->name, db->name);
+}
+
+static bt_snapshot_t *bt_fetch_snapshot(void) {
+    bt_snapshot_t *snap = g_new0(bt_snapshot_t, 1);
+
+    char out[8192] = "";
+    const char *show_argv[] = { "bluetoothctl", "show", NULL };
+    if (run_argv_capture(show_argv, out, sizeof(out), NULL, 0)) {
+        bt_strip_ansi(out);
+        snap->powered = (strstr(out, "Powered: yes") != NULL);
+        snap->discoverable = (strstr(out, "Discoverable: yes") != NULL);
+
+        const char *cp = strstr(out, "Controller ");
+        if (cp) {
+            sscanf(cp + 11, "%31s", snap->ctrl_mac);
+        }
+        const char *ap = strstr(out, "Alias:");
+        if (!ap) ap = strstr(out, "Name:");
+        if (ap) {
+            ap = strchr(ap, ':') + 1;
+            while (*ap == ' ' || *ap == '\t') ap++;
+            int k = 0;
+            while (ap[k] && ap[k] != '\n' && ap[k] != '\r' && k < (int)sizeof(snap->alias) - 1) {
+                snap->alias[k] = ap[k];
+                k++;
+            }
+            snap->alias[k] = '\0';
+        }
+    }
+
+    // 1. Paired devices
+    const char *paired_argv[] = { "bluetoothctl", "devices", "Paired", NULL };
+    if (run_argv_capture(paired_argv, out, sizeof(out), NULL, 0)) {
+        bt_strip_ansi(out);
+        char *saveptr = NULL;
+        for (char *line = strtok_r(out, "\n", &saveptr); line; line = strtok_r(NULL, "\n", &saveptr)) {
+            if (strncmp(line, "Device ", 7) != 0) continue;
+            if (snap->paired_count >= MAX_BT_DEVS) break;
+            char mac[32] = "", name[128] = "";
+            if (sscanf(line + 7, "%31s %127[^\n]", mac, name) >= 1 && mac[0]) {
+                bt_dev_info_t *d = &snap->paired[snap->paired_count];
+                snprintf(d->mac, sizeof(d->mac), "%s", mac);
+                snprintf(d->name, sizeof(d->name), "%s", name[0] ? name : mac);
+                d->paired = true;
+                bt_parse_device_info(d);
+                snap->paired_count++;
+            }
+        }
+        if (snap->paired_count > 1) {
+            qsort(snap->paired, (size_t)snap->paired_count, sizeof(bt_dev_info_t), cmp_bt_paired);
+        }
+    }
+
+    // 2. Nearby unpaired devices
+    if (snap->powered) {
+        const char *all_argv[] = { "bluetoothctl", "devices", NULL };
+        if (run_argv_capture(all_argv, out, sizeof(out), NULL, 0)) {
+            bt_strip_ansi(out);
+            char *saveptr = NULL;
+            for (char *line = strtok_r(out, "\n", &saveptr); line; line = strtok_r(NULL, "\n", &saveptr)) {
+                if (strncmp(line, "Device ", 7) != 0) continue;
+                char mac[32] = "", name[128] = "";
+                if (sscanf(line + 7, "%31s %127[^\n]", mac, name) < 1 || !mac[0]) continue;
+
+                bool already = false;
+                for (int i = 0; i < snap->paired_count; i++) {
+                    if (strcasecmp(snap->paired[i].mac, mac) == 0) {
+                        already = true;
+                        break;
+                    }
+                }
+                if (already || bt_is_raw_mac_name(name, mac)) continue;
+
+                if (snap->nearby_count < MAX_BT_DEVS) {
+                    bt_dev_info_t *d = &snap->nearby[snap->nearby_count++];
+                    snprintf(d->mac, sizeof(d->mac), "%s", mac);
+                    snprintf(d->name, sizeof(d->name), "%s", name);
+                    d->battery = -1;
+                    if (snap->nearby_count <= 12) bt_parse_device_info(d);
+                }
+            }
+        }
+    }
+
+    // 3. PipeWire/PulseAudio BlueZ cards JSON for codec switching
+    const char *pactl_argv[] = { "pactl", "-f", "json", "list", "cards", NULL };
+    run_argv_capture(pactl_argv, snap->cards_json, sizeof(snap->cards_json), NULL, 0);
+
+    return snap;
+}
+
+static void bt_apply_snapshot(bt_page_t *st, bt_snapshot_t *snap);
+static void bt_refresh_async(bt_page_t *st);
+
+typedef struct {
+    bt_page_t *st;
+    bt_snapshot_t *snap;
+} bt_refresh_task_t;
+
+static gboolean bt_refresh_idle(gpointer ud) {
+    bt_refresh_task_t *t = (bt_refresh_task_t *)ud;
+    if (t->st && t->st->alive) {
+        bt_apply_snapshot(t->st, t->snap);
+    } else {
+        g_free(t->snap);
+    }
+    bt_page_unref(t->st);
+    g_free(t);
+    return G_SOURCE_REMOVE;
+}
+
+static gpointer bt_refresh_worker(gpointer ud) {
+    bt_refresh_task_t *t = (bt_refresh_task_t *)ud;
+    t->snap = bt_fetch_snapshot();
+    g_idle_add(bt_refresh_idle, t);
+    return NULL;
+}
+
+static void bt_refresh_async(bt_page_t *st) {
+    if (!st || !st->alive) return;
+    bt_refresh_task_t *t = g_new0(bt_refresh_task_t, 1);
+    t->st = bt_page_ref(st);
+    g_thread_new("bt-refresh", bt_refresh_worker, t);
+}
+
+static void bt_stop_scan_internal(bt_page_t *st, bool run_scan_off) {
+    if (!st) return;
+    st->scanning = false;
+    if (st->scan_poll_id > 0) {
+        g_source_remove(st->scan_poll_id);
+        st->scan_poll_id = 0;
+    }
+    if (st->scan_stop_id > 0) {
+        g_source_remove(st->scan_stop_id);
+        st->scan_stop_id = 0;
+    }
+    if (st->scan_proc) {
+        g_subprocess_force_exit(st->scan_proc);
+        g_clear_object(&st->scan_proc);
+    }
+    if (run_scan_off) {
+        run_cmd_async("bluetoothctl scan off >/dev/null 2>&1");
+    }
+    if (st->alive) {
+        if (st->scan_btn) gtk_button_set_label(GTK_BUTTON(st->scan_btn), "Scan");
+        if (st->scan_spinner) {
+            gtk_spinner_stop(GTK_SPINNER(st->scan_spinner));
+            gtk_widget_set_visible(st->scan_spinner, FALSE);
+        }
+    }
+}
+
+static gboolean on_bt_scan_poll(gpointer ud) {
+    bt_page_t *st = (bt_page_t *)ud;
+    if (!st || !st->alive || !st->scanning) return G_SOURCE_REMOVE;
+    bt_refresh_async(st);
+    return G_SOURCE_CONTINUE;
+}
+
+static gboolean on_bt_scan_timeout(gpointer ud) {
+    bt_page_t *st = (bt_page_t *)ud;
+    if (!st) return G_SOURCE_REMOVE;
+    st->scan_stop_id = 0;
+    bt_stop_scan_internal(st, false);
+    if (st->alive) bt_refresh_async(st);
+    return G_SOURCE_REMOVE;
+}
+
+static void bt_start_scan(bt_page_t *st) {
+    if (!st || !st->alive || st->scanning) return;
+    run_cmd_async("bluetoothctl pairable on >/dev/null 2>&1");
+
+    GError *err = NULL;
+    st->scan_proc = g_subprocess_new(
+        G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
+        &err, "bluetoothctl", "--timeout", "15", "scan", "on", NULL);
+    if (err) {
+        bt_show_banner(st, err->message, true);
+        g_error_free(err);
+        return;
+    }
+
+    st->scanning = true;
+    if (st->scan_btn) gtk_button_set_label(GTK_BUTTON(st->scan_btn), "Stop");
+    if (st->scan_spinner) {
+        gtk_widget_set_visible(st->scan_spinner, TRUE);
+        gtk_spinner_start(GTK_SPINNER(st->scan_spinner));
+    }
+    st->scan_poll_id = g_timeout_add(1800, on_bt_scan_poll, st);
+    st->scan_stop_id = g_timeout_add(15500, on_bt_scan_timeout, st);
+    bt_refresh_async(st);
+}
+
+typedef enum {
+    BT_ACT_POWER = 0,
+    BT_ACT_DISC,
+    BT_ACT_CONNECT,
+    BT_ACT_DISCONNECT,
+    BT_ACT_PAIR,
+    BT_ACT_REMOVE
+} bt_act_kind_t;
+
+typedef struct {
+    bt_page_t *st;
+    bt_act_kind_t kind;
+    bool flag;
+    char mac[32];
+    char name[128];
+    bool ok;
+    char err[256];
+    bt_snapshot_t *snap;
+} bt_act_task_t;
+
+static gboolean bt_act_idle(gpointer ud) {
+    bt_act_task_t *t = (bt_act_task_t *)ud;
+    bt_page_t *st = t->st;
+    if (st && st->alive) {
+        st->busy_mac[0] = '\0';
+        st->busy_action[0] = '\0';
+        if (t->snap) {
+            bt_apply_snapshot(st, t->snap);
+            t->snap = NULL;
+        }
+        if (!t->ok) {
+            bt_show_banner(st, t->err[0] ? t->err : "Bluetooth operation failed.", true);
+        } else if (t->kind == BT_ACT_CONNECT) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "Connected to %s", t->name[0] ? t->name : t->mac);
+            bt_show_banner(st, msg, false);
+        } else if (t->kind == BT_ACT_PAIR) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "Paired %s", t->name[0] ? t->name : t->mac);
+            bt_show_banner(st, msg, false);
+        } else if (t->kind == BT_ACT_REMOVE) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "Removed %s", t->name[0] ? t->name : t->mac);
+            bt_show_banner(st, msg, false);
+        }
+    }
+    g_free(t->snap);
+    bt_page_unref(st);
+    g_free(t);
+    return G_SOURCE_REMOVE;
+}
+
+static gpointer bt_act_worker(gpointer ud) {
+    bt_act_task_t *t = (bt_act_task_t *)ud;
+    char out[2048] = "";
+
+    switch (t->kind) {
+    case BT_ACT_POWER: {
+        const char *argv[] = { "bluetoothctl", "power", t->flag ? "on" : "off", NULL };
+        t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        if (t->flag && t->ok) g_usleep(300000);
+        break;
+    }
+    case BT_ACT_DISC: {
+        if (t->flag) {
+            const char *p_argv[] = { "bluetoothctl", "pairable", "on", NULL };
+            run_argv_capture(p_argv, NULL, 0, NULL, 0);
+        }
+        const char *argv[] = { "bluetoothctl", "discoverable", t->flag ? "on" : "off", NULL };
+        t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        break;
+    }
+    case BT_ACT_CONNECT: {
+        const char *argv[] = { "bluetoothctl", "--timeout", "12", "connect", t->mac, NULL };
+        t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        if (!t->ok && !t->err[0] && out[0]) {
+            bt_strip_ansi(out);
+            snprintf(t->err, sizeof(t->err), "%s", out);
+        }
+        if (t->ok) g_usleep(350000); // Give PipeWire a moment to bring up bluez_card
+        break;
+    }
+    case BT_ACT_DISCONNECT: {
+        const char *argv[] = { "bluetoothctl", "--timeout", "8", "disconnect", t->mac, NULL };
+        t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        break;
+    }
+    case BT_ACT_PAIR: {
+        const char *pair_argv[] = { "bluetoothctl", "--timeout", "15", "pair", t->mac, NULL };
+        t->ok = run_argv_capture(pair_argv, out, sizeof(out), t->err, sizeof(t->err));
+        if (!t->ok && !t->err[0] && out[0]) {
+            bt_strip_ansi(out);
+            snprintf(t->err, sizeof(t->err), "%s", out);
+        }
+        if (t->ok) {
+            const char *trust_argv[] = { "bluetoothctl", "trust", t->mac, NULL };
+            run_argv_capture(trust_argv, NULL, 0, NULL, 0);
+            const char *conn_argv[] = { "bluetoothctl", "--timeout", "12", "connect", t->mac, NULL };
+            run_argv_capture(conn_argv, NULL, 0, NULL, 0);
+            g_usleep(350000);
+        }
+        break;
+    }
+    case BT_ACT_REMOVE: {
+        const char *argv[] = { "bluetoothctl", "--timeout", "8", "remove", t->mac, NULL };
+        t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        break;
+    }
+    }
+
+    t->snap = bt_fetch_snapshot();
+    g_idle_add(bt_act_idle, t);
+    return NULL;
+}
+
+static void bt_start_action(bt_page_t *st, bt_act_task_t *t, const char *action_lbl) {
+    t->st = bt_page_ref(st);
+    if (t->mac[0]) {
+        snprintf(st->busy_mac, sizeof(st->busy_mac), "%s", t->mac);
+        snprintf(st->busy_action, sizeof(st->busy_action), "%s", action_lbl ? action_lbl : "Working…");
+    }
+    if (st->last_snap) {
+        bt_snapshot_t *dup = g_memdup2(st->last_snap, sizeof(bt_snapshot_t));
+        bt_apply_snapshot(st, dup);
+    }
+    g_thread_new("bt-act", bt_act_worker, t);
+}
+
+typedef struct {
+    bt_page_t *st;
+    char mac[32];
+    char name[128];
+} bt_dev_cb_t;
+
+static void free_bt_dev_cb(gpointer ud, GClosure *closure) {
+    (void)closure;
+    bt_dev_cb_t *d = (bt_dev_cb_t *)ud;
+    if (!d) return;
+    bt_page_unref(d->st);
+    g_free(d);
+}
+
+static void on_bt_power_notify(GObject *obj, GParamSpec *pspec, gpointer ud) {
+    (void)pspec;
+    bt_page_t *st = (bt_page_t *)ud;
+    if (!st || !st->alive || st->syncing) return;
+    bool active = gtk_switch_get_active(GTK_SWITCH(obj));
+    if (!active && st->scanning) bt_stop_scan_internal(st, false);
+
+    bt_act_task_t *t = g_new0(bt_act_task_t, 1);
+    t->kind = BT_ACT_POWER;
+    t->flag = active;
+    bt_start_action(st, t, NULL);
+}
+
+static void on_bt_disc_notify(GObject *obj, GParamSpec *pspec, gpointer ud) {
+    (void)pspec;
+    bt_page_t *st = (bt_page_t *)ud;
+    if (!st || !st->alive || st->syncing) return;
+    bool active = gtk_switch_get_active(GTK_SWITCH(obj));
+
+    bt_act_task_t *t = g_new0(bt_act_task_t, 1);
+    t->kind = BT_ACT_DISC;
+    t->flag = active;
+    bt_start_action(st, t, NULL);
+}
+
+static void on_bt_scan_btn(GtkButton *btn, gpointer ud) {
     (void)btn;
-    const char *action_and_mac = (const char *)user_data;
-    char cmd[256];
-    snprintf(cmd, sizeof(cmd), "bluetoothctl %s >/dev/null 2>&1 &", action_and_mac);
-    run_cmd_async(cmd);
+    bt_page_t *st = (bt_page_t *)ud;
+    if (!st || !st->alive) return;
+    if (st->scanning) {
+        bt_stop_scan_internal(st, true);
+        bt_refresh_async(st);
+    } else {
+        bt_start_scan(st);
+    }
+}
+
+static void on_bt_dev_connect(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    bt_dev_cb_t *d = (bt_dev_cb_t *)ud;
+    if (!d || !d->st || !d->st->alive || d->st->busy_mac[0]) return;
+    bt_act_task_t *t = g_new0(bt_act_task_t, 1);
+    t->kind = BT_ACT_CONNECT;
+    snprintf(t->mac, sizeof(t->mac), "%s", d->mac);
+    snprintf(t->name, sizeof(t->name), "%s", d->name);
+    bt_start_action(d->st, t, "Connecting…");
+}
+
+static void on_bt_dev_disconnect(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    bt_dev_cb_t *d = (bt_dev_cb_t *)ud;
+    if (!d || !d->st || !d->st->alive || d->st->busy_mac[0]) return;
+    bt_act_task_t *t = g_new0(bt_act_task_t, 1);
+    t->kind = BT_ACT_DISCONNECT;
+    snprintf(t->mac, sizeof(t->mac), "%s", d->mac);
+    snprintf(t->name, sizeof(t->name), "%s", d->name);
+    bt_start_action(d->st, t, "Disconnecting…");
+}
+
+static void on_bt_dev_remove(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    bt_dev_cb_t *d = (bt_dev_cb_t *)ud;
+    if (!d || !d->st || !d->st->alive || d->st->busy_mac[0]) return;
+    bt_act_task_t *t = g_new0(bt_act_task_t, 1);
+    t->kind = BT_ACT_REMOVE;
+    snprintf(t->mac, sizeof(t->mac), "%s", d->mac);
+    snprintf(t->name, sizeof(t->name), "%s", d->name);
+    bt_start_action(d->st, t, "Removing…");
+}
+
+static void on_bt_dev_pair(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    bt_dev_cb_t *d = (bt_dev_cb_t *)ud;
+    if (!d || !d->st || !d->st->alive || d->st->busy_mac[0]) return;
+    bt_act_task_t *t = g_new0(bt_act_task_t, 1);
+    t->kind = BT_ACT_PAIR;
+    snprintf(t->mac, sizeof(t->mac), "%s", d->mac);
+    snprintf(t->name, sizeof(t->name), "%s", d->name);
+    bt_start_action(d->st, t, "Pairing…");
+}
+
+static bt_dev_cb_t *make_bt_dev_cb(bt_page_t *st, const bt_dev_info_t *dev) {
+    bt_dev_cb_t *d = g_new0(bt_dev_cb_t, 1);
+    d->st = bt_page_ref(st);
+    snprintf(d->mac, sizeof(d->mac), "%s", dev->mac);
+    snprintf(d->name, sizeof(d->name), "%s", dev->name);
+    return d;
 }
 
 typedef struct {
@@ -253,70 +1695,10 @@ static void on_bt_codec_selected(int idx, gpointer ud) {
     }
 }
 
-GtkWidget *build_page_bluetooth(void) {
-    GtkWidget *page = ui_page_container("Bluetooth", "Connect wireless headphones, mice, keyboards and accessories.");
-
-    // Power & Discoverable
-    char bt_show[1024] = "";
-    bool powered = true, disc = false;
-    if (run_cmd_capture("bluetoothctl show 2>/dev/null", bt_show, sizeof(bt_show))) {
-        powered = (strstr(bt_show, "Powered: yes") != NULL);
-        disc = (strstr(bt_show, "Discoverable: yes") != NULL);
-    }
-
-    GtkWidget *c_pwr = ui_card(page, NULL);
-    GtkWidget *sw_pwr = ui_switch(powered, on_bt_power_toggled, NULL);
-    ui_add_row(c_pwr, "Bluetooth Power", "Enable or disable Bluetooth radio adapter", sw_pwr, "bluetooth-symbolic", "badge-bluetooth");
-
-    GtkWidget *sw_disc = ui_switch(disc, on_bt_disc_toggled, NULL);
-    ui_add_row(c_pwr, "Discoverable", "Allow other devices to discover this computer", sw_disc, "bluetooth-active-symbolic", "badge-bluetooth");
-
-    // Paired Devices
-    GtkWidget *c_devs = ui_card(page, "MY DEVICES");
-    char dev_buf[2048] = "";
-    int dev_count = 0;
-    if (run_cmd_capture("bluetoothctl devices Paired 2>/dev/null || bluetoothctl devices 2>/dev/null", dev_buf, sizeof(dev_buf))) {
-        char *line = strtok(dev_buf, "\n");
-        while (line && dev_count < 8) {
-            if (strncmp(line, "Device ", 7) == 0) {
-                char mac[32] = {0};
-                char name[128] = {0};
-                sscanf(line + 7, "%31s %[^\n]", mac, name);
-                if (mac[0] && name[0]) {
-                    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-                    GtkWidget *btn_conn = gtk_button_new_with_label("Connect");
-                    gtk_widget_add_css_class(btn_conn, "btn-primary");
-                    char *arg_conn = g_strdup_printf("connect %s", mac);
-                    g_signal_connect(btn_conn, "clicked", G_CALLBACK(on_bt_device_action), arg_conn);
-                    gtk_box_append(GTK_BOX(box), btn_conn);
-
-                    GtkWidget *btn_disc = gtk_button_new_with_label("Disconnect");
-                    char *arg_disc = g_strdup_printf("disconnect %s", mac);
-                    g_signal_connect(btn_disc, "clicked", G_CALLBACK(on_bt_device_action), arg_disc);
-                    gtk_box_append(GTK_BOX(box), btn_disc);
-
-                    GtkWidget *btn_rem = gtk_button_new_with_label("Forget");
-                    gtk_widget_add_css_class(btn_rem, "btn-destructive");
-                    char *arg_rem = g_strdup_printf("remove %s", mac);
-                    g_signal_connect(btn_rem, "clicked", G_CALLBACK(on_bt_device_action), arg_rem);
-                    gtk_box_append(GTK_BOX(box), btn_rem);
-
-                    ui_add_row(c_devs, name, mac, box, "audio-headphones-symbolic", "badge-bluetooth");
-                    dev_count++;
-                }
-            }
-            line = strtok(NULL, "\n");
-        }
-    }
-    if (dev_count == 0) {
-        ui_add_row(c_devs, "No Paired Devices", "Put your Bluetooth device into pairing mode to connect", NULL, "bluetooth-symbolic", "badge-bluetooth");
-    }
-
-    // Audio Codecs for connected Bluetooth headphones/headsets
-    GtkWidget *c_codecs = ui_card(page, "AUDIO CODECS");
+static void bt_populate_codecs(GtkWidget *card_box, const char *cards_buf) {
+    ui_clear_box(card_box);
     int codec_dev_count = 0;
-    char cards_buf[32768] = {0};
-    if (run_cmd_capture("pactl -f json list cards 2>/dev/null", cards_buf, sizeof(cards_buf))) {
+    if (cards_buf && cards_buf[0]) {
         struct json_object *root = json_tokener_parse(cards_buf);
         if (root && json_object_is_type(root, json_type_array)) {
             int len = json_object_array_length(root);
@@ -395,7 +1777,8 @@ GtkWidget *build_page_bluetooth(void) {
 
                     GtkWidget *dd = ui_dropdown(prof_labels, pcnt, sel, on_bt_codec_selected, st);
                     g_signal_connect_swapped(dd, "destroy", G_CALLBACK(free_bt_codec_ui), st);
-                    ui_add_row(c_codecs, dev_title, "Select Bluetooth audio codec / profile", dd, "audio-headphones-symbolic", "badge-bluetooth");
+                    ui_add_row(card_box, dev_title, "Select Bluetooth audio codec / profile", dd,
+                               "audio-headphones-symbolic", "badge-bluetooth");
                     codec_dev_count++;
                 }
             }
@@ -405,8 +1788,1511 @@ GtkWidget *build_page_bluetooth(void) {
         }
     }
     if (codec_dev_count == 0) {
-        ui_add_row(c_codecs, "No Bluetooth Audio Devices", "Connect headphones or a speaker to switch codecs (LDAC, aptX, AAC, SBC)", NULL, "audio-headphones-symbolic", "badge-bluetooth");
+        ui_add_row(card_box, "No Bluetooth Audio Devices",
+                   "Connect headphones or a speaker to switch codecs (LDAC, aptX, AAC, SBC)",
+                   NULL, "audio-headphones-symbolic", "badge-bluetooth");
     }
+}
+
+static void bt_apply_snapshot(bt_page_t *st, bt_snapshot_t *snap) {
+    if (!st || !st->alive || !snap) {
+        g_free(snap);
+        return;
+    }
+
+    g_free(st->last_snap);
+    st->last_snap = snap;
+
+    st->syncing = true;
+    gtk_switch_set_active(GTK_SWITCH(st->sw_power), snap->powered);
+    gtk_switch_set_active(GTK_SWITCH(st->sw_disc), snap->discoverable && snap->powered);
+    gtk_widget_set_sensitive(st->sw_disc, snap->powered);
+    st->syncing = false;
+
+    if (st->adapter_sub_lbl) {
+        char sub[192];
+        if (!snap->ctrl_mac[0]) {
+            snprintf(sub, sizeof(sub), "No Bluetooth adapter found");
+        } else if (snap->powered) {
+            snprintf(sub, sizeof(sub), "Discoverable as \"%s\" (%s)",
+                     snap->alias[0] ? snap->alias : "This Computer", snap->ctrl_mac);
+        } else {
+            snprintf(sub, sizeof(sub), "Bluetooth radio is turned off (%s)", snap->ctrl_mac);
+        }
+        gtk_label_set_text(GTK_LABEL(st->adapter_sub_lbl), sub);
+    }
+
+    if (st->power_pill) {
+        gtk_widget_remove_css_class(st->power_pill, "connected-pill");
+        gtk_widget_remove_css_class(st->power_pill, "disconnected-pill");
+        gtk_label_set_text(GTK_LABEL(st->power_pill), snap->powered ? "On" : "Off");
+        gtk_widget_add_css_class(st->power_pill, snap->powered ? "connected-pill" : "disconnected-pill");
+    }
+
+    if (st->scan_btn) gtk_widget_set_sensitive(st->scan_btn, snap->powered);
+
+    // MY DEVICES
+    ui_clear_box(st->my_card);
+    if (!snap->powered) {
+        ui_add_row(st->my_card, "Bluetooth is Turned Off",
+                   "Turn on Bluetooth to connect to paired devices",
+                   NULL, "bluetooth-disabled-symbolic", "badge-bluetooth");
+    } else if (snap->paired_count == 0) {
+        ui_add_row(st->my_card, "No Paired Devices",
+                   "Scan for nearby devices below to pair an accessory",
+                   NULL, "bluetooth-symbolic", "badge-bluetooth");
+    } else {
+        for (int i = 0; i < snap->paired_count; i++) {
+            const bt_dev_info_t *dev = &snap->paired[i];
+            bool is_busy = (st->busy_mac[0] && strcmp(st->busy_mac, dev->mac) == 0);
+
+            char sub[128];
+            if (dev->connected && dev->battery >= 0) {
+                snprintf(sub, sizeof(sub), "Connected • Battery %d%%", dev->battery);
+            } else if (dev->connected) {
+                snprintf(sub, sizeof(sub), "Connected • %s", dev->mac);
+            } else {
+                snprintf(sub, sizeof(sub), "Not Connected • %s", dev->mac);
+            }
+
+            GtkWidget *ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+            if (is_busy) {
+                GtkWidget *sp = gtk_spinner_new();
+                gtk_spinner_start(GTK_SPINNER(sp));
+                gtk_box_append(GTK_BOX(ctrl), sp);
+                GtkWidget *b_busy = gtk_button_new_with_label(st->busy_action[0] ? st->busy_action : "Working…");
+                gtk_widget_add_css_class(b_busy, "btn-subtle");
+                gtk_widget_set_sensitive(b_busy, FALSE);
+                gtk_box_append(GTK_BOX(ctrl), b_busy);
+            } else {
+                if (dev->connected) {
+                    GtkWidget *cpill = gtk_label_new("Connected");
+                    gtk_widget_add_css_class(cpill, "connected-pill");
+                    gtk_widget_set_valign(cpill, GTK_ALIGN_CENTER);
+                    gtk_box_append(GTK_BOX(ctrl), cpill);
+
+                    GtkWidget *btn_disc = gtk_button_new_with_label("Disconnect");
+                    gtk_widget_add_css_class(btn_disc, "btn-subtle");
+                    gtk_widget_set_sensitive(btn_disc, st->busy_mac[0] == '\0');
+                    g_signal_connect_data(btn_disc, "clicked", G_CALLBACK(on_bt_dev_disconnect),
+                                          make_bt_dev_cb(st, dev), free_bt_dev_cb, 0);
+                    gtk_box_append(GTK_BOX(ctrl), btn_disc);
+                } else {
+                    GtkWidget *btn_conn = gtk_button_new_with_label("Connect");
+                    gtk_widget_add_css_class(btn_conn, "btn-primary");
+                    gtk_widget_set_sensitive(btn_conn, st->busy_mac[0] == '\0');
+                    g_signal_connect_data(btn_conn, "clicked", G_CALLBACK(on_bt_dev_connect),
+                                          make_bt_dev_cb(st, dev), free_bt_dev_cb, 0);
+                    gtk_box_append(GTK_BOX(ctrl), btn_conn);
+                }
+
+                GtkWidget *btn_rem = gtk_button_new_from_icon_name("user-trash-symbolic");
+                gtk_widget_add_css_class(btn_rem, "btn-icon-destructive");
+                gtk_widget_set_tooltip_text(btn_rem, "Forget Device");
+                gtk_widget_set_sensitive(btn_rem, st->busy_mac[0] == '\0');
+                g_signal_connect_data(btn_rem, "clicked", G_CALLBACK(on_bt_dev_remove),
+                                      make_bt_dev_cb(st, dev), free_bt_dev_cb, 0);
+                gtk_box_append(GTK_BOX(ctrl), btn_rem);
+            }
+
+            ui_add_row(st->my_card, dev->name, sub, ctrl, bt_device_icon(dev->icon), "badge-bluetooth");
+        }
+    }
+
+    // NEARBY DEVICES
+    ui_clear_box(st->nearby_card);
+    gtk_widget_set_visible(st->nearby_sec, snap->powered);
+    if (snap->powered) {
+        if (snap->nearby_count == 0) {
+            ui_add_row(st->nearby_card,
+                       st->scanning ? "Scanning for Nearby Devices…" : "No Nearby Devices Shown",
+                       st->scanning ? "Put your accessory in pairing mode" : "Click Scan to search for nearby accessories",
+                       NULL, "bluetooth-symbolic", "badge-bluetooth");
+        } else {
+            for (int i = 0; i < snap->nearby_count; i++) {
+                const bt_dev_info_t *dev = &snap->nearby[i];
+                bool is_busy = (st->busy_mac[0] && strcmp(st->busy_mac, dev->mac) == 0);
+
+                GtkWidget *ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+                if (is_busy) {
+                    GtkWidget *sp = gtk_spinner_new();
+                    gtk_spinner_start(GTK_SPINNER(sp));
+                    gtk_box_append(GTK_BOX(ctrl), sp);
+                }
+                GtkWidget *btn_pair = gtk_button_new_with_label(is_busy ? "Pairing…" : "Pair");
+                gtk_widget_add_css_class(btn_pair, is_busy ? "btn-subtle" : "btn-primary");
+                gtk_widget_set_sensitive(btn_pair, st->busy_mac[0] == '\0');
+                g_signal_connect_data(btn_pair, "clicked", G_CALLBACK(on_bt_dev_pair),
+                                      make_bt_dev_cb(st, dev), free_bt_dev_cb, 0);
+                gtk_box_append(GTK_BOX(ctrl), btn_pair);
+
+                ui_add_row(st->nearby_card, dev->name, dev->mac, ctrl, bt_device_icon(dev->icon), "badge-bluetooth");
+            }
+        }
+    }
+
+    // AUDIO CODECS
+    if (st->codecs_card) {
+        bt_populate_codecs(st->codecs_card, snap->cards_json);
+    }
+}
+
+static void on_bt_page_destroy(GtkWidget *w, gpointer ud) {
+    (void)w;
+    bt_page_t *st = (bt_page_t *)ud;
+    if (!st) return;
+    bool was_scanning = st->scanning;
+    st->alive = false;
+    if (st->banner_timer_id > 0) {
+        g_source_remove(st->banner_timer_id);
+        st->banner_timer_id = 0;
+    }
+    bt_stop_scan_internal(st, was_scanning);
+    bt_page_unref(st);
+}
+
+GtkWidget *build_page_bluetooth(void) {
+    GtkWidget *page = ui_page_container("Bluetooth", "Connect wireless headphones, mice, keyboards, and accessories.");
+
+    bt_page_t *st = g_new0(bt_page_t, 1);
+    st->refcnt = 1;
+    st->alive = true;
+    st->page = page;
+    g_signal_connect(page, "destroy", G_CALLBACK(on_bt_page_destroy), st);
+
+    st->banner = ui_make_banner(page, &st->banner_lbl);
+
+    // 1. Power & Discoverable card
+    GtkWidget *c_pwr = ui_card(page, NULL);
+    GtkWidget *pwr_ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    st->power_pill = gtk_label_new("Checking…");
+    gtk_widget_add_css_class(st->power_pill, "disconnected-pill");
+    gtk_widget_set_valign(st->power_pill, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(pwr_ctrl), st->power_pill);
+
+    st->sw_power = gtk_switch_new();
+    g_signal_connect(st->sw_power, "notify::active", G_CALLBACK(on_bt_power_notify), st);
+    gtk_box_append(GTK_BOX(pwr_ctrl), st->sw_power);
+
+    GtkWidget *pwr_row = ui_add_row(c_pwr, "Bluetooth", "Checking Bluetooth adapter…",
+                                    pwr_ctrl, "bluetooth-symbolic", "badge-bluetooth");
+    // Grab the subtitle GtkLabel inside pwr_row so we can update it dynamically
+    GtkWidget *badge_child = gtk_widget_get_first_child(pwr_row);
+    GtkWidget *lbl_box = badge_child ? gtk_widget_get_next_sibling(badge_child) : NULL;
+    GtkWidget *title_lbl = lbl_box ? gtk_widget_get_first_child(lbl_box) : NULL;
+    st->adapter_sub_lbl = title_lbl ? gtk_widget_get_next_sibling(title_lbl) : NULL;
+
+    st->sw_disc = gtk_switch_new();
+    g_signal_connect(st->sw_disc, "notify::active", G_CALLBACK(on_bt_disc_notify), st);
+    ui_add_row(c_pwr, "Discoverable", "Allow other Bluetooth devices to find this computer",
+               st->sw_disc, "bluetooth-active-symbolic", "badge-bluetooth");
+
+    // 2. My Devices
+    st->my_card = ui_card(page, "MY DEVICES");
+    ui_add_row(st->my_card, "Loading Paired Devices…", "Querying Bluetooth controller",
+               NULL, "bluetooth-symbolic", "badge-bluetooth");
+
+    // 3. Nearby Devices (with live Scan button + spinner)
+    st->nearby_sec = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_append(GTK_BOX(page), st->nearby_sec);
+
+    GtkWidget *nearby_actions = NULL;
+    ui_section_header_with_actions(st->nearby_sec, "NEARBY DEVICES", &nearby_actions);
+
+    st->scan_spinner = gtk_spinner_new();
+    gtk_widget_set_visible(st->scan_spinner, FALSE);
+    gtk_box_append(GTK_BOX(nearby_actions), st->scan_spinner);
+
+    st->scan_btn = gtk_button_new_with_label("Scan");
+    gtk_widget_add_css_class(st->scan_btn, "btn-subtle");
+    g_signal_connect(st->scan_btn, "clicked", G_CALLBACK(on_bt_scan_btn), st);
+    gtk_box_append(GTK_BOX(nearby_actions), st->scan_btn);
+
+    st->nearby_card = ui_card(st->nearby_sec, NULL);
+
+    // 4. Audio Codecs
+    st->codecs_card = ui_card(page, "AUDIO CODECS");
+    bt_populate_codecs(st->codecs_card, NULL);
+
+    bt_refresh_async(st);
+
+    return page;
+}
+
+// -------------------------------------------------------------
+// PAGE: PRINTERS
+// -------------------------------------------------------------
+
+#define MAX_PRINTERS 16
+#define MAX_PRINTER_OPTS 5
+#define MAX_PRINTER_VALS 24
+#define MAX_PRINT_JOBS 24
+#define MAX_DISCOVERED_PRINTERS 16
+
+typedef struct {
+    char key[64];
+    char label[64];
+    char values[MAX_PRINTER_VALS][64];
+    int value_count;
+    int selected_idx;
+} printer_opt_t;
+
+typedef struct {
+    char name[128];
+    char description[128];
+    char location[128];
+    char uri[256];
+    char alerts[128];
+    char state_str[64];
+    bool is_default;
+    bool is_disabled;
+    bool is_printing;
+    printer_opt_t opts[MAX_PRINTER_OPTS];
+    int opt_count;
+} printer_info_t;
+
+typedef struct {
+    char job_id[128];
+    char printer[128];
+    char owner[64];
+    char detail[128];
+} print_job_t;
+
+typedef struct {
+    char uri[256];
+    char suggested_name[128];
+    char kind[32];
+} discovered_printer_t;
+
+typedef struct {
+    bool cups_running;
+    char default_printer[128];
+    printer_info_t printers[MAX_PRINTERS];
+    int printer_count;
+    print_job_t jobs[MAX_PRINT_JOBS];
+    int job_count;
+    discovered_printer_t discovered[MAX_DISCOVERED_PRINTERS];
+    int discovered_count;
+} printers_snapshot_t;
+
+typedef struct {
+    gint refcnt;
+    bool alive;
+    bool scanning;
+    char busy_printer[128];
+    char busy_label[32];
+    printers_snapshot_t *last_snap;
+    guint banner_timer_id;
+
+    GtkWidget *page;
+    GtkWidget *banner;
+    GtkWidget *banner_lbl;
+    GtkWidget *cups_pill;
+    GtkWidget *cups_sub_lbl;
+    GtkWidget *btn_cups_start;
+    GtkWidget *printers_card;
+    GtkWidget *queue_sec;
+    GtkWidget *queue_card;
+    GtkWidget *discover_card;
+    GtkWidget *scan_btn;
+    GtkWidget *scan_spinner;
+} printers_page_t;
+
+static printers_page_t *printers_page_ref(printers_page_t *st) {
+    if (st) g_atomic_int_inc(&st->refcnt);
+    return st;
+}
+
+static void printers_page_unref(printers_page_t *st) {
+    if (!st) return;
+    if (g_atomic_int_dec_and_test(&st->refcnt)) {
+        g_free(st->last_snap);
+        g_free(st);
+    }
+}
+
+static gboolean on_printers_banner_timeout(gpointer ud) {
+    printers_page_t *st = (printers_page_t *)ud;
+    if (!st) return G_SOURCE_REMOVE;
+    st->banner_timer_id = 0;
+    if (st->alive && st->banner) {
+        gtk_widget_set_visible(st->banner, FALSE);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void printers_show_banner(printers_page_t *st, const char *msg, bool is_err) {
+    if (!st || !st->alive) return;
+    ui_set_banner_text(st->banner, st->banner_lbl, &st->banner_timer_id,
+                       msg, is_err, on_printers_banner_timeout, st);
+}
+
+static bool run_cups_admin_argv(const char *const *argv, char *out, size_t out_sz, char *err, size_t err_sz) {
+    if (run_argv_capture(argv, out, out_sz, err, err_sz)) return true;
+
+    const char *msg = (err && err[0]) ? err : (out ? out : "");
+    if (msg[0] && (strcasestr(msg, "unauthorized") ||
+                   strcasestr(msg, "forbidden") ||
+                   strcasestr(msg, "permission denied") ||
+                   strcasestr(msg, "not authorized"))) {
+        const char *pk_argv[16] = { "pkexec" };
+        int argc = 0;
+        while (argv[argc] && argc < 14) {
+            pk_argv[argc + 1] = argv[argc];
+            argc++;
+        }
+        pk_argv[argc + 1] = NULL;
+        return run_argv_capture(pk_argv, out, out_sz, err, err_sz);
+    }
+    return false;
+}
+
+static const char *trim_leading_ws(const char *s) {
+    while (s && (*s == ' ' || *s == '\t')) s++;
+    return s ? s : "";
+}
+
+static void sanitize_printer_queue_name(const char *raw, char *out, size_t out_sz) {
+    if (!out || out_sz < 2) return;
+    out[0] = '\0';
+    if (!raw) return;
+    size_t j = 0;
+    for (const char *p = raw; *p && j < out_sz - 1; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (g_ascii_isalnum(c) || c == '_' || c == '-') {
+            out[j++] = (char)c;
+        } else if (c == ' ' || c == '.' || c == ':' || c == '/') {
+            if (j > 0 && out[j - 1] != '_') out[j++] = '_';
+        }
+    }
+    while (j > 0 && out[j - 1] == '_') j--;
+    out[j] = '\0';
+}
+
+static void suggest_printer_name_from_uri(const char *uri, char *out, size_t out_sz) {
+    if (!out || out_sz < 2) return;
+    out[0] = '\0';
+    if (!uri || !*uri) {
+        snprintf(out, out_sz, "Network_Printer");
+        return;
+    }
+
+    const char *host = strstr(uri, "://");
+    host = host ? host + 3 : uri;
+    if (strncmp(uri, "usb://", 6) == 0) {
+        const char *q = strchr(host, '?');
+        char raw[128] = "";
+        size_t len = q ? (size_t)(q - host) : strlen(host);
+        if (len >= sizeof(raw)) len = sizeof(raw) - 1;
+        memcpy(raw, host, len);
+        raw[len] = '\0';
+        sanitize_printer_queue_name(raw, out, out_sz);
+    } else {
+        char host_only[128] = "";
+        size_t len = 0;
+        while (host[len] && host[len] != '/' && host[len] != ':' && host[len] != '?' && len < sizeof(host_only) - 1) {
+            host_only[len] = host[len];
+            len++;
+        }
+        host_only[len] = '\0';
+        char clean[128] = "";
+        sanitize_printer_queue_name(host_only, clean, sizeof(clean));
+        if (clean[0]) snprintf(out, out_sz, "Printer_%.110s", clean);
+    }
+    if (!out[0]) snprintf(out, out_sz, "Printer");
+}
+
+static const char *printer_friendly_opt_label(const char *key, const char *raw_lbl) {
+    if (strcmp(key, "PageSize") == 0) return "Paper Size";
+    if (strcmp(key, "ColorModel") == 0) return "Color Mode";
+    if (strcmp(key, "cupsPrintQuality") == 0 ||
+        strcmp(key, "PrintQuality") == 0 ||
+        strcmp(key, "Quality") == 0) return "Print Quality";
+    if (strcmp(key, "Duplex") == 0) return "Two-Sided";
+    if (strcmp(key, "MediaType") == 0) return "Media Type";
+    return (raw_lbl && *raw_lbl) ? raw_lbl : key;
+}
+
+static bool is_tracked_printer_opt(const char *key) {
+    return strcmp(key, "PageSize") == 0 ||
+           strcmp(key, "ColorModel") == 0 ||
+           strcmp(key, "cupsPrintQuality") == 0 ||
+           strcmp(key, "PrintQuality") == 0 ||
+           strcmp(key, "Quality") == 0 ||
+           strcmp(key, "Duplex") == 0 ||
+           strcmp(key, "MediaType") == 0;
+}
+
+static void parse_printer_options(printer_info_t *p) {
+    if (!p || !p->name[0]) return;
+    char out[8192] = "";
+    const char *argv[] = { "lpoptions", "-p", p->name, "-l", NULL };
+    if (!run_argv_capture(argv, out, sizeof(out), NULL, 0)) return;
+
+    char *saveptr = NULL;
+    for (char *line = strtok_r(out, "\n", &saveptr); line; line = strtok_r(NULL, "\n", &saveptr)) {
+        if (p->opt_count >= MAX_PRINTER_OPTS) break;
+        char *colon = strchr(line, ':');
+        if (!colon) continue;
+        *colon = '\0';
+        const char *vals_str = trim_leading_ws(colon + 1);
+
+        char *slash = strchr(line, '/');
+        if (slash) *slash = '\0';
+        const char *key = trim_leading_ws(line);
+        const char *raw_lbl = slash ? trim_leading_ws(slash + 1) : key;
+        if (!is_tracked_printer_opt(key)) continue;
+
+        printer_opt_t *opt = &p->opts[p->opt_count];
+        memset(opt, 0, sizeof(*opt));
+        snprintf(opt->key, sizeof(opt->key), "%.63s", key);
+        snprintf(opt->label, sizeof(opt->label), "%.63s", printer_friendly_opt_label(key, raw_lbl));
+
+        char vals_copy[2048] = "";
+        snprintf(vals_copy, sizeof(vals_copy), "%s", vals_str);
+        char *tok_sp = NULL;
+        for (char *tok = strtok_r(vals_copy, " \t", &tok_sp); tok; tok = strtok_r(NULL, " \t", &tok_sp)) {
+            bool is_sel = (*tok == '*');
+            const char *v = is_sel ? tok + 1 : tok;
+            if (!*v || strncmp(v, "Custom.", 7) == 0) continue;
+            if (opt->value_count < MAX_PRINTER_VALS) {
+                if (is_sel) opt->selected_idx = opt->value_count;
+                snprintf(opt->values[opt->value_count++], 64, "%.63s", v);
+            }
+        }
+        if (opt->value_count > 1) {
+            p->opt_count++;
+        }
+    }
+}
+
+static bool printers_has_uri(const printers_snapshot_t *snap, const char *uri) {
+    if (!snap || !uri || !*uri) return false;
+    for (int i = 0; i < snap->printer_count; i++) {
+        if (strcmp(snap->printers[i].uri, uri) == 0) return true;
+    }
+    return false;
+}
+
+static void add_discovered_uri(printers_snapshot_t *snap, const char *uri, const char *kind) {
+    if (!snap || !uri || !*uri || snap->discovered_count >= MAX_DISCOVERED_PRINTERS) return;
+    if (printers_has_uri(snap, uri)) return;
+    for (int i = 0; i < snap->discovered_count; i++) {
+        if (strcmp(snap->discovered[i].uri, uri) == 0) return;
+    }
+    discovered_printer_t *d = &snap->discovered[snap->discovered_count++];
+    snprintf(d->uri, sizeof(d->uri), "%.255s", uri);
+    snprintf(d->kind, sizeof(d->kind), "%.31s", kind ? kind : "Network");
+    suggest_printer_name_from_uri(uri, d->suggested_name, sizeof(d->suggested_name));
+}
+
+static printers_snapshot_t *printers_fetch_snapshot(bool do_discover) {
+    printers_snapshot_t *snap = g_new0(printers_snapshot_t, 1);
+
+    char out[8192] = "";
+    const char *r_argv[] = { "lpstat", "-r", NULL };
+    if (run_argv_capture(r_argv, out, sizeof(out), NULL, 0)) {
+        snap->cups_running = (strstr(out, "running") != NULL);
+    }
+    if (!snap->cups_running) {
+        const char *sc_argv[] = { "systemctl", "is-active", "cups", NULL };
+        if (run_argv_capture(sc_argv, out, sizeof(out), NULL, 0) && strcmp(out, "active") == 0) {
+            snap->cups_running = true;
+        }
+    }
+
+    if (!snap->cups_running) {
+        return snap;
+    }
+
+    const char *d_argv[] = { "lpstat", "-d", NULL };
+    if (run_argv_capture(d_argv, out, sizeof(out), NULL, 0) && strstr(out, "no system") == NULL) {
+        char *colon = strchr(out, ':');
+        if (colon) {
+            snprintf(snap->default_printer, sizeof(snap->default_printer), "%.127s",
+                     trim_leading_ws(colon + 1));
+        }
+    }
+
+    const char *p_argv[] = { "lpstat", "-l", "-p", NULL };
+    if (run_argv_capture(p_argv, out, sizeof(out), NULL, 0)) {
+        printer_info_t *cur = NULL;
+        char *saveptr = NULL;
+        for (char *line = strtok_r(out, "\n", &saveptr); line; line = strtok_r(NULL, "\n", &saveptr)) {
+            if (strncmp(line, "printer ", 8) == 0) {
+                if (snap->printer_count >= MAX_PRINTERS) {
+                    cur = NULL;
+                    continue;
+                }
+                char qname[128] = "";
+                if (sscanf(line + 8, "%127s", qname) != 1 || !qname[0]) {
+                    cur = NULL;
+                    continue;
+                }
+                cur = &snap->printers[snap->printer_count++];
+                memset(cur, 0, sizeof(*cur));
+                snprintf(cur->name, sizeof(cur->name), "%.127s", qname);
+                cur->is_default = (snap->default_printer[0] && strcmp(cur->name, snap->default_printer) == 0);
+                if (strstr(line, "disabled") || strstr(line, "paused")) {
+                    cur->is_disabled = true;
+                    snprintf(cur->state_str, sizeof(cur->state_str), "Paused");
+                } else if (strstr(line, "now printing")) {
+                    cur->is_printing = true;
+                    snprintf(cur->state_str, sizeof(cur->state_str), "Printing");
+                } else if (strstr(line, "is idle")) {
+                    snprintf(cur->state_str, sizeof(cur->state_str), "Idle");
+                } else {
+                    snprintf(cur->state_str, sizeof(cur->state_str), "Ready");
+                }
+            } else if (cur && (line[0] == '\t' || line[0] == ' ')) {
+                const char *t = trim_leading_ws(line);
+                if (strncmp(t, "Description:", 12) == 0) {
+                    snprintf(cur->description, sizeof(cur->description), "%.127s", trim_leading_ws(t + 12));
+                } else if (strncmp(t, "Location:", 9) == 0) {
+                    snprintf(cur->location, sizeof(cur->location), "%.127s", trim_leading_ws(t + 9));
+                } else if (strncmp(t, "Alerts:", 7) == 0) {
+                    const char *av = trim_leading_ws(t + 7);
+                    if (av[0] && strcmp(av, "none") != 0) {
+                        snprintf(cur->alerts, sizeof(cur->alerts), "%.127s", av);
+                    }
+                }
+            }
+        }
+    }
+
+    const char *v_argv[] = { "lpstat", "-v", NULL };
+    if (run_argv_capture(v_argv, out, sizeof(out), NULL, 0)) {
+        char *saveptr = NULL;
+        for (char *line = strtok_r(out, "\n", &saveptr); line; line = strtok_r(NULL, "\n", &saveptr)) {
+            if (strncmp(line, "device for ", 11) != 0) continue;
+            char *colon = strchr(line + 11, ':');
+            if (!colon) continue;
+            *colon = '\0';
+            const char *pname = trim_leading_ws(line + 11);
+            const char *uri = trim_leading_ws(colon + 1);
+            for (int i = 0; i < snap->printer_count; i++) {
+                if (strcmp(snap->printers[i].name, pname) == 0) {
+                    snprintf(snap->printers[i].uri, sizeof(snap->printers[i].uri), "%.255s", uri);
+                    break;
+                }
+            }
+        }
+    }
+
+    for (int i = 0; i < snap->printer_count && i < 8; i++) {
+        parse_printer_options(&snap->printers[i]);
+    }
+
+    const char *o_argv[] = { "lpstat", "-W", "not-completed", "-o", NULL };
+    if (run_argv_capture(o_argv, out, sizeof(out), NULL, 0)) {
+        char *saveptr = NULL;
+        for (char *line = strtok_r(out, "\n", &saveptr); line; line = strtok_r(NULL, "\n", &saveptr)) {
+            if (snap->job_count >= MAX_PRINT_JOBS) break;
+            char jid[128] = "", owner[64] = "", detail[128] = "";
+            if (sscanf(line, "%127s %63s %127[^\n]", jid, owner, detail) >= 1 && jid[0]) {
+                print_job_t *j = &snap->jobs[snap->job_count++];
+                snprintf(j->job_id, sizeof(j->job_id), "%.127s", jid);
+                snprintf(j->owner, sizeof(j->owner), "%.63s", owner);
+                snprintf(j->detail, sizeof(j->detail), "%.127s", trim_leading_ws(detail));
+                snprintf(j->printer, sizeof(j->printer), "%.127s", jid);
+                char *dash = strrchr(j->printer, '-');
+                if (dash && g_ascii_isdigit((unsigned char)*(dash + 1))) {
+                    *dash = '\0';
+                }
+            }
+        }
+    }
+
+    if (do_discover) {
+        const char *li_argv[] = { "lpinfo", "-v", NULL };
+        if (run_argv_capture(li_argv, out, sizeof(out), NULL, 0)) {
+            char *saveptr = NULL;
+            for (char *line = strtok_r(out, "\n", &saveptr); line; line = strtok_r(NULL, "\n", &saveptr)) {
+                char cls[32] = "", uri[256] = "";
+                if (sscanf(line, "%31s %255s", cls, uri) == 2 && strstr(uri, "://") != NULL) {
+                    const char *kind = (strncmp(uri, "usb://", 6) == 0) ? "USB"
+                                       : ((strncmp(uri, "ipp", 3) == 0 || strncmp(uri, "dnssd", 5) == 0) ? "IPP" : "Network");
+                    add_discovered_uri(snap, uri, kind);
+                }
+            }
+        }
+        const char *dl_argv[] = { "driverless", NULL };
+        if (run_argv_capture(dl_argv, out, sizeof(out), NULL, 0)) {
+            char *saveptr = NULL;
+            for (char *line = strtok_r(out, "\n", &saveptr); line; line = strtok_r(NULL, "\n", &saveptr)) {
+                char uri[256] = "";
+                if (sscanf(line, "%255s", uri) == 1 && strstr(uri, "://") != NULL) {
+                    add_discovered_uri(snap, uri, "Driverless IPP");
+                }
+            }
+        }
+    }
+
+    return snap;
+}
+
+static void printers_apply_snapshot(printers_page_t *st, printers_snapshot_t *snap);
+static void printers_refresh_async(printers_page_t *st, bool do_discover);
+
+typedef struct {
+    printers_page_t *st;
+    bool do_discover;
+    printers_snapshot_t *snap;
+} printers_refresh_task_t;
+
+static gboolean printers_refresh_idle(gpointer ud) {
+    printers_refresh_task_t *t = (printers_refresh_task_t *)ud;
+    if (t->st && t->st->alive) {
+        if (t->do_discover) t->st->scanning = false;
+        printers_apply_snapshot(t->st, t->snap);
+    } else {
+        g_free(t->snap);
+    }
+    printers_page_unref(t->st);
+    g_free(t);
+    return G_SOURCE_REMOVE;
+}
+
+static gpointer printers_refresh_worker(gpointer ud) {
+    printers_refresh_task_t *t = (printers_refresh_task_t *)ud;
+    t->snap = printers_fetch_snapshot(t->do_discover);
+    g_idle_add(printers_refresh_idle, t);
+    return NULL;
+}
+
+static void printers_refresh_async(printers_page_t *st, bool do_discover) {
+    if (!st || !st->alive) return;
+    if (do_discover) {
+        st->scanning = true;
+        if (st->scan_btn) gtk_widget_set_sensitive(st->scan_btn, FALSE);
+        if (st->scan_spinner) {
+            gtk_widget_set_visible(st->scan_spinner, TRUE);
+            gtk_spinner_start(GTK_SPINNER(st->scan_spinner));
+        }
+    }
+    printers_refresh_task_t *t = g_new0(printers_refresh_task_t, 1);
+    t->st = printers_page_ref(st);
+    t->do_discover = do_discover;
+    g_thread_new("printers-scan", printers_refresh_worker, t);
+}
+
+typedef enum {
+    PRINTER_ACT_START_CUPS = 0,
+    PRINTER_ACT_TEST_PAGE,
+    PRINTER_ACT_SET_DEFAULT,
+    PRINTER_ACT_TOGGLE_ENABLE,
+    PRINTER_ACT_SET_OPTION,
+    PRINTER_ACT_REMOVE,
+    PRINTER_ACT_ADD,
+    PRINTER_ACT_CANCEL_JOB,
+    PRINTER_ACT_CANCEL_ALL
+} printer_act_kind_t;
+
+typedef struct {
+    printers_page_t *st;
+    printer_act_kind_t kind;
+    char name[128];
+    char uri[256];
+    char model[64];
+    char opt_key[64];
+    char opt_val[64];
+    char job_id[128];
+    bool flag; // true = enable, false = disable
+    bool ok;
+    char err[256];
+    printers_snapshot_t *snap;
+} printers_act_task_t;
+
+static gboolean printers_act_idle(gpointer ud) {
+    printers_act_task_t *t = (printers_act_task_t *)ud;
+    printers_page_t *st = t->st;
+    if (st && st->alive) {
+        st->busy_printer[0] = '\0';
+        st->busy_label[0] = '\0';
+        if (t->snap) {
+            printers_apply_snapshot(st, t->snap);
+            t->snap = NULL;
+        }
+        if (!t->ok) {
+            printers_show_banner(st, t->err[0] ? t->err : "Printer operation failed.", true);
+        } else {
+            char msg[256] = "";
+            switch (t->kind) {
+            case PRINTER_ACT_START_CUPS:
+                snprintf(msg, sizeof(msg), "Print service (CUPS) started");
+                break;
+            case PRINTER_ACT_TEST_PAGE:
+                snprintf(msg, sizeof(msg), "Test page queued for %s", t->name);
+                break;
+            case PRINTER_ACT_SET_DEFAULT:
+                snprintf(msg, sizeof(msg), "%s set as default printer", t->name);
+                break;
+            case PRINTER_ACT_TOGGLE_ENABLE:
+                snprintf(msg, sizeof(msg), "%s %s", t->name, t->flag ? "resumed" : "paused");
+                break;
+            case PRINTER_ACT_SET_OPTION:
+                snprintf(msg, sizeof(msg), "Updated %.96s option (%.48s = %.48s)",
+                         t->name, t->opt_key, t->opt_val);
+                break;
+            case PRINTER_ACT_REMOVE:
+                snprintf(msg, sizeof(msg), "Removed printer %s", t->name);
+                break;
+            case PRINTER_ACT_ADD:
+                snprintf(msg, sizeof(msg), "Added printer %s", t->name);
+                break;
+            case PRINTER_ACT_CANCEL_JOB:
+                snprintf(msg, sizeof(msg), "Cancelled job %s", t->job_id);
+                break;
+            case PRINTER_ACT_CANCEL_ALL:
+                snprintf(msg, sizeof(msg), "Cleared print queue");
+                break;
+            }
+            if (msg[0]) printers_show_banner(st, msg, false);
+        }
+    }
+    g_free(t->snap);
+    printers_page_unref(st);
+    g_free(t);
+    return G_SOURCE_REMOVE;
+}
+
+static gpointer printers_act_worker(gpointer ud) {
+    printers_act_task_t *t = (printers_act_task_t *)ud;
+    char out[2048] = "";
+
+    switch (t->kind) {
+    case PRINTER_ACT_START_CUPS: {
+        const char *argv[] = { "pkexec", "systemctl", "start", "cups", NULL };
+        t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        if (t->ok) g_usleep(300000);
+        break;
+    }
+    case PRINTER_ACT_TEST_PAGE: {
+        const char *test_file = g_file_test("/usr/share/cups/data/default-testpage.pdf", G_FILE_TEST_EXISTS)
+                                ? "/usr/share/cups/data/default-testpage.pdf"
+                                : "/usr/share/cups/data/testprint";
+        const char *argv[] = { "lp", "-d", t->name, test_file, NULL };
+        t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        break;
+    }
+    case PRINTER_ACT_SET_DEFAULT: {
+        const char *u_argv[] = { "lpoptions", "-d", t->name, NULL };
+        t->ok = run_argv_capture(u_argv, out, sizeof(out), t->err, sizeof(t->err));
+        const char *a_argv[] = { "lpadmin", "-d", t->name, NULL };
+        if (run_argv_capture(a_argv, NULL, 0, NULL, 0)) {
+            t->ok = true;
+        }
+        break;
+    }
+    case PRINTER_ACT_TOGGLE_ENABLE: {
+        const char *argv[] = { t->flag ? "cupsenable" : "cupsdisable", t->name, NULL };
+        t->ok = run_cups_admin_argv(argv, out, sizeof(out), t->err, sizeof(t->err));
+        break;
+    }
+    case PRINTER_ACT_SET_OPTION: {
+        char opt_arg[160];
+        snprintf(opt_arg, sizeof(opt_arg), "%s=%s", t->opt_key, t->opt_val);
+        const char *argv[] = { "lpoptions", "-p", t->name, "-o", opt_arg, NULL };
+        t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        break;
+    }
+    case PRINTER_ACT_REMOVE: {
+        const char *argv[] = { "lpadmin", "-x", t->name, NULL };
+        t->ok = run_cups_admin_argv(argv, out, sizeof(out), t->err, sizeof(t->err));
+        break;
+    }
+    case PRINTER_ACT_ADD: {
+        char uri_buf[300] = "";
+        if (strstr(t->uri, "://") == NULL) {
+            snprintf(uri_buf, sizeof(uri_buf), "ipp://%.240s:631/ipp/print", t->uri);
+        } else {
+            snprintf(uri_buf, sizeof(uri_buf), "%s", t->uri);
+        }
+        char clean_name[128] = "";
+        if (t->name[0]) {
+            sanitize_printer_queue_name(t->name, clean_name, sizeof(clean_name));
+        } else {
+            suggest_printer_name_from_uri(uri_buf, clean_name, sizeof(clean_name));
+        }
+        if (!clean_name[0]) snprintf(clean_name, sizeof(clean_name), "Printer");
+        snprintf(t->name, sizeof(t->name), "%s", clean_name);
+
+        const char *mdl = t->model[0] ? t->model : "everywhere";
+        const char *argv[] = { "lpadmin", "-p", clean_name, "-E", "-v", uri_buf, "-m", mdl, NULL };
+        t->ok = run_cups_admin_argv(argv, out, sizeof(out), t->err, sizeof(t->err));
+        break;
+    }
+    case PRINTER_ACT_CANCEL_JOB: {
+        const char *argv[] = { "cancel", t->job_id, NULL };
+        t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        break;
+    }
+    case PRINTER_ACT_CANCEL_ALL: {
+        const char *argv[] = { "cancel", "-a", NULL };
+        t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        break;
+    }
+    }
+
+    t->snap = printers_fetch_snapshot(false);
+    g_idle_add(printers_act_idle, t);
+    return NULL;
+}
+
+static void printers_start_action(printers_page_t *st, printers_act_task_t *t, const char *busy_lbl) {
+    t->st = printers_page_ref(st);
+    if (t->name[0] && busy_lbl) {
+        snprintf(st->busy_printer, sizeof(st->busy_printer), "%.127s", t->name);
+        snprintf(st->busy_label, sizeof(st->busy_label), "%.31s", busy_lbl);
+        if (st->last_snap) {
+            printers_snapshot_t *dup = g_memdup2(st->last_snap, sizeof(printers_snapshot_t));
+            printers_apply_snapshot(st, dup);
+        }
+    }
+    g_thread_new("printer-act", printers_act_worker, t);
+}
+
+typedef struct {
+    printers_page_t *st;
+    char name[128];
+    char uri[256];
+    char job_id[128];
+    bool flag;
+} printer_row_cb_t;
+
+static void free_printer_row_cb(gpointer ud, GClosure *closure) {
+    (void)closure;
+    printer_row_cb_t *d = (printer_row_cb_t *)ud;
+    if (!d) return;
+    printers_page_unref(d->st);
+    g_free(d);
+}
+
+static printer_row_cb_t *make_printer_row_cb(printers_page_t *st, const char *name) {
+    printer_row_cb_t *d = g_new0(printer_row_cb_t, 1);
+    d->st = printers_page_ref(st);
+    if (name) snprintf(d->name, sizeof(d->name), "%.127s", name);
+    return d;
+}
+
+static void on_printer_test_page(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    printer_row_cb_t *d = (printer_row_cb_t *)ud;
+    if (!d || !d->st || !d->st->alive || d->st->busy_printer[0]) return;
+    printers_act_task_t *t = g_new0(printers_act_task_t, 1);
+    t->kind = PRINTER_ACT_TEST_PAGE;
+    snprintf(t->name, sizeof(t->name), "%.127s", d->name);
+    printers_start_action(d->st, t, "Sending…");
+}
+
+static void on_printer_remove(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    printer_row_cb_t *d = (printer_row_cb_t *)ud;
+    if (!d || !d->st || !d->st->alive || d->st->busy_printer[0]) return;
+    printers_act_task_t *t = g_new0(printers_act_task_t, 1);
+    t->kind = PRINTER_ACT_REMOVE;
+    snprintf(t->name, sizeof(t->name), "%.127s", d->name);
+    printers_start_action(d->st, t, "Removing…");
+}
+
+static void on_printer_set_default(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    printer_row_cb_t *d = (printer_row_cb_t *)ud;
+    if (!d || !d->st || !d->st->alive || d->st->busy_printer[0]) return;
+    printers_act_task_t *t = g_new0(printers_act_task_t, 1);
+    t->kind = PRINTER_ACT_SET_DEFAULT;
+    snprintf(t->name, sizeof(t->name), "%.127s", d->name);
+    printers_start_action(d->st, t, "Updating…");
+}
+
+static void on_printer_toggle_enable(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    printer_row_cb_t *d = (printer_row_cb_t *)ud;
+    if (!d || !d->st || !d->st->alive || d->st->busy_printer[0]) return;
+    printers_act_task_t *t = g_new0(printers_act_task_t, 1);
+    t->kind = PRINTER_ACT_TOGGLE_ENABLE;
+    t->flag = d->flag;
+    snprintf(t->name, sizeof(t->name), "%.127s", d->name);
+    printers_start_action(d->st, t, d->flag ? "Resuming…" : "Pausing…");
+}
+
+static void on_printer_cancel_job(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    printer_row_cb_t *d = (printer_row_cb_t *)ud;
+    if (!d || !d->st || !d->st->alive) return;
+    printers_act_task_t *t = g_new0(printers_act_task_t, 1);
+    t->kind = PRINTER_ACT_CANCEL_JOB;
+    snprintf(t->job_id, sizeof(t->job_id), "%.127s", d->job_id);
+    printers_start_action(d->st, t, NULL);
+}
+
+static void on_printer_cancel_all(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    printers_page_t *st = (printers_page_t *)ud;
+    if (!st || !st->alive) return;
+    printers_act_task_t *t = g_new0(printers_act_task_t, 1);
+    t->kind = PRINTER_ACT_CANCEL_ALL;
+    printers_start_action(st, t, NULL);
+}
+
+static void on_printer_add_discovered(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    printer_row_cb_t *d = (printer_row_cb_t *)ud;
+    if (!d || !d->st || !d->st->alive || d->st->busy_printer[0]) return;
+    printers_act_task_t *t = g_new0(printers_act_task_t, 1);
+    t->kind = PRINTER_ACT_ADD;
+    snprintf(t->name, sizeof(t->name), "%.127s", d->name);
+    snprintf(t->uri, sizeof(t->uri), "%.255s", d->uri);
+    snprintf(t->model, sizeof(t->model), "everywhere");
+    printers_start_action(d->st, t, NULL);
+}
+
+typedef struct {
+    printers_page_t *st;
+    char printer_name[128];
+    char opt_key[64];
+    char values[MAX_PRINTER_VALS][64];
+    int value_count;
+    bool initialized;
+} printer_opt_dd_cb_t;
+
+static void free_printer_opt_dd_cb(gpointer ud, GClosure *closure) {
+    (void)closure;
+    printer_opt_dd_cb_t *d = (printer_opt_dd_cb_t *)ud;
+    if (!d) return;
+    printers_page_unref(d->st);
+    g_free(d);
+}
+
+static void on_printer_opt_selected(GObject *obj, GParamSpec *pspec, gpointer ud) {
+    (void)pspec;
+    printer_opt_dd_cb_t *d = (printer_opt_dd_cb_t *)ud;
+    if (!d || !d->initialized || !d->st || !d->st->alive) return;
+    guint idx = gtk_drop_down_get_selected(GTK_DROP_DOWN(obj));
+    if (idx >= (guint)d->value_count) return;
+
+    printers_act_task_t *t = g_new0(printers_act_task_t, 1);
+    t->kind = PRINTER_ACT_SET_OPTION;
+    snprintf(t->name, sizeof(t->name), "%.127s", d->printer_name);
+    snprintf(t->opt_key, sizeof(t->opt_key), "%.63s", d->opt_key);
+    snprintf(t->opt_val, sizeof(t->opt_val), "%.63s", d->values[idx]);
+    printers_start_action(d->st, t, NULL);
+}
+
+static void on_printer_pop_close(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    GtkWidget *pop = GTK_WIDGET(ud);
+    if (pop) gtk_popover_popdown(GTK_POPOVER(pop));
+}
+
+static void on_printer_options_clicked(GtkButton *btn, gpointer ud) {
+    printer_row_cb_t *d = (printer_row_cb_t *)ud;
+    if (!d || !d->st || !d->st->alive || !d->st->last_snap) return;
+
+    const printer_info_t *p = NULL;
+    for (int i = 0; i < d->st->last_snap->printer_count; i++) {
+        if (strcmp(d->st->last_snap->printers[i].name, d->name) == 0) {
+            p = &d->st->last_snap->printers[i];
+            break;
+        }
+    }
+    if (!p) return;
+
+    GtkWidget *pop = gtk_popover_new();
+    g_signal_connect_swapped(btn, "destroy", G_CALLBACK(gtk_widget_unparent), pop);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_margin_start(box, 12);
+    gtk_widget_set_margin_end(box, 12);
+    gtk_widget_set_margin_top(box, 10);
+    gtk_widget_set_margin_bottom(box, 10);
+    gtk_widget_set_size_request(box, 290, -1);
+
+    GtkWidget *hdr = gtk_label_new(p->description[0] ? p->description : p->name);
+    gtk_label_set_xalign(GTK_LABEL(hdr), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(hdr), TRUE);
+    gtk_widget_add_css_class(hdr, "title");
+    gtk_box_append(GTK_BOX(box), hdr);
+
+    GtkWidget *meta_grid = gtk_grid_new();
+    gtk_grid_set_row_spacing(GTK_GRID(meta_grid), 4);
+    gtk_grid_set_column_spacing(GTK_GRID(meta_grid), 12);
+    const char *mkeys[] = { "Queue", "URI", "Status" };
+    const char *mvals[] = {
+        p->name,
+        p->uri[0] ? p->uri : "—",
+        p->state_str[0] ? p->state_str : "Ready"
+    };
+    for (int r = 0; r < 3; r++) {
+        GtkWidget *kl = gtk_label_new(mkeys[r]);
+        gtk_label_set_xalign(GTK_LABEL(kl), 0.0f);
+        gtk_widget_add_css_class(kl, "subtitle");
+        GtkWidget *vl = gtk_label_new(mvals[r]);
+        gtk_label_set_xalign(GTK_LABEL(vl), 1.0f);
+        gtk_label_set_ellipsize(GTK_LABEL(vl), PANGO_ELLIPSIZE_MIDDLE);
+        gtk_label_set_max_width_chars(GTK_LABEL(vl), 28);
+        gtk_label_set_selectable(GTK_LABEL(vl), TRUE);
+        gtk_widget_set_hexpand(vl, TRUE);
+        gtk_widget_add_css_class(vl, "title");
+        gtk_grid_attach(GTK_GRID(meta_grid), kl, 0, r, 1, 1);
+        gtk_grid_attach(GTK_GRID(meta_grid), vl, 1, r, 1, 1);
+    }
+    gtk_box_append(GTK_BOX(box), meta_grid);
+
+    if (p->opt_count > 0) {
+        GtkWidget *sep = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        gtk_widget_add_css_class(sep, "mac-sep");
+        gtk_box_append(GTK_BOX(box), sep);
+
+        GtkWidget *opt_grid = gtk_grid_new();
+        gtk_grid_set_row_spacing(GTK_GRID(opt_grid), 8);
+        gtk_grid_set_column_spacing(GTK_GRID(opt_grid), 12);
+
+        for (int i = 0; i < p->opt_count; i++) {
+            const printer_opt_t *opt = &p->opts[i];
+            GtkWidget *ol = gtk_label_new(opt->label);
+            gtk_label_set_xalign(GTK_LABEL(ol), 0.0f);
+            gtk_widget_set_hexpand(ol, TRUE);
+            gtk_widget_add_css_class(ol, "title");
+
+            const char *labels[MAX_PRINTER_VALS + 1];
+            for (int v = 0; v < opt->value_count; v++) labels[v] = opt->values[v];
+            labels[opt->value_count] = NULL;
+
+            GtkWidget *dd = gtk_drop_down_new_from_strings(labels);
+            gtk_drop_down_set_selected(GTK_DROP_DOWN(dd), (guint)opt->selected_idx);
+
+            printer_opt_dd_cb_t *cb = g_new0(printer_opt_dd_cb_t, 1);
+            cb->st = printers_page_ref(d->st);
+            snprintf(cb->printer_name, sizeof(cb->printer_name), "%.127s", p->name);
+            snprintf(cb->opt_key, sizeof(cb->opt_key), "%.63s", opt->key);
+            cb->value_count = opt->value_count;
+            for (int v = 0; v < opt->value_count; v++) {
+                snprintf(cb->values[v], 64, "%.63s", opt->values[v]);
+            }
+            cb->initialized = true;
+            g_signal_connect_data(dd, "notify::selected", G_CALLBACK(on_printer_opt_selected),
+                                  cb, free_printer_opt_dd_cb, 0);
+
+            gtk_grid_attach(GTK_GRID(opt_grid), ol, 0, i, 1, 1);
+            gtk_grid_attach(GTK_GRID(opt_grid), dd, 1, i, 1, 1);
+        }
+        gtk_box_append(GTK_BOX(box), opt_grid);
+    }
+
+    GtkWidget *act_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(act_row, GTK_ALIGN_END);
+
+    GtkWidget *btn_def = gtk_button_new_with_label(p->is_default ? "Default Printer" : "Set as Default");
+    gtk_widget_add_css_class(btn_def, "btn-subtle");
+    gtk_widget_set_sensitive(btn_def, !p->is_default);
+    g_signal_connect_data(btn_def, "clicked", G_CALLBACK(on_printer_set_default),
+                          make_printer_row_cb(d->st, p->name), free_printer_row_cb, 0);
+    g_signal_connect(btn_def, "clicked", G_CALLBACK(on_printer_pop_close), pop);
+    gtk_box_append(GTK_BOX(act_row), btn_def);
+
+    printer_row_cb_t *tcb = make_printer_row_cb(d->st, p->name);
+    tcb->flag = p->is_disabled; // disabled -> resume (true), enabled -> pause (false)
+    GtkWidget *btn_en = gtk_button_new_with_label(p->is_disabled ? "Resume Printing" : "Pause Printing");
+    gtk_widget_add_css_class(btn_en, p->is_disabled ? "btn-primary" : "btn-destructive");
+    g_signal_connect_data(btn_en, "clicked", G_CALLBACK(on_printer_toggle_enable),
+                          tcb, free_printer_row_cb, 0);
+    g_signal_connect(btn_en, "clicked", G_CALLBACK(on_printer_pop_close), pop);
+    gtk_box_append(GTK_BOX(act_row), btn_en);
+
+    gtk_box_append(GTK_BOX(box), act_row);
+
+    gtk_popover_set_child(GTK_POPOVER(pop), box);
+    gtk_widget_set_parent(pop, GTK_WIDGET(btn));
+    gtk_popover_popup(GTK_POPOVER(pop));
+}
+
+typedef struct {
+    printers_page_t *st;
+    GtkWidget *uri_entry;
+    GtkWidget *name_entry;
+    GtkWidget *driver_dd;
+    GtkWidget *popover;
+} printer_add_dialog_t;
+
+static void free_printer_add_dialog(gpointer ud) {
+    printer_add_dialog_t *d = (printer_add_dialog_t *)ud;
+    if (!d) return;
+    printers_page_unref(d->st);
+    g_free(d);
+}
+
+static void on_printer_add_submit(GtkWidget *w, gpointer ud) {
+    (void)w;
+    printer_add_dialog_t *d = (printer_add_dialog_t *)ud;
+    if (!d || !d->st || !d->st->alive) return;
+
+    const char *uri = d->uri_entry ? gtk_editable_get_text(GTK_EDITABLE(d->uri_entry)) : "";
+    const char *name = d->name_entry ? gtk_editable_get_text(GTK_EDITABLE(d->name_entry)) : "";
+    if (!uri || !*uri) return;
+
+    guint drv_idx = d->driver_dd ? gtk_drop_down_get_selected(GTK_DROP_DOWN(d->driver_dd)) : 0;
+    if (d->popover) gtk_popover_popdown(GTK_POPOVER(d->popover));
+
+    printers_act_task_t *t = g_new0(printers_act_task_t, 1);
+    t->kind = PRINTER_ACT_ADD;
+    snprintf(t->uri, sizeof(t->uri), "%.255s", uri);
+    if (name && *name) snprintf(t->name, sizeof(t->name), "%.127s", name);
+    snprintf(t->model, sizeof(t->model), "%s", drv_idx == 1 ? "raw" : "everywhere");
+    printers_start_action(d->st, t, NULL);
+}
+
+static void on_printer_add_manual_clicked(GtkButton *btn, gpointer ud) {
+    printers_page_t *st = (printers_page_t *)ud;
+    if (!st || !st->alive) return;
+
+    GtkWidget *pop = gtk_popover_new();
+    g_signal_connect_swapped(btn, "destroy", G_CALLBACK(gtk_widget_unparent), pop);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_margin_start(box, 12);
+    gtk_widget_set_margin_end(box, 12);
+    gtk_widget_set_margin_top(box, 10);
+    gtk_widget_set_margin_bottom(box, 10);
+    gtk_widget_set_size_request(box, 290, -1);
+
+    GtkWidget *hdr = gtk_label_new("Add Network or USB Printer");
+    gtk_label_set_xalign(GTK_LABEL(hdr), 0.0f);
+    gtk_widget_add_css_class(hdr, "title");
+    gtk_box_append(GTK_BOX(box), hdr);
+
+    printer_add_dialog_t *d = g_new0(printer_add_dialog_t, 1);
+    d->st = printers_page_ref(st);
+    d->popover = pop;
+
+    d->uri_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(d->uri_entry), "IP or URI (e.g. 192.168.0.105 or ipp://...)");
+    g_signal_connect(d->uri_entry, "activate", G_CALLBACK(on_printer_add_submit), d);
+    gtk_box_append(GTK_BOX(box), d->uri_entry);
+
+    d->name_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(d->name_entry), "Queue name (optional)");
+    g_signal_connect(d->name_entry, "activate", G_CALLBACK(on_printer_add_submit), d);
+    gtk_box_append(GTK_BOX(box), d->name_entry);
+
+    const char *drv_labels[] = { "IPP Everywhere (Recommended)", "Generic Raw Queue", NULL };
+    d->driver_dd = gtk_drop_down_new_from_strings(drv_labels);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(d->driver_dd), 0);
+    gtk_box_append(GTK_BOX(box), d->driver_dd);
+
+    GtkWidget *btn_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(btn_row, GTK_ALIGN_END);
+    GtkWidget *btn_cancel = gtk_button_new_with_label("Cancel");
+    gtk_widget_add_css_class(btn_cancel, "btn-subtle");
+    g_signal_connect(btn_cancel, "clicked", G_CALLBACK(on_printer_pop_close), pop);
+    gtk_box_append(GTK_BOX(btn_row), btn_cancel);
+
+    GtkWidget *btn_add = gtk_button_new_with_label("Add Printer");
+    gtk_widget_add_css_class(btn_add, "btn-primary");
+    g_signal_connect(btn_add, "clicked", G_CALLBACK(on_printer_add_submit), d);
+    gtk_box_append(GTK_BOX(btn_row), btn_add);
+    gtk_box_append(GTK_BOX(box), btn_row);
+
+    g_signal_connect_swapped(pop, "destroy", G_CALLBACK(free_printer_add_dialog), d);
+    gtk_popover_set_child(GTK_POPOVER(pop), box);
+    gtk_widget_set_parent(pop, GTK_WIDGET(btn));
+    gtk_popover_popup(GTK_POPOVER(pop));
+}
+
+static void on_printer_start_cups(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    printers_page_t *st = (printers_page_t *)ud;
+    if (!st || !st->alive) return;
+    printers_act_task_t *t = g_new0(printers_act_task_t, 1);
+    t->kind = PRINTER_ACT_START_CUPS;
+    printers_start_action(st, t, NULL);
+}
+
+static void on_printer_open_cups_web(GtkButton *btn, gpointer ud) {
+    (void)btn; (void)ud;
+    run_cmd_async("xdg-open http://localhost:631 >/dev/null 2>&1");
+}
+
+static void on_printers_refresh_btn(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    printers_page_t *st = (printers_page_t *)ud;
+    if (!st || !st->alive) return;
+    printers_refresh_async(st, false);
+}
+
+static void on_printers_scan_btn(GtkButton *btn, gpointer ud) {
+    (void)btn;
+    printers_page_t *st = (printers_page_t *)ud;
+    if (!st || !st->alive || st->scanning) return;
+    printers_refresh_async(st, true);
+}
+
+static void printers_apply_snapshot(printers_page_t *st, printers_snapshot_t *snap) {
+    if (!st || !st->alive || !snap) {
+        g_free(snap);
+        return;
+    }
+
+    g_free(st->last_snap);
+    st->last_snap = snap;
+
+    if (st->cups_pill) {
+        gtk_widget_remove_css_class(st->cups_pill, "connected-pill");
+        gtk_widget_remove_css_class(st->cups_pill, "disconnected-pill");
+        gtk_label_set_text(GTK_LABEL(st->cups_pill), snap->cups_running ? "Running" : "Stopped");
+        gtk_widget_add_css_class(st->cups_pill, snap->cups_running ? "connected-pill" : "disconnected-pill");
+    }
+    if (st->cups_sub_lbl) {
+        char sub[128];
+        if (!snap->cups_running) {
+            snprintf(sub, sizeof(sub), "CUPS print service is not running");
+        } else if (snap->printer_count == 0) {
+            snprintf(sub, sizeof(sub), "CUPS scheduler active • No printers configured");
+        } else {
+            snprintf(sub, sizeof(sub), "CUPS scheduler active • %d printer%s configured",
+                     snap->printer_count, snap->printer_count == 1 ? "" : "s");
+        }
+        gtk_label_set_text(GTK_LABEL(st->cups_sub_lbl), sub);
+    }
+    if (st->btn_cups_start) {
+        gtk_widget_set_visible(st->btn_cups_start, !snap->cups_running);
+    }
+
+    if (st->scan_btn) gtk_widget_set_sensitive(st->scan_btn, snap->cups_running && !st->scanning);
+    if (st->scan_spinner) {
+        if (!st->scanning) gtk_spinner_stop(GTK_SPINNER(st->scan_spinner));
+        gtk_widget_set_visible(st->scan_spinner, st->scanning);
+    }
+
+    // MY PRINTERS
+    ui_clear_box(st->printers_card);
+    if (!snap->cups_running) {
+        ui_add_row(st->printers_card, "Print Service Stopped",
+                   "Click Start CUPS above to manage and use printers",
+                   NULL, "printer-error-symbolic", "badge-printers");
+    } else if (snap->printer_count == 0) {
+        ui_add_row(st->printers_card, "No Printers Installed",
+                   "Click Add Printer or Scan below to set up a printer",
+                   NULL, "printer-symbolic", "badge-printers");
+    } else {
+        for (int i = 0; i < snap->printer_count; i++) {
+            const printer_info_t *p = &snap->printers[i];
+            bool is_busy = (st->busy_printer[0] && strcmp(st->busy_printer, p->name) == 0);
+            const char *title = p->description[0] ? p->description : p->name;
+
+            char sub[320];
+            snprintf(sub, sizeof(sub), "%s", p->state_str[0] ? p->state_str : "Ready");
+            if (p->uri[0]) {
+                strncat(sub, " • ", sizeof(sub) - strlen(sub) - 1);
+                strncat(sub, p->uri, sizeof(sub) - strlen(sub) - 1);
+            }
+            if (p->alerts[0]) {
+                strncat(sub, " • Alert: ", sizeof(sub) - strlen(sub) - 1);
+                strncat(sub, p->alerts, sizeof(sub) - strlen(sub) - 1);
+            }
+
+            const char *icon = p->is_disabled ? "printer-error-symbolic"
+                               : ((strncmp(p->uri, "ipp", 3) == 0 || strncmp(p->uri, "socket", 6) == 0)
+                                  ? "printer-network-symbolic" : "printer-symbolic");
+
+            GtkWidget *ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+            if (is_busy) {
+                GtkWidget *sp = gtk_spinner_new();
+                gtk_spinner_start(GTK_SPINNER(sp));
+                gtk_box_append(GTK_BOX(ctrl), sp);
+                GtkWidget *b_busy = gtk_button_new_with_label(st->busy_label[0] ? st->busy_label : "Working…");
+                gtk_widget_add_css_class(b_busy, "btn-subtle");
+                gtk_widget_set_sensitive(b_busy, FALSE);
+                gtk_box_append(GTK_BOX(ctrl), b_busy);
+            } else {
+                if (p->is_default) {
+                    GtkWidget *dpill = gtk_label_new("Default");
+                    gtk_widget_add_css_class(dpill, "connected-pill");
+                    gtk_widget_set_valign(dpill, GTK_ALIGN_CENTER);
+                    gtk_box_append(GTK_BOX(ctrl), dpill);
+                } else if (p->is_disabled) {
+                    GtkWidget *ppill = gtk_label_new("Paused");
+                    gtk_widget_add_css_class(ppill, "disconnected-pill");
+                    gtk_widget_set_valign(ppill, GTK_ALIGN_CENTER);
+                    gtk_box_append(GTK_BOX(ctrl), ppill);
+                }
+
+                GtkWidget *btn_test = gtk_button_new_with_label("Test Page");
+                gtk_widget_add_css_class(btn_test, "btn-subtle");
+                gtk_widget_set_sensitive(btn_test, st->busy_printer[0] == '\0' && !p->is_disabled);
+                g_signal_connect_data(btn_test, "clicked", G_CALLBACK(on_printer_test_page),
+                                      make_printer_row_cb(st, p->name), free_printer_row_cb, 0);
+                gtk_box_append(GTK_BOX(ctrl), btn_test);
+
+                GtkWidget *btn_opt = gtk_button_new_with_label("Options");
+                gtk_widget_add_css_class(btn_opt, "btn-subtle");
+                gtk_widget_set_sensitive(btn_opt, st->busy_printer[0] == '\0');
+                g_signal_connect_data(btn_opt, "clicked", G_CALLBACK(on_printer_options_clicked),
+                                      make_printer_row_cb(st, p->name), free_printer_row_cb, 0);
+                gtk_box_append(GTK_BOX(ctrl), btn_opt);
+
+                GtkWidget *btn_rem = gtk_button_new_from_icon_name("user-trash-symbolic");
+                gtk_widget_add_css_class(btn_rem, "btn-icon-destructive");
+                gtk_widget_set_tooltip_text(btn_rem, "Remove Printer");
+                gtk_widget_set_sensitive(btn_rem, st->busy_printer[0] == '\0');
+                g_signal_connect_data(btn_rem, "clicked", G_CALLBACK(on_printer_remove),
+                                      make_printer_row_cb(st, p->name), free_printer_row_cb, 0);
+                gtk_box_append(GTK_BOX(ctrl), btn_rem);
+            }
+
+            ui_add_row(st->printers_card, title, sub, ctrl, icon, "badge-printers");
+        }
+    }
+
+    // PRINT QUEUE
+    ui_clear_box(st->queue_card);
+    if (snap->cups_running && snap->job_count > 0) {
+        gtk_widget_set_visible(st->queue_sec, TRUE);
+        for (int i = 0; i < snap->job_count; i++) {
+            const print_job_t *j = &snap->jobs[i];
+            char jsub[256];
+            snprintf(jsub, sizeof(jsub), "Printer: %s • User: %s",
+                     j->printer[0] ? j->printer : "—", j->owner[0] ? j->owner : "user");
+            GtkWidget *btn_c = gtk_button_new_with_label("Cancel");
+            gtk_widget_add_css_class(btn_c, "btn-destructive");
+            printer_row_cb_t *jcb = make_printer_row_cb(st, j->printer);
+            snprintf(jcb->job_id, sizeof(jcb->job_id), "%.127s", j->job_id);
+            g_signal_connect_data(btn_c, "clicked", G_CALLBACK(on_printer_cancel_job),
+                                  jcb, free_printer_row_cb, 0);
+            ui_add_row(st->queue_card, j->job_id, jsub, btn_c, "document-print-symbolic", "badge-printers");
+        }
+    } else {
+        gtk_widget_set_visible(st->queue_sec, FALSE);
+    }
+
+    // DISCOVERED PRINTERS
+    ui_clear_box(st->discover_card);
+    if (!snap->cups_running) {
+        ui_add_row(st->discover_card, "Discovery Unavailable", "Start CUPS service first",
+                   NULL, "printer-symbolic", "badge-printers");
+    } else if (snap->discovered_count == 0) {
+        ui_add_row(st->discover_card,
+                   st->scanning ? "Scanning for Printers…" : "Click Scan to Discover Printers",
+                   st->scanning ? "Searching USB ports and IPP network printers" : "Or use Add Printer above to add by IP / URI",
+                   NULL, "printer-network-symbolic", "badge-printers");
+    } else {
+        for (int i = 0; i < snap->discovered_count; i++) {
+            const discovered_printer_t *d = &snap->discovered[i];
+            char dsub[320];
+            snprintf(dsub, sizeof(dsub), "%s • %s", d->kind, d->uri);
+
+            GtkWidget *btn_add = gtk_button_new_with_label("Add");
+            gtk_widget_add_css_class(btn_add, "btn-primary");
+            gtk_widget_set_sensitive(btn_add, st->busy_printer[0] == '\0');
+            printer_row_cb_t *acb = make_printer_row_cb(st, d->suggested_name);
+            snprintf(acb->uri, sizeof(acb->uri), "%.255s", d->uri);
+            g_signal_connect_data(btn_add, "clicked", G_CALLBACK(on_printer_add_discovered),
+                                  acb, free_printer_row_cb, 0);
+
+            ui_add_row(st->discover_card, d->suggested_name, dsub, btn_add,
+                       strcmp(d->kind, "USB") == 0 ? "printer-symbolic" : "printer-network-symbolic",
+                       "badge-printers");
+        }
+    }
+}
+
+static void on_printers_page_destroy(GtkWidget *w, gpointer ud) {
+    (void)w;
+    printers_page_t *st = (printers_page_t *)ud;
+    if (!st) return;
+    st->alive = false;
+    if (st->banner_timer_id > 0) {
+        g_source_remove(st->banner_timer_id);
+        st->banner_timer_id = 0;
+    }
+    printers_page_unref(st);
+}
+
+GtkWidget *build_page_printers(void) {
+    GtkWidget *page = ui_page_container("Printers & Scanners", "Manage CUPS printers, print queues, paper options, and network printers.");
+
+    printers_page_t *st = g_new0(printers_page_t, 1);
+    st->refcnt = 1;
+    st->alive = true;
+    st->page = page;
+    g_signal_connect(page, "destroy", G_CALLBACK(on_printers_page_destroy), st);
+
+    st->banner = ui_make_banner(page, &st->banner_lbl);
+
+    // 1. CUPS Print Service Card
+    GtkWidget *c_srv = ui_card(page, NULL);
+    GtkWidget *srv_ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    st->cups_pill = gtk_label_new("Checking…");
+    gtk_widget_add_css_class(st->cups_pill, "disconnected-pill");
+    gtk_widget_set_valign(st->cups_pill, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(srv_ctrl), st->cups_pill);
+
+    st->btn_cups_start = gtk_button_new_with_label("Start CUPS");
+    gtk_widget_add_css_class(st->btn_cups_start, "btn-primary");
+    gtk_widget_set_visible(st->btn_cups_start, FALSE);
+    g_signal_connect(st->btn_cups_start, "clicked", G_CALLBACK(on_printer_start_cups), st);
+    gtk_box_append(GTK_BOX(srv_ctrl), st->btn_cups_start);
+
+    GtkWidget *btn_web = gtk_button_new_with_label("CUPS Web UI");
+    gtk_widget_add_css_class(btn_web, "btn-subtle");
+    g_signal_connect(btn_web, "clicked", G_CALLBACK(on_printer_open_cups_web), st);
+    gtk_box_append(GTK_BOX(srv_ctrl), btn_web);
+
+    GtkWidget *btn_add = gtk_button_new_with_label("Add Printer…");
+    gtk_widget_add_css_class(btn_add, "btn-primary");
+    g_signal_connect(btn_add, "clicked", G_CALLBACK(on_printer_add_manual_clicked), st);
+    gtk_box_append(GTK_BOX(srv_ctrl), btn_add);
+
+    GtkWidget *srv_row = ui_add_row(c_srv, "Print Service (CUPS)", "Checking CUPS print scheduler…",
+                                    srv_ctrl, "printer-symbolic", "badge-printers");
+    GtkWidget *badge_child = gtk_widget_get_first_child(srv_row);
+    GtkWidget *lbl_box = badge_child ? gtk_widget_get_next_sibling(badge_child) : NULL;
+    GtkWidget *title_lbl = lbl_box ? gtk_widget_get_first_child(lbl_box) : NULL;
+    st->cups_sub_lbl = title_lbl ? gtk_widget_get_next_sibling(title_lbl) : NULL;
+
+    // 2. Installed Printers Section
+    GtkWidget *pr_actions = NULL;
+    ui_section_header_with_actions(page, "MY PRINTERS", &pr_actions);
+    GtkWidget *btn_ref = gtk_button_new_with_label("Refresh");
+    gtk_widget_add_css_class(btn_ref, "btn-subtle");
+    g_signal_connect(btn_ref, "clicked", G_CALLBACK(on_printers_refresh_btn), st);
+    gtk_box_append(GTK_BOX(pr_actions), btn_ref);
+
+    st->printers_card = ui_card(page, NULL);
+    ui_add_row(st->printers_card, "Loading Printers…", "Querying CUPS destinations",
+               NULL, "printer-symbolic", "badge-printers");
+
+    // 3. Active Print Queue Section
+    st->queue_sec = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_append(GTK_BOX(page), st->queue_sec);
+    GtkWidget *q_actions = NULL;
+    ui_section_header_with_actions(st->queue_sec, "PRINT QUEUE", &q_actions);
+    GtkWidget *btn_call = gtk_button_new_with_label("Cancel All");
+    gtk_widget_add_css_class(btn_call, "btn-destructive");
+    g_signal_connect(btn_call, "clicked", G_CALLBACK(on_printer_cancel_all), st);
+    gtk_box_append(GTK_BOX(q_actions), btn_call);
+    st->queue_card = ui_card(st->queue_sec, NULL);
+    gtk_widget_set_visible(st->queue_sec, FALSE);
+
+    // 4. Discovered Printers Section
+    GtkWidget *disc_actions = NULL;
+    ui_section_header_with_actions(page, "DISCOVERED PRINTERS", &disc_actions);
+
+    st->scan_spinner = gtk_spinner_new();
+    gtk_widget_set_visible(st->scan_spinner, FALSE);
+    gtk_box_append(GTK_BOX(disc_actions), st->scan_spinner);
+
+    st->scan_btn = gtk_button_new_with_label("Scan");
+    gtk_widget_add_css_class(st->scan_btn, "btn-subtle");
+    g_signal_connect(st->scan_btn, "clicked", G_CALLBACK(on_printers_scan_btn), st);
+    gtk_box_append(GTK_BOX(disc_actions), st->scan_btn);
+
+    st->discover_card = ui_card(page, NULL);
+    ui_add_row(st->discover_card, "Click Scan to Discover Printers",
+               "Or use Add Printer above to add by IP / URI",
+               NULL, "printer-network-symbolic", "badge-printers");
+
+    printers_refresh_async(st, false);
 
     return page;
 }
@@ -468,7 +3354,152 @@ typedef struct {
     GtkWidget *sw_mute;
     GtkWidget *sc_in;
     GtkWidget *sw_in_mute;
+    GtkWidget *apps_box;
+    int app_ids[16];
+    int app_count;
+    GtkWidget *app_scales[16];
+    GtkWidget *app_mutes[16];
 } sound_live_t;
+
+static void on_app_sound_vol_changed(double val, gpointer user_data) {
+    if (g_ui_syncing) return;
+    int stream_id = GPOINTER_TO_INT(user_data);
+    int pct = (int)(val + 0.5);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "pactl set-sink-input-volume %d %d%% 2>/dev/null", stream_id, pct);
+    run_cmd_async(cmd);
+}
+
+static void on_app_sound_mute_toggled(GtkToggleButton *btn, gpointer user_data) {
+    if (g_ui_syncing) return;
+    int stream_id = GPOINTER_TO_INT(user_data);
+    bool muted = gtk_toggle_button_get_active(btn);
+    gtk_button_set_icon_name(GTK_BUTTON(btn), muted ? "audio-volume-muted-symbolic" : "audio-volume-high-symbolic");
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "pactl set-sink-input-mute %d %d 2>/dev/null", stream_id, muted ? 1 : 0);
+    run_cmd_async(cmd);
+}
+
+static void sound_apps_rebuild(sound_live_t *s, bool force) {
+    if (!s || !s->apps_box) return;
+
+    int ids[16];
+    int vols[16];
+    bool mutes[16];
+    char names[16][64];
+    char subs[16][96];
+    char icons[16][64];
+    int count = 0;
+
+    char buf[32768] = "";
+    if (run_cmd_capture("pactl -f json list sink-inputs 2>/dev/null", buf, sizeof(buf))) {
+        struct json_object *root = json_tokener_parse(buf);
+        if (root && json_object_is_type(root, json_type_array)) {
+            int len = json_object_array_length(root);
+            for (int i = 0; i < len && count < 16; i++) {
+                struct json_object *obj = json_object_array_get_idx(root, i);
+                struct json_object *jidx = NULL, *jmute = NULL, *jvol = NULL, *jprops = NULL;
+                if (!json_object_object_get_ex(obj, "index", &jidx)) continue;
+                ids[count] = json_object_get_int(jidx);
+                mutes[count] = json_object_object_get_ex(obj, "mute", &jmute) ? json_object_get_boolean(jmute) : false;
+
+                int pct = 100;
+                if (json_object_object_get_ex(obj, "volume", &jvol) && json_object_is_type(jvol, json_type_object)) {
+                    json_object_object_foreach(jvol, ch_key, ch_val) {
+                        (void)ch_key;
+                        struct json_object *jpct = NULL;
+                        if (ch_val && json_object_object_get_ex(ch_val, "value_percent", &jpct)) {
+                            const char *ps = json_object_get_string(jpct);
+                            if (ps) pct = atoi(ps);
+                            break;
+                        }
+                    }
+                }
+                if (pct < 0) pct = 0;
+                if (pct > 100) pct = 100;
+                vols[count] = pct;
+
+                const char *aname = NULL, *mname = NULL, *iname = NULL;
+                if (json_object_object_get_ex(obj, "properties", &jprops) && json_object_is_type(jprops, json_type_object)) {
+                    struct json_object *jn = NULL;
+                    if (json_object_object_get_ex(jprops, "application.name", &jn)) aname = json_object_get_string(jn);
+                    if ((!aname || !*aname) && json_object_object_get_ex(jprops, "node.name", &jn)) aname = json_object_get_string(jn);
+                    if ((!aname || !*aname) && json_object_object_get_ex(jprops, "application.process.binary", &jn)) aname = json_object_get_string(jn);
+                    if (json_object_object_get_ex(jprops, "media.name", &jn)) mname = json_object_get_string(jn);
+                    if (json_object_object_get_ex(jprops, "application.icon_name", &jn)) iname = json_object_get_string(jn);
+                }
+                snprintf(names[count], sizeof(names[count]), "%s", (aname && *aname) ? aname : "Application");
+                snprintf(subs[count], sizeof(subs[count]), "%s", (mname && *mname) ? mname : "Audio Stream");
+                snprintf(icons[count], sizeof(icons[count]), "%s", (iname && *iname) ? iname : "multimedia-volume-control-symbolic");
+                count++;
+            }
+            json_object_put(root);
+        }
+    }
+
+    bool same = (!force && count == s->app_count);
+    for (int i = 0; same && i < count; i++) {
+        if (ids[i] != s->app_ids[i]) same = false;
+    }
+
+    if (same) {
+        for (int i = 0; i < count; i++) {
+            if (s->app_scales[i] && fabs(gtk_range_get_value(GTK_RANGE(s->app_scales[i])) - (double)vols[i]) >= 1.0) {
+                gtk_range_set_value(GTK_RANGE(s->app_scales[i]), (double)vols[i]);
+            }
+            if (s->app_mutes[i]) {
+                bool cur_m = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(s->app_mutes[i]));
+                if (cur_m != mutes[i]) {
+                    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(s->app_mutes[i]), mutes[i]);
+                    gtk_button_set_icon_name(GTK_BUTTON(s->app_mutes[i]),
+                                             mutes[i] ? "audio-volume-muted-symbolic" : "audio-volume-high-symbolic");
+                }
+            }
+        }
+        return;
+    }
+
+    // Clear existing rows
+    GtkWidget *child = gtk_widget_get_first_child(s->apps_box);
+    while (child) {
+        GtkWidget *next = gtk_widget_get_next_sibling(child);
+        gtk_box_remove(GTK_BOX(s->apps_box), child);
+        child = next;
+    }
+    s->app_count = count;
+
+    if (count == 0) {
+        GtkWidget *lbl = gtk_label_new("No applications are currently playing audio");
+        gtk_widget_add_css_class(lbl, "dim-label");
+        gtk_widget_set_margin_top(lbl, 12);
+        gtk_widget_set_margin_bottom(lbl, 12);
+        gtk_box_append(GTK_BOX(s->apps_box), lbl);
+        return;
+    }
+
+    for (int i = 0; i < count; i++) {
+        s->app_ids[i] = ids[i];
+        GtkWidget *ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_widget_set_valign(ctrl, GTK_ALIGN_CENTER);
+
+        GtkWidget *sc = ui_scale((double)vols[i], 0.0, 100.0, 1.0, 0,
+                                 on_app_sound_vol_changed, GINT_TO_POINTER(ids[i]));
+        GtkWidget *btn_m = gtk_toggle_button_new();
+        gtk_button_set_icon_name(GTK_BUTTON(btn_m),
+                                 mutes[i] ? "audio-volume-muted-symbolic" : "audio-volume-high-symbolic");
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(btn_m), mutes[i]);
+        gtk_widget_set_tooltip_text(btn_m, "Mute application");
+        g_signal_connect(btn_m, "toggled", G_CALLBACK(on_app_sound_mute_toggled), GINT_TO_POINTER(ids[i]));
+
+        gtk_box_append(GTK_BOX(ctrl), sc);
+        gtk_box_append(GTK_BOX(ctrl), btn_m);
+        ui_add_row(s->apps_box, names[i], subs[i], ctrl, icons[i], "badge-sound");
+        s->app_scales[i] = sc;
+        s->app_mutes[i] = btn_m;
+    }
+}
 
 static gboolean on_sound_auto_refresh(gpointer user_data) {
     sound_live_t *s = user_data;
@@ -496,12 +3527,13 @@ static gboolean on_sound_auto_refresh(gpointer user_data) {
             gtk_switch_set_active(GTK_SWITCH(s->sw_in_mute), strstr(buf, "[MUTED]") != NULL);
         }
     }
+    sound_apps_rebuild(s, false);
     g_ui_syncing = false;
     return G_SOURCE_CONTINUE;
 }
 
 GtkWidget *build_page_sound(void) {
-    GtkWidget *page = ui_page_container("Sound", "Configure speaker volume, microphones, and audio output devices.");
+    GtkWidget *page = ui_page_container("Sound", "Configure speaker volume, application levels, microphones, and audio devices.");
 
     double cur_vol = 50.0;
     bool is_muted = false;
@@ -538,6 +3570,11 @@ GtkWidget *build_page_sound(void) {
     g_signal_connect(btn_test, "clicked", G_CALLBACK(on_sound_test_clicked), NULL);
     ui_add_row(c_out, "Sound Test", "Verify audio playback and speaker balance", btn_test, "audio-speakers-symbolic", "badge-sound");
 
+    // Per-Application Volume Mixer Card
+    GtkWidget *c_apps = ui_card(page, "APPLICATIONS");
+    GtkWidget *apps_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_append(GTK_BOX(c_apps), apps_box);
+
     // Output Devices Card
     GtkWidget *c_sinks = ui_card(page, "OUTPUT DEVICES");
 
@@ -554,6 +3591,10 @@ GtkWidget *build_page_sound(void) {
     sl->sw_mute = sw_mute;
     sl->sc_in = sc_in;
     sl->sw_in_mute = sw_in_mute;
+    sl->apps_box = apps_box;
+    g_ui_syncing = true;
+    sound_apps_rebuild(sl, true);
+    g_ui_syncing = false;
     g_timeout_add(2000, on_sound_auto_refresh, sl);
 
     // Input Devices Card
@@ -1295,6 +4336,7 @@ static void apply_accent_hex(const char *hex, gboolean update_picker) {
             g_updating_accent_btn = FALSE;
         }
     }
+    apply_theme(g_config.dark_mode);
     settings_schedule_save();
 }
 
