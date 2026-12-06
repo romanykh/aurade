@@ -593,7 +593,7 @@ static bool view_overlaps_other_window(aurade_view_t *view) {
 static void read_settings_panel_rects(int win_w, int win_h,
                                       int *sx0, int *sy0, int *sw0, int *sh0,
                                       int *cx0, int *cy0, int *cw0, int *ch0) {
-    static time_t cached_mtime = 0;
+    static struct timespec cached_mtime = {0, 0};
     static bool cached_valid = false;
     static int cached_a[8] = {0};
 
@@ -602,7 +602,8 @@ static void read_settings_panel_rects(int win_w, int win_h,
 
     struct stat st;
     if (stat("/tmp/aurade-settings-panels.rect", &st) == 0) {
-        if (!cached_valid || st.st_mtime != cached_mtime) {
+        if (!cached_valid || st.st_mtim.tv_sec != cached_mtime.tv_sec ||
+            st.st_mtim.tv_nsec != cached_mtime.tv_nsec) {
             FILE *fp = fopen("/tmp/aurade-settings-panels.rect", "r");
             if (fp) {
                 int a[8];
@@ -612,7 +613,7 @@ static void read_settings_panel_rects(int win_w, int win_h,
                     a[2] > 20 && a[3] > 20 && a[6] > 20 && a[7] > 20) {
                     memcpy(cached_a, a, sizeof(cached_a));
                     cached_valid = true;
-                    cached_mtime = st.st_mtime;
+                    cached_mtime = st.st_mtim;
                 }
                 fclose(fp);
             }
@@ -620,6 +621,10 @@ static void read_settings_panel_rects(int win_w, int win_h,
         if (cached_valid) {
             *sx0 = cached_a[0]; *sy0 = cached_a[1]; *sw0 = cached_a[2]; *sh0 = cached_a[3];
             *cx0 = cached_a[4]; *cy0 = cached_a[5]; *cw0 = cached_a[6]; *ch0 = cached_a[7];
+            if (*sx0 + *sw0 > win_w - 12) *sw0 = win_w - 12 - *sx0;
+            if (*sy0 + *sh0 > win_h - 12) *sh0 = win_h - 12 - *sy0;
+            if (*cx0 + *cw0 > win_w - 12) *cw0 = win_w - 12 - *cx0;
+            if (*cy0 + *ch0 > win_h - 12) *ch0 = win_h - 12 - *cy0;
         }
     }
 }

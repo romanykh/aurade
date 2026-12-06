@@ -107,6 +107,30 @@ static void emit_signal_action(aurade_notifications_t *notif, uint32_t id, const
     );
 }
 
+static void strip_markup(const char *src, char *dst, size_t dst_size) {
+    if (!dst || dst_size == 0) return;
+    if (!src) { dst[0] = '\0'; return; }
+    size_t di = 0;
+    for (size_t si = 0; src[si] != '\0' && di + 1 < dst_size; ) {
+        if (src[si] == '<') {
+            const char *close = strchr(src + si + 1, '>');
+            if (close) {
+                si = (size_t)(close - src) + 1;
+                continue;
+            }
+        } else if (src[si] == '&') {
+            if (strncmp(src + si, "&amp;", 5) == 0) { dst[di++] = '&'; si += 5; continue; }
+            if (strncmp(src + si, "&lt;", 4) == 0) { dst[di++] = '<'; si += 4; continue; }
+            if (strncmp(src + si, "&gt;", 4) == 0) { dst[di++] = '>'; si += 4; continue; }
+            if (strncmp(src + si, "&quot;", 6) == 0) { dst[di++] = '"'; si += 6; continue; }
+            if (strncmp(src + si, "&apos;", 6) == 0) { dst[di++] = '\''; si += 6; continue; }
+            if (strncmp(src + si, "&#39;", 5) == 0) { dst[di++] = '\''; si += 5; continue; }
+        }
+        dst[di++] = src[si++];
+    }
+    dst[di] = '\0';
+}
+
 static void on_method_call(GDBusConnection *connection,
                            const gchar *sender,
                            const gchar *object_path,
@@ -149,8 +173,8 @@ static void on_method_call(GDBusConnection *connection,
         cmd.expire_timeout = expire_timeout;
         snprintf(cmd.app_name, sizeof(cmd.app_name), "%s", app_name ? app_name : "");
         snprintf(cmd.app_icon, sizeof(cmd.app_icon), "%s", app_icon ? app_icon : "");
-        snprintf(cmd.summary, sizeof(cmd.summary), "%s", summary ? summary : "");
-        snprintf(cmd.body, sizeof(cmd.body), "%s", body ? body : "");
+        strip_markup(summary, cmd.summary, sizeof(cmd.summary));
+        strip_markup(body, cmd.body, sizeof(cmd.body));
 
         if (hints_dict) {
             GVariant *v = g_variant_lookup_value(hints_dict, "image-path", G_VARIANT_TYPE_STRING);
