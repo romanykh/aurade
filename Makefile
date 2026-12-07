@@ -6,7 +6,7 @@ CFLAGS ?= -Wall -Wextra -O2 -pipe -g -D_GNU_SOURCE -DWLR_USE_UNSTABLE -MMD -MP
 PKG_PATHS := $(CURDIR)/deps/local/lib/pkgconfig:$(CURDIR)/deps/local/lib64/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:$(HOME)/.local/lib/pkgconfig:$(PKG_CONFIG_PATH)
 PKGS := scenefx-0.5 wlroots-0.20 wayland-server xkbcommon json-c libinput libdrm gdk-pixbuf-2.0 gio-2.0 gio-unix-2.0 xcb xcb-icccm xcb-ewmh pixman-1
 
-SKIP_DEP_CHECK_GOALS := clean deps uninstall settings screenshot
+SKIP_DEP_CHECK_GOALS := clean deps uninstall settings screenshot install-whitesur
 ifeq ($(filter $(SKIP_DEP_CHECK_GOALS),$(MAKECMDGOALS)),)
 ifneq ($(shell PKG_CONFIG_PATH="$(PKG_PATHS)" pkg-config --exists $(PKGS) && echo ok),ok)
 $(info Missing required pkg-config packages:)
@@ -101,6 +101,18 @@ install: all
 		if [ -z "$(DESTDIR)" ] && [ "$$(id -u)" = "0" ]; then ldconfig; fi; \
 	fi
 
+install-whitesur:
+	@command -v git >/dev/null 2>&1 || { echo "git is required to install WhiteSur"; exit 1; }
+	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && \
+		git clone --depth 1 https://github.com/vinceliuice/WhiteSur-gtk-theme.git "$$tmp" && \
+		if [ -n "$(DESTDIR)" ] || [ "$$(id -u)" = "0" ]; then \
+			install -d "$(DESTDIR)$(DATADIR)/themes" && \
+			"$$tmp/install.sh" -d "$(DESTDIR)$(DATADIR)/themes"; \
+		else \
+			mkdir -p "$(HOME)/.themes" && \
+			"$$tmp/install.sh" -d "$(HOME)/.themes"; \
+		fi
+
 uninstall:
 	rm -f "$(DESTDIR)$(PREFIX)/bin/$(TARGET)" \
 	      "$(DESTDIR)$(PREFIX)/bin/aurade-settings" \
@@ -120,4 +132,4 @@ clean:
 # Rebuild objects when any header they include changes (e.g. server.h layout).
 -include $(DEPS)
 
-.PHONY: all clean deps install uninstall test-gestures settings screenshot
+.PHONY: all clean deps install install-whitesur uninstall test-gestures settings screenshot

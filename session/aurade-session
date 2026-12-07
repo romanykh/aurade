@@ -24,6 +24,70 @@ if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>
     systemctl --user start graphical-session.target 2>/dev/null || true
 fi
 
+# Configure macOS window buttons and WhiteSur GTK3/GTK4 theme (if installed)
+# automatically on fresh installs without overwriting custom user themes.
+ws_variant="WhiteSur-Dark"
+ws_prefer_dark=1
+if command -v gsettings >/dev/null 2>&1; then
+    cur_layout=$(gsettings get org.gnome.desktop.wm.preferences button-layout 2>/dev/null | tr -d "'")
+    if [ -z "$cur_layout" ] || [ "$cur_layout" = "appmenu:close" ] || [ "$cur_layout" = ":close" ]; then
+        gsettings set org.gnome.desktop.wm.preferences button-layout 'close,minimize,maximize:' 2>/dev/null || true
+    fi
+    cur_scheme=$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null | tr -d "'")
+    if [ "$cur_scheme" = "prefer-light" ]; then
+        ws_variant="WhiteSur-Light"
+        ws_prefer_dark=0
+    fi
+fi
+
+ws_dir=""
+for d in "/usr/share/themes/$ws_variant" "$HOME/.themes/$ws_variant" "$HOME/.local/share/themes/$ws_variant"; do
+    if [ -d "$d" ]; then
+        ws_dir="$d"
+        break
+    fi
+done
+
+if [ -n "$ws_dir" ] && command -v gsettings >/dev/null 2>&1; then
+    cur_theme=$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null | tr -d "'")
+    case "$cur_theme" in
+        ""|Adwaita|Adwaita-dark|Default)
+            gsettings set org.gnome.desktop.interface gtk-theme "$ws_variant" 2>/dev/null || true
+            ;;
+    esac
+fi
+
+for version in 3.0 4.0; do
+    cfg_dir="$HOME/.config/gtk-$version"
+    ini_file="$cfg_dir/settings.ini"
+    mkdir -p "$cfg_dir"
+    if [ ! -f "$ini_file" ]; then
+        {
+            echo "[Settings]"
+            if [ -n "$ws_dir" ]; then
+                echo "gtk-theme-name=$ws_variant"
+            fi
+            echo "gtk-application-prefer-dark-theme=$ws_prefer_dark"
+            echo "gtk-decoration-layout=close,minimize,maximize:"
+        } >"$ini_file"
+    fi
+done
+
+if [ -n "$ws_dir" ]; then
+    if [ -d "$ws_dir/gtk-4.0" ]; then
+        css4="$HOME/.config/gtk-4.0/gtk.css"
+        if [ ! -e "$css4" ] || { [ ! -L "$css4" ] && [ "$(wc -l <"$css4" 2>/dev/null || echo 99)" -le 4 ] && grep -q "AuraDE: rounded GTK window corners" "$css4" 2>/dev/null; }; then
+            ln -sfn "$ws_dir/gtk-4.0/gtk.css" "$HOME/.config/gtk-4.0/gtk.css"
+            [ -f "$ws_dir/gtk-4.0/gtk-dark.css" ] && ln -sfn "$ws_dir/gtk-4.0/gtk-dark.css" "$HOME/.config/gtk-4.0/gtk-dark.css"
+            [ -d "$ws_dir/gtk-4.0/assets" ] && ln -sfn "$ws_dir/gtk-4.0/assets" "$HOME/.config/gtk-4.0/assets"
+            [ -d "$ws_dir/gtk-4.0/windows-assets" ] && ln -sfn "$ws_dir/gtk-4.0/windows-assets" "$HOME/.config/gtk-4.0/windows-assets"
+        fi
+    fi
+    if [ -d "$ws_dir/gtk-3.0/assets" ] && [ ! -e "$HOME/.config/gtk-3.0/assets" ]; then
+        ln -sfn "$ws_dir/gtk-3.0/assets" "$HOME/.config/gtk-3.0/assets"
+    fi
+fi
+
 # GTK3/GTK4 windows draw their own client-side titlebar. WhiteSur rounds the
 # top corners already, but leaves the bottom corners square because GTK does
 # not clip child widgets to the window radius. Add one tiny user-CSS override
@@ -33,7 +97,7 @@ for version in 3.0 4.0; do
     css_dir="$HOME/.config/gtk-$version"
     css_file="$css_dir/gtk.css"
     mkdir -p "$css_dir"
-    if ! grep -q "AuraDE: rounded GTK window corners" "$css_file" 2>/dev/null; then
+    if [ ! -L "$css_file" ] && ! grep -q "AuraDE: rounded GTK window corners" "$css_file" 2>/dev/null; then
         printf '\n/* AuraDE: rounded GTK window corners */\nwindow.background.csd { border-radius: 10px; }\n' >>"$css_file"
     fi
 done

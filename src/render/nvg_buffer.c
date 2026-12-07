@@ -87,7 +87,10 @@ static void load_system_fonts(NVGcontext *vg) {
         "/usr/share/fonts/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+        "/usr/share/fonts/TTF/OpenSans-Regular.ttf",
         "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/gnu-free/FreeSans.otf",
         NULL
     };
     static const char *bold_paths[] = {
@@ -95,11 +98,16 @@ static void load_system_fonts(NVGcontext *vg) {
         "/usr/share/fonts/noto/NotoSans-Bold.ttf",
         "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/TTF/OpenSans-SemiBold.ttf",
+        "/usr/share/fonts/TTF/OpenSans-Bold.ttf",
         "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/gnu-free/FreeSansBold.otf",
         NULL
     };
     static const char *fallback_paths[] = {
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+        "/usr/share/fonts/gnu-free/FreeSans.otf",
         "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
         "/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf",
         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
@@ -127,6 +135,38 @@ static void load_system_fonts(NVGcontext *vg) {
                 fprintf(stderr, "[AuraDE NanoVG] Loaded bold font: %s\n", bold_paths[i]);
                 break;
             }
+        }
+    }
+    if (g_font_regular < 0) {
+        FILE *fp = popen("fc-match sans-serif -f '%{file}' 2>/dev/null", "r");
+        if (fp) {
+            char p[512] = {0};
+            if (fgets(p, sizeof(p), fp)) {
+                p[strcspn(p, "\r\n")] = '\0';
+                if (p[0] && access(p, R_OK) == 0) {
+                    g_font_regular = nvgCreateFont(vg, "sans", p);
+                    if (g_font_regular >= 0) {
+                        fprintf(stderr, "[AuraDE NanoVG] Loaded regular font (fc-match): %s\n", p);
+                    }
+                }
+            }
+            pclose(fp);
+        }
+    }
+    if (g_font_bold < 0) {
+        FILE *fp = popen("fc-match \"sans-serif:bold\" -f '%{file}' 2>/dev/null", "r");
+        if (fp) {
+            char p[512] = {0};
+            if (fgets(p, sizeof(p), fp)) {
+                p[strcspn(p, "\r\n")] = '\0';
+                if (p[0] && access(p, R_OK) == 0) {
+                    g_font_bold = nvgCreateFont(vg, "sans-bold", p);
+                    if (g_font_bold >= 0) {
+                        fprintf(stderr, "[AuraDE NanoVG] Loaded bold font (fc-match): %s\n", p);
+                    }
+                }
+            }
+            pclose(fp);
         }
     }
     if (g_font_bold < 0) g_font_bold = g_font_regular;

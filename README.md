@@ -128,6 +128,10 @@ To install `aurade`, `aurade-settings`, `aurade-session`, and register AuraDE in
 ```bash
 sudo make install
 ```
+*(Optional)* Install the WhiteSur GTK3/GTK4 theme system-wide so AuraDE enables it automatically on first launch:
+```bash
+sudo make install-whitesur
+```
 Log out and choose **AuraDE** from your login screen.
 
 ---

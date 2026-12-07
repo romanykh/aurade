@@ -1073,6 +1073,20 @@ static void fons__blur(FONScontext* stash, unsigned char* dst, int w, int h, int
 //	fons__blurcols(dst, w, h, dstStride, alpha);
 }
 
+static int fons__isIgnorableCodepoint(unsigned int cp)
+{
+	if (cp < 0x20u || (cp >= 0x7Fu && cp <= 0x9Fu)) return 1;
+	if (cp == 0x00ADu || cp == 0x034Fu || cp == 0x061Cu || cp == 0x180Eu) return 1;
+	if (cp >= 0x200Bu && cp <= 0x200Fu) return 1;
+	if (cp >= 0x202Au && cp <= 0x202Eu) return 1;
+	if (cp >= 0x2060u && cp <= 0x206Fu) return 1;
+	if (cp >= 0xFE00u && cp <= 0xFE0Fu) return 1;
+	if (cp == 0xFEFFu) return 1;
+	if (cp >= 0xFFF0u && cp <= 0xFFF8u) return 1;
+	if (cp >= 0xE0100u && cp <= 0xE01EFu) return 1;
+	return 0;
+}
+
 static FONSglyph* fons__getGlyph(FONScontext* stash, FONSfont* font, unsigned int codepoint,
 								 short isize, short iblur, int bitmapOption)
 {
@@ -1361,6 +1375,8 @@ float fonsDrawText(FONScontext* stash,
 	for (; str != end; ++str) {
 		if (fons__decutf8(&utf8state, &codepoint, *(const unsigned char*)str))
 			continue;
+		if (fons__isIgnorableCodepoint(codepoint))
+			continue;
 		glyph = fons__getGlyph(stash, font, codepoint, isize, iblur, FONS_GLYPH_BITMAP_REQUIRED);
 		if (glyph != NULL) {
 			fons__getQuad(stash, font, prevGlyphIndex, glyph, scale, state->spacing, &x, &y, &q);
@@ -1438,8 +1454,11 @@ int fonsTextIterNext(FONScontext* stash, FONStextIter* iter, FONSquad* quad)
 	if (str == iter->end)
 		return 0;
 
+	int found = 0;
 	for (; str != iter->end; str++) {
 		if (fons__decutf8(&iter->utf8state, &iter->codepoint, *(const unsigned char*)str))
+			continue;
+		if (fons__isIgnorableCodepoint(iter->codepoint))
 			continue;
 		str++;
 		// Get glyph and quad
@@ -1450,11 +1469,12 @@ int fonsTextIterNext(FONScontext* stash, FONStextIter* iter, FONSquad* quad)
 		if (glyph != NULL)
 			fons__getQuad(stash, iter->font, iter->prevGlyphIndex, glyph, iter->scale, iter->spacing, &iter->nextx, &iter->nexty, quad);
 		iter->prevGlyphIndex = glyph != NULL ? glyph->index : -1;
+		found = 1;
 		break;
 	}
 	iter->next = str;
 
-	return 1;
+	return found;
 }
 
 void fonsDrawDebug(FONScontext* stash, float x, float y)
@@ -1542,6 +1562,8 @@ float fonsTextBounds(FONScontext* stash,
 
 	for (; str != end; ++str) {
 		if (fons__decutf8(&utf8state, &codepoint, *(const unsigned char*)str))
+			continue;
+		if (fons__isIgnorableCodepoint(codepoint))
 			continue;
 		glyph = fons__getGlyph(stash, font, codepoint, isize, iblur, FONS_GLYPH_BITMAP_OPTIONAL);
 		if (glyph != NULL) {

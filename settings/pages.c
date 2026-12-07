@@ -1516,7 +1516,11 @@ static gpointer bt_act_worker(gpointer ud) {
         break;
     }
     case BT_ACT_PAIR: {
-        const char *pair_argv[] = { "bluetoothctl", "--timeout", "15", "pair", t->mac, NULL };
+        const char *pon_argv[] = { "bluetoothctl", "pairable", "on", NULL };
+        run_argv_capture(pon_argv, NULL, 0, NULL, 0);
+        const char *pair_argv[] = {
+            "bluetoothctl", "--agent", "NoInputNoOutput", "--timeout", "15", "pair", t->mac, NULL
+        };
         t->ok = run_argv_capture(pair_argv, out, sizeof(out), t->err, sizeof(t->err));
         if (!t->ok && !t->err[0] && out[0]) {
             bt_strip_ansi(out);

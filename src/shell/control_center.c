@@ -1419,11 +1419,17 @@ static void connect_to_bluetooth(aurade_control_center_t *cc, const char *mac,
             mac);
     } else {
         snprintf(cmd, sizeof(cmd),
-            "(bluetoothctl trust %s >/dev/null 2>&1; "
-            "bluetoothctl connect %s >/tmp/aurade_bt_result 2>&1 || "
-            "(bluetoothctl pair %s >/dev/null 2>&1 && bluetoothctl connect %s >/tmp/aurade_bt_result 2>&1); "
+            "(bluetoothctl pairable on >/dev/null 2>&1; "
+            "if bluetoothctl info %s 2>/dev/null | grep -q 'Paired: yes'; then "
+            "bluetoothctl trust %s >/dev/null 2>&1; "
+            "bluetoothctl --timeout 12 connect %s >/tmp/aurade_bt_result 2>&1; "
+            "else "
+            "bluetoothctl --agent NoInputNoOutput --timeout 15 pair %s >/tmp/aurade_bt_result 2>&1 && "
+            "bluetoothctl trust %s >/dev/null 2>&1 && "
+            "bluetoothctl --timeout 12 connect %s >/tmp/aurade_bt_result 2>&1; "
+            "fi; "
             "echo $? >/tmp/aurade_bt_status) &",
-            mac, mac, mac, mac);
+            mac, mac, mac, mac, mac, mac);
     }
 
     cc->bt_connecting = true;
@@ -1522,8 +1528,24 @@ static int cc_refresh_timer_cb(void *data) {
                     cc->bt_status_msg[0] = '\0';
                     cc_trigger_async_refresh(cc, false);
                 } else {
-                    snprintf(cc->bt_status_msg, sizeof(cc->bt_status_msg),
-                             cc->bt_disconnecting ? "Failed to disconnect" : "Connection failed — ensure device is in pairing mode");
+                    if (cc->bt_disconnecting) {
+                        snprintf(cc->bt_status_msg, sizeof(cc->bt_status_msg), "Failed to disconnect");
+                    } else {
+                        char res_buf[256] = {0};
+                        FILE *rfp = fopen("/tmp/aurade_bt_result", "r");
+                        if (rfp) {
+                            size_t rn = fread(res_buf, 1, sizeof(res_buf) - 1, rfp);
+                            res_buf[rn] = '\0';
+                            fclose(rfp);
+                        }
+                        if (strstr(res_buf, "br-connection-refused") || strstr(res_buf, "Connection refused")) {
+                            snprintf(cc->bt_status_msg, sizeof(cc->bt_status_msg),
+                                     "Refused — put device in pairing mode or check multipoint");
+                        } else {
+                            snprintf(cc->bt_status_msg, sizeof(cc->bt_status_msg),
+                                     "Connection failed — ensure device is in pairing mode");
+                        }
+                    }
                 }
                 cc->bt_connecting_mac[0] = '\0';
             }
@@ -1608,9 +1630,25 @@ static void apply_dark_mode(aurade_control_center_t *cc, bool dark) {
         if (!isalnum((unsigned char)*p) && strchr("._+-", *p) == NULL) safe = false;
     }
     if (safe) {
-        char theme_path[256];
-        snprintf(theme_path, sizeof(theme_path), "/usr/share/themes/%s", target);
-        if (access(theme_path, R_OK) == 0) {
+        const char *home = getenv("HOME");
+        char theme_path[512] = "";
+        bool found_theme = false;
+        const char *roots[3] = { "/usr/share/themes", NULL, NULL };
+        char user_themes[256] = "", local_themes[256] = "";
+        if (home && *home) {
+            snprintf(user_themes, sizeof(user_themes), "%s/.themes", home);
+            snprintf(local_themes, sizeof(local_themes), "%s/.local/share/themes", home);
+            roots[1] = user_themes;
+            roots[2] = local_themes;
+        }
+        for (int r = 0; r < 3 && roots[r]; r++) {
+            snprintf(theme_path, sizeof(theme_path), "%s/%s", roots[r], target);
+            if (access(theme_path, R_OK) == 0) {
+                found_theme = true;
+                break;
+            }
+        }
+        if (found_theme) {
             char command[384];
             snprintf(command, sizeof(command),
                      "gsettings set org.gnome.desktop.interface gtk-theme '%s'", target);
@@ -1637,7 +1675,7 @@ static void apply_wifi(aurade_control_center_t *cc, bool enabled) {
 
 static void apply_bluetooth(aurade_control_center_t *cc, bool enabled) {
     if (!cc->bluetooth_available) return;
-    app_launch_command(enabled ? "bluetoothctl power on" : "bluetoothctl power off");
+    app_launch_command(enabled ? "bluetoothctl power on && bluetoothctl pairable on" : "bluetoothctl power off");
     cc_schedule_refresh(cc, 700);
 }
 
