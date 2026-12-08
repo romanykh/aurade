@@ -11,6 +11,7 @@
 #include "shell/launchpad.h"
 #include "shell/control_center.h"
 #include "shell/osd.h"
+#include "shell/window_switcher.h"
 #include "ext/extension.h"
 #include "shell/screenshot.h"
 #include "shell/notifications.h"
@@ -445,6 +446,8 @@ static void server_reload_cursor_theme(aurade_server_t *server) {
     }
 }
 
+static void server_update_output_scale(aurade_server_t *server);
+
 static void server_reload_config(aurade_server_t *server) {
     char prev_wallpaper[512];
     snprintf(prev_wallpaper, sizeof(prev_wallpaper), "%s", server->config.wallpaper_path);
@@ -465,6 +468,7 @@ static void server_reload_config(aurade_server_t *server) {
 
     server_update_blur_config(server);
     server_update_night_light(server);
+    server_update_output_scale(server);
     server_reload_cursor_theme(server);
 
     // Apply live: re-render everything that depends on configuration.
@@ -686,6 +690,65 @@ static void output_destroy(struct wl_listener *listener, void *data) {
     free(output);
 }
 
+static void server_resize_shell_for_output(aurade_server_t *server, int w, int h) {
+    if (server->wallpaper) wallpaper_resize(server->wallpaper, w, h);
+    if (server->desktop_icons) desktop_icons_resize(server->desktop_icons, w, h);
+    if (server->topbar) topbar_resize(server->topbar, w);
+    if (server->dock) dock_resize(server->dock, w, h);
+    if (server->mission_control) mission_control_resize(server->mission_control, w, h);
+    if (server->launchpad) launchpad_resize(server->launchpad, w, h);
+    if (server->control_center) control_center_resize(server->control_center, w, h);
+    if (server->screenshot) screenshot_resize(server->screenshot, w, h);
+    if (server->osd) osd_resize(server->osd, w, h);
+    if (server->window_switcher) window_switcher_resize(server->window_switcher, w, h);
+    if (server->notifications) notifications_resize(server->notifications, w, h);
+    if (server->lockscreen) lockscreen_resize(server->lockscreen, w, h);
+}
+
+static void server_update_output_scale(aurade_server_t *server) {
+    if (!server) return;
+    double scale = server->config.ui_scale;
+    if (scale < 0.5 || scale > 3.0) scale = 1.0;
+
+    bool any_changed = false;
+    aurade_output_t *out;
+    wl_list_for_each(out, &server->outputs, link) {
+        if (!out->wlr_output) continue;
+        if (fabsf(out->wlr_output->scale - (float)scale) < 0.001f) continue;
+
+        struct wlr_output_state state;
+        wlr_output_state_init(&state);
+        wlr_output_state_set_scale(&state, (float)scale);
+        if (wlr_output_commit_state(out->wlr_output, &state)) {
+            int eff_w = 0, eff_h = 0;
+            wlr_output_effective_resolution(out->wlr_output, &eff_w, &eff_h);
+            if (eff_w > 0 && eff_h > 0) {
+                out->width = eff_w;
+                out->height = eff_h;
+            }
+            any_changed = true;
+            fprintf(stderr, "[AuraDE] Output '%s' scale -> %.2f (effective %dx%d)\n",
+                    out->wlr_output->name ? out->wlr_output->name : "output",
+                    scale, out->width, out->height);
+        }
+        wlr_output_state_finish(&state);
+    }
+
+    if (!any_changed) return;
+
+    aurade_output_t *first = wl_list_empty(&server->outputs) ? NULL :
+        wl_container_of(server->outputs.next, first, link);
+    if (first && first->width > 0 && first->height > 0) {
+        server->screen_width = first->width;
+        server->screen_height = first->height;
+        server_update_workspace_positions(server);
+        server_resize_shell_for_output(server, first->width, first->height);
+    }
+    if (server->config.tiling_enabled) {
+        server_relayout_all_workspaces(server);
+    }
+}
+
 static void server_new_output(struct wl_listener *listener, void *data) {
     aurade_server_t *server = wl_container_of(listener, server, new_output);
     struct wlr_output *wlr_output = data;
@@ -695,6 +758,10 @@ static void server_new_output(struct wl_listener *listener, void *data) {
     struct wlr_output_state state;
     wlr_output_state_init(&state);
     wlr_output_state_set_enabled(&state, true);
+
+    double scale = server->config.ui_scale;
+    if (scale < 0.5 || scale > 3.0) scale = 1.0;
+    wlr_output_state_set_scale(&state, (float)scale);
 
     struct wlr_output_mode *mode = wlr_output_preferred_mode(wlr_output);
     if (mode) {
@@ -706,8 +773,11 @@ static void server_new_output(struct wl_listener *listener, void *data) {
     aurade_output_t *output = calloc(1, sizeof(*output));
     output->server = server;
     output->wlr_output = wlr_output;
-    output->width = wlr_output->width;
-    output->height = wlr_output->height;
+    wlr_output_effective_resolution(wlr_output, &output->width, &output->height);
+    if (output->width <= 0 || output->height <= 0) {
+        output->width = wlr_output->width;
+        output->height = wlr_output->height;
+    }
 
     output->frame.notify = output_frame;
     wl_signal_add(&wlr_output->events.frame, &output->frame);
@@ -730,17 +800,7 @@ static void server_new_output(struct wl_listener *listener, void *data) {
     }
 
     // Resize shell components to output dimensions
-    if (server->wallpaper) wallpaper_resize(server->wallpaper, output->width, output->height);
-    if (server->desktop_icons) desktop_icons_resize(server->desktop_icons, output->width, output->height);
-    if (server->topbar) topbar_resize(server->topbar, output->width);
-    if (server->dock) dock_resize(server->dock, output->width, output->height);
-    if (server->mission_control) mission_control_resize(server->mission_control, output->width, output->height);
-    if (server->launchpad) launchpad_resize(server->launchpad, output->width, output->height);
-    if (server->control_center) control_center_resize(server->control_center, output->width, output->height);
-    if (server->screenshot) screenshot_resize(server->screenshot, output->width, output->height);
-    if (server->osd) osd_resize(server->osd, output->width, output->height);
-    if (server->notifications) notifications_resize(server->notifications, output->width, output->height);
-    if (server->lockscreen) lockscreen_resize(server->lockscreen, output->width, output->height);
+    server_resize_shell_for_output(server, output->width, output->height);
     server_update_night_light(server);
 }
 
@@ -1570,6 +1630,13 @@ static void cursor_motion(struct wl_listener *listener, void *data) {
     }
 
     // Overlays capture the pointer while open.
+    if (server->window_switcher && window_switcher_is_active(server->window_switcher)) {
+        window_switcher_handle_motion(server->window_switcher, lx, ly);
+        wlr_seat_pointer_clear_focus(server->seat);
+        server_set_pointer_constraint(server, NULL);
+        wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
+        return;
+    }
     if (server->mission_control && server->mission_control->active) {
         mission_control_handle_motion(server->mission_control, lx, ly);
         wlr_seat_pointer_clear_focus(server->seat);
@@ -1791,6 +1858,9 @@ static void gesture_spring_close(aurade_server_t *server) {
 }
 
 static void close_overlay(aurade_server_t *server) {
+    if (server->window_switcher && window_switcher_is_active(server->window_switcher)) {
+        window_switcher_cancel(server->window_switcher);
+    }
     if (server->dock && dock_context_menu_is_open(server->dock)) {
         dock_close_context_menu(server->dock);
     }
@@ -2160,6 +2230,16 @@ static void cursor_button(struct wl_listener *listener, void *data) {
 
     // Pressed — overlays first. Left click operates the overlay; any other
     // button dismisses it instead of toggling a control by accident.
+    if (server->window_switcher && window_switcher_is_active(server->window_switcher)) {
+        if (left) {
+            window_switcher_handle_click(server->window_switcher, lx, ly);
+        } else {
+            window_switcher_cancel(server->window_switcher);
+        }
+        server_dismiss_popups(server);
+        wlr_seat_pointer_clear_focus(server->seat);
+        return;
+    }
     if (server->launchpad && server->launchpad->active) {
         if (server->dock && dock_pointer_owns(server->dock, lx, ly)) {
             if (left) {
@@ -2901,6 +2981,14 @@ static void keyboard_handle_modifiers(struct wl_listener *listener, void *data) 
     (void)data;
     aurade_keyboard_t *kbd = wl_container_of(listener, kbd, modifiers);
     keyboard_send_modifiers(kbd->server, kbd->wlr_keyboard);
+    if (kbd->server->window_switcher && window_switcher_is_active(kbd->server->window_switcher)) {
+        bool alt_held = xkb_state_mod_name_is_active(kbd->wlr_keyboard->xkb_state,
+                                                     XKB_MOD_NAME_ALT,
+                                                     XKB_STATE_MODS_EFFECTIVE) > 0;
+        if (!alt_held) {
+            window_switcher_commit(kbd->server->window_switcher);
+        }
+    }
 }
 
 // xkbcommon layouts contain one group per layout ("us,ua" = two groups).
@@ -3158,6 +3246,69 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
             }
         }
 
+        // GNOME-style instant Alt+Tab window switcher (all workspaces).
+        if (!exclusive_layer && server->window_switcher &&
+            window_switcher_is_active(server->window_switcher)) {
+            if (!pressed) {
+                if (sym == XKB_KEY_Alt_L || sym == XKB_KEY_Alt_R ||
+                    sym == XKB_KEY_Meta_L || sym == XKB_KEY_Meta_R) {
+                    window_switcher_commit(server->window_switcher);
+                    break;
+                }
+                if (sym == XKB_KEY_Tab || sym == XKB_KEY_ISO_Left_Tab ||
+                    latin_sym == XKB_KEY_Tab ||
+                    sym == XKB_KEY_Left || sym == XKB_KEY_Right ||
+                    sym == XKB_KEY_Up || sym == XKB_KEY_Down ||
+                    sym == XKB_KEY_Escape || sym == XKB_KEY_Return ||
+                    sym == XKB_KEY_KP_Enter) {
+                    return;
+                }
+                break;
+            }
+            if (sym == XKB_KEY_Escape) {
+                window_switcher_cancel(server->window_switcher);
+                return;
+            }
+            if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
+                window_switcher_commit(server->window_switcher);
+                return;
+            }
+            if (sym == XKB_KEY_ISO_Left_Tab ||
+                (shift && (sym == XKB_KEY_Tab || latin_sym == XKB_KEY_Tab)) ||
+                sym == XKB_KEY_Left || sym == XKB_KEY_Up) {
+                window_switcher_step(server->window_switcher, -1);
+                return;
+            }
+            if (sym == XKB_KEY_Tab || latin_sym == XKB_KEY_Tab ||
+                sym == XKB_KEY_Right || sym == XKB_KEY_Down) {
+                window_switcher_step(server->window_switcher, 1);
+                return;
+            }
+            if (sym != XKB_KEY_Shift_L && sym != XKB_KEY_Shift_R &&
+                sym != XKB_KEY_Alt_L && sym != XKB_KEY_Alt_R &&
+                sym != XKB_KEY_Meta_L && sym != XKB_KEY_Meta_R &&
+                sym != XKB_KEY_Control_L && sym != XKB_KEY_Control_R &&
+                sym != XKB_KEY_Super_L && sym != XKB_KEY_Super_R) {
+                return;
+            }
+            break;
+        }
+        if (pressed && !exclusive_layer && alt && !ctrl && !super &&
+            (sym == XKB_KEY_Tab || sym == XKB_KEY_ISO_Left_Tab || latin_sym == XKB_KEY_Tab)) {
+            if (server->topbar && topbar_power_menu_is_open(server->topbar)) {
+                topbar_close_power_menu(server->topbar);
+            }
+            if (server->notifications && notifications_nc_is_open(server->notifications)) {
+                notifications_nc_close(server->notifications);
+            }
+            close_overlay(server);
+            if (server->window_switcher) {
+                window_switcher_open(server->window_switcher,
+                                     (shift || sym == XKB_KEY_ISO_Left_Tab) ? -1 : 1);
+            }
+            return;
+        }
+
         // Control Center gets text input and keys (Esc, Enter, Wi-Fi password) first.
         if (!exclusive_layer && server->control_center && control_center_is_open(server->control_center)) {
             if (control_center_handle_key(server->control_center, sym, pressed)) {
@@ -3210,6 +3361,37 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
         }
         if (sym == XKB_KEY_XF86MonBrightnessDown) {
             server_adjust_brightness(server, -0.05);
+            return;
+        }
+        if (sym == XKB_KEY_XF86PowerOff || sym == XKB_KEY_XF86PowerDown) {
+            const char *act = server->config.power_button_action;
+            bool locked = server->lockscreen && lockscreen_is_active(server->lockscreen);
+            if (!act || !*act || strcmp(act, "poweroff") == 0) {
+                app_launch_command("loginctl poweroff 2>/dev/null || systemctl poweroff 2>/dev/null");
+            } else if (strcmp(act, "sleep") == 0 || strcmp(act, "suspend") == 0) {
+                if (server->lockscreen && !locked) {
+                    server->idle_locked = true;
+                    lockscreen_show_immediate(server->lockscreen);
+                }
+                app_launch_command("loginctl suspend 2>/dev/null || systemctl suspend 2>/dev/null");
+            } else if (strcmp(act, "lock") == 0) {
+                if (server->lockscreen && !locked) {
+                    server->idle_locked = true;
+                    lockscreen_show(server->lockscreen);
+                }
+            } else if (strcmp(act, "power_menu") == 0) {
+                if (!locked && server->topbar) {
+                    if (topbar_power_menu_is_open(server->topbar)) {
+                        topbar_close_power_menu(server->topbar);
+                    } else {
+                        topbar_open_power_menu(server->topbar);
+                    }
+                }
+            } else if (strcmp(act, "custom") == 0) {
+                if (!locked && server->config.power_button_command[0]) {
+                    app_launch_command(server->config.power_button_command);
+                }
+            }
             return;
         }
 
@@ -3425,58 +3607,6 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
                     break;
             }
         }
-
-        if (sym == XKB_KEY_F1) {
-            server_adjust_brightness(server, -0.05);
-            return;
-        }
-        if (sym == XKB_KEY_F2) {
-            server_adjust_brightness(server, 0.05);
-            return;
-        }
-        if (sym == XKB_KEY_F3) {
-            if (server->gesture_mode == GESTURE_MODE_MISSION_CONTROL ||
-                (server->mission_control && server->mission_control->active)) {
-                close_overlay(server);
-            } else {
-                server_handle_gesture_begin(server, ACTION_MISSION_CONTROL);
-                spring_simulation_start(&server->gesture_spring, &server->config.spring,
-                                        0.0, 1.0, 0.0);
-                server->gesture_animating = true;
-                server->gesture_in_progress = false;
-                schedule_all_outputs(server);
-            }
-            return;
-        }
-        if (sym == XKB_KEY_F4) {
-            if (server->launchpad && server->launchpad->active) {
-                close_overlay(server);
-            } else {
-                close_overlay(server);
-                server_handle_gesture_begin(server, ACTION_LAUNCHPAD);
-                server->gesture_progress = 0.001;
-                server->gesture_in_progress = false;
-                server->gesture_animating = true;
-                server->gesture_is_closing = false;
-                spring_simulation_start(&server->gesture_spring, &server->config.spring,
-                                        0.0, 1.0, 0.0);
-                launchpad_update_progress(server->launchpad, 0.001);
-                schedule_all_outputs(server);
-            }
-            return;
-        }
-        if (sym == XKB_KEY_F10) {
-            server_toggle_mute(server);
-            return;
-        }
-        if (sym == XKB_KEY_F11) {
-            server_adjust_volume(server, -0.05);
-            return;
-        }
-        if (sym == XKB_KEY_F12) {
-            server_adjust_volume(server, 0.05);
-            return;
-        }
     }
 
     wlr_seat_keyboard_notify_key(server->seat, event->time_msec, event->keycode, event->state);
@@ -3617,6 +3747,13 @@ static void configure_libinput_device(struct wlr_input_device *device, aurade_se
     if (libinput_device_config_middle_emulation_is_available(libinput_dev)) {
         libinput_device_config_middle_emulation_set_enabled(libinput_dev,
             LIBINPUT_CONFIG_MIDDLE_EMULATION_ENABLED);
+    }
+
+    // Apply left-handed button mapping to physical mice (non-touchpads)
+    if (libinput_device_config_tap_get_finger_count(libinput_dev) == 0 &&
+        libinput_device_config_left_handed_is_available(libinput_dev)) {
+        libinput_device_config_left_handed_set(libinput_dev,
+            server->config.mouse_left_handed ? 1 : 0);
     }
 
     // Configure Disable-While-Typing (DWT) and Disable-While-Trackpointing (DWTP) for ANY device supporting them
@@ -4505,7 +4642,7 @@ typedef struct {
     int inhibit_fd;
 } sleep_monitor_ctx_t;
 
-static int sleep_acquire_inhibitor(GDBusConnection *bus) {
+static int sleep_acquire_inhibitor_for(GDBusConnection *bus, const char *what, const char *why, const char *mode) {
     if (!bus) return -1;
     GUnixFDList *fd_list = NULL;
     GVariant *res = g_dbus_connection_call_with_unix_fd_list_sync(
@@ -4514,7 +4651,7 @@ static int sleep_acquire_inhibitor(GDBusConnection *bus) {
         "/org/freedesktop/login1",
         "org.freedesktop.login1.Manager",
         "Inhibit",
-        g_variant_new("(ssss)", "sleep", "AuraDE", "Lock screen before sleep", "delay"),
+        g_variant_new("(ssss)", what, "AuraDE", why, mode),
         G_VARIANT_TYPE("(h)"),
         G_DBUS_CALL_FLAGS_NONE,
         2000,
@@ -4533,6 +4670,10 @@ static int sleep_acquire_inhibitor(GDBusConnection *bus) {
     }
     if (fd_list) g_object_unref(fd_list);
     return fd;
+}
+
+static int sleep_acquire_inhibitor(GDBusConnection *bus) {
+    return sleep_acquire_inhibitor_for(bus, "sleep", "Lock screen before sleep", "delay");
 }
 
 static void sleep_notify_main(aurade_server_t *server, char cmd) {
@@ -4612,6 +4753,7 @@ static void *sleep_monitor_thread(void *arg) {
         .bus = bus,
         .inhibit_fd = sleep_acquire_inhibitor(bus),
     };
+    int power_inhibit_fd = sleep_acquire_inhibitor_for(bus, "handle-power-key", "AuraDE handles power button", "block");
 
     guint sub_sleep = g_dbus_connection_signal_subscribe(
         bus,
@@ -4677,6 +4819,7 @@ static void *sleep_monitor_thread(void *arg) {
     if (sub_lock) g_dbus_connection_signal_unsubscribe(bus, sub_lock);
     if (sub_unlock) g_dbus_connection_signal_unsubscribe(bus, sub_unlock);
     if (ctx.inhibit_fd >= 0) close(ctx.inhibit_fd);
+    if (power_inhibit_fd >= 0) close(power_inhibit_fd);
     g_object_unref(bus);
 
     server->sleep_loop = NULL;
@@ -5159,6 +5302,7 @@ int main(int argc, char *argv[]) {
     server.control_center = control_center_create(&server);
     server.screenshot = screenshot_create(&server);
     server.osd = osd_create(&server);
+    server.window_switcher = window_switcher_create(&server);
     server.notifications = notifications_create(&server);
     server.music_pill = music_pill_create(&server);
     server.lockscreen = lockscreen_create(&server);
@@ -5289,6 +5433,7 @@ if (server.apps_inotify_fd >= 0) {
     if (server.notifications) notifications_destroy(server.notifications);
     if (server.lockscreen) lockscreen_destroy(server.lockscreen);
     if (server.osd) osd_destroy(server.osd);
+    if (server.window_switcher) window_switcher_destroy(server.window_switcher);
     screenshot_destroy(server.screenshot);
     gesture_engine_destroy(server.gesture_engine);
     if (server.apps_inotify_source) wl_event_source_remove(server.apps_inotify_source);

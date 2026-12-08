@@ -350,7 +350,7 @@ static void on_app_activate(GtkApplication *app, gpointer user_data) {
     apply_theme(g_config.dark_mode);
     gtk_style_context_add_provider_for_display(gdk_display_get_default(),
                                               GTK_STYLE_PROVIDER(g_css_provider),
-                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+                                              GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
 
     // Headerbar
     GtkWidget *header = gtk_header_bar_new();

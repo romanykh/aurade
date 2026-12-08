@@ -45,6 +45,7 @@ SRCS = src/main.c \
        src/shell/launchpad.c \
        src/shell/control_center.c \
        src/shell/osd.c \
+       src/shell/window_switcher.c \
        src/shell/screenshot.c \
        src/shell/notifications.c \
        src/shell/music_pill.c \

@@ -167,6 +167,7 @@ aurade_config_t config_get_defaults(void) {
         .deadzone_px = 40.0,
         .natural_scroll = true,
         .mouse_natural_scroll = false,
+        .mouse_left_handed = false,
         .disable_while_typing = false,
         .smooth_wheel_scroll = true,
 
@@ -267,8 +268,11 @@ aurade_config_t config_get_defaults(void) {
         .power_idle_suspend_min = 30,
         .power_low_battery_pct = 20,
         .power_lid_action = "suspend",
+        .power_button_action = "poweroff",
+        .power_button_command = "",
         .night_light = false,
         .night_light_temp = 3500,
+        .ui_scale = 1.0,
 
         // Custom Shortcuts
         .custom_shortcuts_count = 1,
@@ -399,6 +403,7 @@ bool config_load(aurade_config_t *cfg, const char *path) {
         if (json_object_object_get_ex(physics, "deadzone_px", &v)) cfg->deadzone_px = json_object_get_double(v);
         if (json_object_object_get_ex(physics, "natural_scroll", &v)) cfg->natural_scroll = json_object_get_boolean(v);
         if (json_object_object_get_ex(physics, "mouse_natural_scroll", &v)) cfg->mouse_natural_scroll = json_object_get_boolean(v);
+        if (json_object_object_get_ex(physics, "mouse_left_handed", &v)) cfg->mouse_left_handed = json_object_get_boolean(v);
         if (json_object_object_get_ex(physics, "disable_while_typing", &v)) cfg->disable_while_typing = json_object_get_boolean(v);
         if (json_object_object_get_ex(physics, "smooth_wheel_scroll", &v)) cfg->smooth_wheel_scroll = json_object_get_boolean(v);
     }
@@ -780,6 +785,14 @@ bool config_load(aurade_config_t *cfg, const char *path) {
             const char *s = json_object_get_string(v);
             if (s && *s) strncpy(cfg->power_lid_action, s, sizeof(cfg->power_lid_action) - 1);
         }
+        if (json_object_object_get_ex(pwr, "button_action", &v)) {
+            const char *s = json_object_get_string(v);
+            if (s && *s) strncpy(cfg->power_button_action, s, sizeof(cfg->power_button_action) - 1);
+        }
+        if (json_object_object_get_ex(pwr, "button_command", &v)) {
+            const char *s = json_object_get_string(v);
+            if (s) strncpy(cfg->power_button_command, s, sizeof(cfg->power_button_command) - 1);
+        }
     }
 
     struct json_object *disp = NULL;
@@ -789,6 +802,10 @@ bool config_load(aurade_config_t *cfg, const char *path) {
         if (json_object_object_get_ex(disp, "night_light_temp", &v)) {
             int t = json_object_get_int(v);
             if (t >= 1700 && t <= 6500) cfg->night_light_temp = t;
+        }
+        if (json_object_object_get_ex(disp, "ui_scale", &v)) {
+            double s = json_object_get_double(v);
+            if (s >= 0.5 && s <= 3.0) cfg->ui_scale = s;
         }
     }
 
@@ -870,6 +887,7 @@ bool config_save(const aurade_config_t *cfg, const char *path) {
     json_object_object_add(physics, "deadzone_px", json_object_new_double(cfg->deadzone_px));
     json_object_object_add(physics, "natural_scroll", json_object_new_boolean(cfg->natural_scroll));
     json_object_object_add(physics, "mouse_natural_scroll", json_object_new_boolean(cfg->mouse_natural_scroll));
+    json_object_object_add(physics, "mouse_left_handed", json_object_new_boolean(cfg->mouse_left_handed));
     json_object_object_add(physics, "disable_while_typing", json_object_new_boolean(cfg->disable_while_typing));
     json_object_object_add(physics, "smooth_wheel_scroll", json_object_new_boolean(cfg->smooth_wheel_scroll));
     json_object_object_add(root, "physics", physics);
@@ -1038,11 +1056,14 @@ bool config_save(const aurade_config_t *cfg, const char *path) {
     json_object_object_add(pwr, "idle_suspend_min", json_object_new_int(cfg->power_idle_suspend_min));
     json_object_object_add(pwr, "low_battery_pct", json_object_new_int(cfg->power_low_battery_pct));
     json_object_object_add(pwr, "lid_action", json_object_new_string(cfg->power_lid_action[0] ? cfg->power_lid_action : "suspend"));
+    json_object_object_add(pwr, "button_action", json_object_new_string(cfg->power_button_action[0] ? cfg->power_button_action : "poweroff"));
+    json_object_object_add(pwr, "button_command", json_object_new_string(cfg->power_button_command));
     json_object_object_add(root, "power", pwr);
 
     struct json_object *disp = json_object_new_object();
     json_object_object_add(disp, "night_light", json_object_new_boolean(cfg->night_light));
     json_object_object_add(disp, "night_light_temp", json_object_new_int(cfg->night_light_temp >= 1700 && cfg->night_light_temp <= 6500 ? cfg->night_light_temp : 3500));
+    json_object_object_add(disp, "ui_scale", json_object_new_double(cfg->ui_scale >= 0.5 && cfg->ui_scale <= 3.0 ? cfg->ui_scale : 1.0));
     json_object_object_add(root, "display", disp);
 
     struct json_object *shortcuts_arr = json_object_new_array();

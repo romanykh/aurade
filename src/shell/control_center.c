@@ -1675,8 +1675,10 @@ static void apply_wifi(aurade_control_center_t *cc, bool enabled) {
 
 static void apply_bluetooth(aurade_control_center_t *cc, bool enabled) {
     if (!cc->bluetooth_available) return;
-    app_launch_command(enabled ? "bluetoothctl power on && bluetoothctl pairable on" : "bluetoothctl power off");
-    cc_schedule_refresh(cc, 700);
+    app_launch_command(enabled
+        ? "rfkill unblock bluetooth >/dev/null 2>&1; sleep 0.25; (bluetoothctl power on || (sleep 0.45 && bluetoothctl power on)) && bluetoothctl pairable on"
+        : "bluetoothctl power off");
+    cc_schedule_refresh(cc, enabled ? 1100 : 700);
 }
 
 static void cc_probe_backlight_sysfs(aurade_control_center_t *cc) {

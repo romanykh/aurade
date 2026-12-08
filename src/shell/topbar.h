@@ -128,6 +128,7 @@ void topbar_destroy(aurade_topbar_t *bar);
 
 // System/power menu. Clicks anywhere on screen are consumed while this is open.
 bool topbar_power_menu_is_open(aurade_topbar_t *bar);
+void topbar_open_power_menu(aurade_topbar_t *bar);
 void topbar_close_power_menu(aurade_topbar_t *bar);
 bool topbar_handle_power_menu_click(aurade_topbar_t *bar, double x, double y);
 

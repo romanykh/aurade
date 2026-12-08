@@ -91,6 +91,7 @@ typedef struct aurade_launchpad {
     int hovered_file_idx;
     bool hover_theme_btn;
     bool hover_clear_btn;
+    bool hover_sort_btn;
 
     // Open folder modal view state
     lp_folder_t *open_folder;

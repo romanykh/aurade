@@ -53,6 +53,7 @@ static const key_def_t KEYS[] = {
     /* Input */
     KB("input.natural_scroll", natural_scroll),
     KB("input.mouse_natural_scroll", mouse_natural_scroll),
+    KB("input.mouse_left_handed", mouse_left_handed),
     KB("input.disable_while_typing", disable_while_typing),
     KB("input.smooth_wheel_scroll", smooth_wheel_scroll),
     KS("keyboard.layout", kb_layout, NULL), KS("keyboard.variant", kb_variant, NULL),
@@ -107,12 +108,15 @@ static const key_def_t KEYS[] = {
     KI("power.idle_suspend_min", power_idle_suspend_min, 0, 1440),
     KI("power.low_battery_pct", power_low_battery_pct, 1, 100),
     KS("power.lid_action", power_lid_action, "suspend|lock|nothing"),
+    KS("power.button_action", power_button_action, "poweroff|sleep|lock|power_menu|nothing|custom"),
+    KS("power.button_command", power_button_command, NULL),
     KB("power.low_resources_mode", low_resources_mode),
     KB("power.low_resources_auto_battery", low_resources_auto_battery),
 
     /* Display */
     KB("display.night_light", night_light),
     KI("display.night_light_temp", night_light_temp, 1700, 6500),
+    KD("display.ui_scale", ui_scale, 0.5, 3.0),
 };
 
 static const size_t N_KEYS = sizeof(KEYS) / sizeof(KEYS[0]);

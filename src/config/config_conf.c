@@ -471,6 +471,7 @@ static bool write_fresh_conf(const aurade_config_t *cfg, const char *tmp_path) {
     fprintf(f, "input {\n");
     fprintf(f, "    natural_scroll = %s               # природний скрол на тачпаді\n", cfg->natural_scroll ? "true" : "false");
     fprintf(f, "    mouse_natural_scroll = %s         # природний скрол на мишці\n", cfg->mouse_natural_scroll ? "true" : "false");
+    fprintf(f, "    mouse_left_handed = %s            # ліворукий режим мишки\n", cfg->mouse_left_handed ? "true" : "false");
     fprintf(f, "    disable_while_typing = %s         # блокувати тачпад під час набору\n", cfg->disable_while_typing ? "true" : "false");
     fprintf(f, "    smooth_wheel_scroll = %s          # плавний кінетичний скрол колеса\n", cfg->smooth_wheel_scroll ? "true" : "false");
     fprintf(f, "}\n\n");
@@ -547,6 +548,10 @@ static bool write_fresh_conf(const aurade_config_t *cfg, const char *tmp_path) {
     fprintf(f, "    low_battery_pct = %d\n", cfg->power_low_battery_pct);
     fprintf(f, "    lid_action = %s                   # suspend | lock | nothing\n",
             cfg->power_lid_action[0] ? cfg->power_lid_action : "suspend");
+    fprintf(f, "    button_action = %s                # poweroff | sleep | lock | power_menu | nothing | custom\n",
+            cfg->power_button_action[0] ? cfg->power_button_action : "poweroff");
+    fprintf(f, "    button_command = %s               # команда для button_action = custom\n",
+            cfg->power_button_command);
     fprintf(f, "    low_resources_mode = %s           # вимкнути блюр і скло для економії ресурсів\n",
             cfg->low_resources_mode ? "true" : "false");
     fprintf(f, "    low_resources_auto_battery = %s   # автоматично вмикати на батареї\n",
@@ -556,6 +561,8 @@ static bool write_fresh_conf(const aurade_config_t *cfg, const char *tmp_path) {
     fprintf(f, "display {\n");
     fprintf(f, "    night_light = %s                  # нічне світло\n", cfg->night_light ? "true" : "false");
     fprintf(f, "    night_light_temp = %d             # температура в Кельвінах (1700..6500)\n", cfg->night_light_temp);
+    fprintf(f, "    ui_scale = %.2f                   # масштаб інтерфейсу (1.0, 1.25, 1.5, 2.0)\n",
+            cfg->ui_scale >= 0.5 && cfg->ui_scale <= 3.0 ? cfg->ui_scale : 1.0);
     fprintf(f, "}\n\n");
 
     fprintf(f, "shortcuts {\n");

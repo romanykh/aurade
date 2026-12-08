@@ -68,6 +68,7 @@ typedef struct {
     double deadzone_px;             // e.g. 8.0 px
     bool natural_scroll;            // true for fluid direction (touchpad)
     bool mouse_natural_scroll;      // true for fluid direction (physical mouse)
+    bool mouse_left_handed;         // true to swap primary left/right buttons on physical mouse
     bool disable_while_typing;      // true to lock touchpad while typing; false for gaming
     bool smooth_wheel_scroll;       // true for kinetic mouse wheel scrolling
 
@@ -192,12 +193,15 @@ typedef struct {
     int power_idle_suspend_min;
     int power_low_battery_pct;
     char power_lid_action[16];
+    char power_button_action[32];
+    char power_button_command[256];
     bool low_resources_mode;        // disables all blur, glass and transparency
     bool low_resources_auto_battery;// auto-enable low_resources_mode while on battery
 
     // Display / Night Light
     bool night_light;
     int night_light_temp;           // Kelvin (1700..6500, default 3500)
+    double ui_scale;                // Output scale factor (e.g. 1.0, 1.25, 1.5, 2.0)
 
     // Custom Keyboard Shortcuts
     int custom_shortcuts_count;

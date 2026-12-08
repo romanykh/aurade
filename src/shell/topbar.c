@@ -1825,7 +1825,7 @@ static void topbar_close_res_menu(aurade_topbar_t *bar) {
     topbar_render(bar);
 }
 
-static void topbar_open_power_menu(aurade_topbar_t *bar) {
+void topbar_open_power_menu(aurade_topbar_t *bar) {
     if (bar->bat_menu_open) topbar_close_bat_menu(bar);
     if (bar->res_menu_open) topbar_close_res_menu(bar);
     bar->power_menu_state = POWER_MENU_OPEN;

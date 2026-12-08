@@ -55,6 +55,7 @@ typedef struct {
     bool window_mode;
     double win_x, win_y, win_w, win_h;
     double search_x, search_y, search_w, search_h;
+    double sort_x, sort_y, sort_w, sort_h;
     double clear_x, clear_y, clear_r;
     double theme_x, theme_y, theme_w, theme_h;
     double grid_x, grid_y, grid_w, grid_h;
@@ -248,7 +249,11 @@ static void lp_compute_geom(const aurade_launchpad_t *lp, lp_geom_t *g) {
         g->search_h = 36.0;
         g->search_x = g->win_x + 22.0;
         g->search_y = g->win_y + 17.0;
-        g->search_w = g->win_w - 44.0;
+        g->sort_w = 54.0;
+        g->sort_h = g->search_h;
+        g->search_w = g->win_w - 44.0 - g->sort_w - 10.0;
+        g->sort_x = g->search_x + g->search_w + 10.0;
+        g->sort_y = g->search_y;
 
         g->clear_r = 9.0;
         g->clear_x = g->search_x + g->search_w - 18.0;
@@ -281,6 +286,10 @@ static void lp_compute_geom(const aurade_launchpad_t *lp, lp_geom_t *g) {
         g->search_h = 40.0;
         g->search_x = (sw - g->search_w) * 0.5;
         g->search_y = 44.0;
+        g->sort_w = 56.0;
+        g->sort_h = g->search_h;
+        g->sort_x = g->search_x + g->search_w + 10.0;
+        g->sort_y = g->search_y;
 
         g->clear_r = 9.0;
         g->clear_x = g->search_x + g->search_w - 18.0;
@@ -508,6 +517,121 @@ static void lp_free_folders(aurade_launchpad_t *lp) {
     lp->item_count = 0;
 }
 
+static void lp_char_rank(gunichar ch, int *out_bucket, uint32_t *out_key) {
+    ch = g_unichar_tolower(ch);
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 0x00C0u && ch <= 0x024Fu && g_unichar_isalpha(ch))) {
+        *out_bucket = 0;
+        *out_key = (uint32_t)ch;
+        return;
+    }
+    if (ch >= 0x0400u && ch <= 0x04FFu) {
+        *out_bucket = 1;
+        uint32_t r = 1000u + (uint32_t)ch;
+        switch (ch) {
+            case 0x0430u: r = 10; break;  // а
+            case 0x0431u: r = 20; break;  // б
+            case 0x0432u: r = 30; break;  // в
+            case 0x0433u: r = 40; break;  // г
+            case 0x0491u: r = 45; break;  // ґ
+            case 0x0434u: r = 50; break;  // д
+            case 0x0435u: r = 60; break;  // е
+            case 0x0454u: r = 65; break;  // є
+            case 0x0451u: r = 67; break;  // ё
+            case 0x0436u: r = 70; break;  // ж
+            case 0x0437u: r = 80; break;  // з
+            case 0x0438u: r = 90; break;  // и
+            case 0x0456u: r = 95; break;  // і
+            case 0x0457u: r = 97; break;  // ї
+            case 0x0439u: r = 100; break; // й
+            case 0x043Au: r = 110; break; // к
+            case 0x043Bu: r = 120; break; // л
+            case 0x043Cu: r = 130; break; // м
+            case 0x043Du: r = 140; break; // н
+            case 0x043Eu: r = 150; break; // о
+            case 0x043Fu: r = 160; break; // п
+            case 0x0440u: r = 170; break; // р
+            case 0x0441u: r = 180; break; // с
+            case 0x0442u: r = 190; break; // т
+            case 0x0443u: r = 200; break; // у
+            case 0x0444u: r = 210; break; // ф
+            case 0x0445u: r = 220; break; // х
+            case 0x0446u: r = 230; break; // ц
+            case 0x0447u: r = 240; break; // ч
+            case 0x0448u: r = 250; break; // ш
+            case 0x0449u: r = 260; break; // щ
+            case 0x044Au: r = 270; break; // ъ
+            case 0x044Bu: r = 280; break; // ы
+            case 0x044Cu: r = 290; break; // ь
+            case 0x044Du: r = 300; break; // э
+            case 0x044Eu: r = 310; break; // ю
+            case 0x044Fu: r = 320; break; // я
+            default: break;
+        }
+        *out_key = r;
+        return;
+    }
+    if (ch >= '0' && ch <= '9') {
+        *out_bucket = 2;
+        *out_key = (uint32_t)ch;
+        return;
+    }
+    *out_bucket = 3;
+    *out_key = (uint32_t)ch;
+}
+
+static int lp_cmp_names(const char *a, const char *b) {
+    const char *pa = a ? a : "";
+    const char *pb = b ? b : "";
+    while (*pa && *pb) {
+        gunichar ca = g_utf8_get_char_validated(pa, -1);
+        gunichar cb = g_utf8_get_char_validated(pb, -1);
+        if (ca == (gunichar)-1 || ca == (gunichar)-2) ca = (unsigned char)*pa++;
+        else pa = g_utf8_next_char(pa);
+        if (cb == (gunichar)-1 || cb == (gunichar)-2) cb = (unsigned char)*pb++;
+        else pb = g_utf8_next_char(pb);
+
+        int ba = 0, bb = 0;
+        uint32_t ka = 0, kb = 0;
+        lp_char_rank(ca, &ba, &ka);
+        lp_char_rank(cb, &bb, &kb);
+        if (ba != bb) return (ba < bb) ? -1 : 1;
+        if (ka != kb) return (ka < kb) ? -1 : 1;
+    }
+    if (*pa != *pb) return (*pa == '\0') ? -1 : 1;
+    return strcmp(a ? a : "", b ? b : "");
+}
+
+static const char *lp_item_display_name(const lp_item_t *it) {
+    if (!it) return "";
+    if (it->type == LP_ITEM_FOLDER && it->folder) return it->folder->name;
+    if (it->type == LP_ITEM_APP && it->app) return it->app->name;
+    return "";
+}
+
+static int lp_cmp_items_by_name(const void *a, const void *b) {
+    return lp_cmp_names(lp_item_display_name((const lp_item_t *)a),
+                        lp_item_display_name((const lp_item_t *)b));
+}
+
+static int lp_cmp_apps_by_name(const void *a, const void *b) {
+    const desktop_app_t *const *da = (const desktop_app_t *const *)a;
+    const desktop_app_t *const *db = (const desktop_app_t *const *)b;
+    return lp_cmp_names((*da) ? (*da)->name : "", (*db) ? (*db)->name : "");
+}
+
+static void lp_sort_by_name(aurade_launchpad_t *lp) {
+    if (!lp) return;
+    if (lp->item_count > 1) {
+        qsort(lp->items, (size_t)lp->item_count, sizeof(lp_item_t), lp_cmp_items_by_name);
+    }
+    for (int i = 0; i < lp->item_count; i++) {
+        if (lp->items[i].type == LP_ITEM_FOLDER && lp->items[i].folder && lp->items[i].folder->app_count > 1) {
+            qsort(lp->items[i].folder->apps, (size_t)lp->items[i].folder->app_count,
+                  sizeof(desktop_app_t *), lp_cmp_apps_by_name);
+        }
+    }
+}
+
 void launchpad_load_layout(aurade_launchpad_t *lp) {
     if (!lp || !lp->server || !lp->server->apps) return;
     lp_free_folders(lp);
@@ -574,6 +698,9 @@ void launchpad_load_layout(aurade_launchpad_t *lp) {
         if (!used[i]) {
             lp->items[lp->item_count++] = (lp_item_t){ .type = LP_ITEM_APP, .app = &apps->apps[i] };
         }
+    }
+    if (!root) {
+        lp_sort_by_name(lp);
     }
     free(used);
 }
@@ -907,6 +1034,19 @@ void launchpad_render(aurade_launchpad_t *lp) {
                 nvgStrokeWidth(vg, 1.4f);
                 nvgStroke(vg);
             }
+
+            // A-Z Sort Button next to Search Bar
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, (float)g.sort_x, (float)g.sort_y, (float)g.sort_w, (float)g.sort_h, (float)(g.sort_h * 0.5));
+            nvgFillColor(vg, nvgRGBAf(dark ? 1.0f : 0.10f, dark ? 1.0f : 0.12f, dark ? 1.0f : 0.18f,
+                                      dark ? (lp->hover_sort_btn ? 0.18f : 0.09f) : (lp->hover_sort_btn ? 0.14f : 0.07f)));
+            nvgFill(vg);
+            nvgStrokeColor(vg, nvgRGBAf(dark ? 1.0f : 0.20f, dark ? 1.0f : 0.25f, dark ? 1.0f : 0.35f,
+                                        lp->hover_sort_btn ? 0.40f : 0.18f));
+            nvgStrokeWidth(vg, 1.0f);
+            nvgStroke(vg);
+            nvg_draw_text(vg, "A-Z", 12.0f, true, tr, tg, tb, lp->hover_sort_btn ? 0.98f : 0.78f,
+                          (float)(g.sort_x + g.sort_w * 0.5), (float)(g.sort_y + g.sort_h * 0.5), true, true);
 
             // 3. Content
             if (has_q) {
@@ -1740,11 +1880,13 @@ void launchpad_handle_motion(aurade_launchpad_t *lp, double x, double y) {
     lp_geom_t g;
     lp_compute_geom(lp, &g);
     bool hc = (lp->search_query[0] && hypot(x - g.clear_x, y - g.clear_y) <= g.clear_r + 5.0);
+    bool hs = (x >= g.sort_x && x <= g.sort_x + g.sort_w && y >= g.sort_y && y <= g.sort_y + g.sort_h);
     int hi = hit_grid_item(lp, x, y);
     int hf = hit_file_row(lp, x, y);
-    if (hc != lp->hover_clear_btn ||
+    if (hc != lp->hover_clear_btn || hs != lp->hover_sort_btn ||
         hi != lp->hovered_index || hf != lp->hovered_file_idx) {
         lp->hover_clear_btn = hc;
+        lp->hover_sort_btn = hs;
         lp->hovered_index = hi;
         lp->hovered_file_idx = hf;
         launchpad_render(lp);
@@ -1797,6 +1939,16 @@ bool launchpad_handle_press(aurade_launchpad_t *lp, double x, double y) {
         lp->search_sel_idx = -1;
         trigger_file_search(lp);
         filter_items(lp);
+        launchpad_render(lp);
+        return true;
+    }
+
+    // A-Z Sort button click
+    if (x >= g.sort_x && x <= g.sort_x + g.sort_w && y >= g.sort_y && y <= g.sort_y + g.sort_h) {
+        lp_sort_by_name(lp);
+        launchpad_save_layout(lp);
+        filter_items(lp);
+        launchpad_switch_page(lp, 0, true);
         launchpad_render(lp);
         return true;
     }

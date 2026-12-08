@@ -1486,8 +1486,24 @@ static gpointer bt_act_worker(gpointer ud) {
 
     switch (t->kind) {
     case BT_ACT_POWER: {
+        if (t->flag) {
+            const char *rf_argv[] = { "rfkill", "unblock", "bluetooth", NULL };
+            if (run_argv_capture(rf_argv, NULL, 0, NULL, 0)) {
+                g_usleep(250000);
+            }
+        }
         const char *argv[] = { "bluetoothctl", "power", t->flag ? "on" : "off", NULL };
         t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        if (t->flag && !t->ok) {
+            g_usleep(450000);
+            out[0] = '\0';
+            t->err[0] = '\0';
+            t->ok = run_argv_capture(argv, out, sizeof(out), t->err, sizeof(t->err));
+        }
+        if (!t->ok && !t->err[0] && out[0]) {
+            bt_strip_ansi(out);
+            snprintf(t->err, sizeof(t->err), "%s", out);
+        }
         if (t->flag && t->ok) g_usleep(300000);
         break;
     }
@@ -3707,10 +3723,12 @@ static void on_night_light_temp_changed(double val, gpointer user_data) {
 }
 
 static void on_ui_scale_changed(int idx, gpointer user_data) {
-    (void)idx; (void)user_data;
-    if (g_status_label) {
-        static const char *const scales[] = {"100%", "125%", "150%", "200%"};
-        if (idx >= 0 && idx < 4) {
+    (void)user_data;
+    static const double scale_vals[] = {1.0, 1.25, 1.5, 2.0};
+    static const char *const scales[] = {"100%", "125%", "150%", "200%"};
+    if (idx >= 0 && idx < 4) {
+        g_config.ui_scale = scale_vals[idx];
+        if (g_status_label) {
             char msg[64];
             snprintf(msg, sizeof(msg), "Display scale set to %s", scales[idx]);
             gtk_label_set_text(GTK_LABEL(g_status_label), msg);
@@ -3809,7 +3827,11 @@ GtkWidget *build_page_display(void) {
     // Display Scaling Card
     GtkWidget *c_scale = ui_card(page, "DISPLAY SCALING");
     static const char *const SCALING_OPTIONS[] = { "100% (Standard)", "125%", "150%", "200% (HiDPI / Retina)", NULL };
-    GtkWidget *dd_scale = ui_dropdown(SCALING_OPTIONS, 4, 0, on_ui_scale_changed, NULL);
+    int scale_idx = 0;
+    if (fabs(g_config.ui_scale - 2.0) < 0.05) scale_idx = 3;
+    else if (fabs(g_config.ui_scale - 1.5) < 0.05) scale_idx = 2;
+    else if (fabs(g_config.ui_scale - 1.25) < 0.05) scale_idx = 1;
+    GtkWidget *dd_scale = ui_dropdown(SCALING_OPTIONS, 4, scale_idx, on_ui_scale_changed, NULL);
     ui_add_row(c_scale, "UI Scale Factor", "Enlarge interface items for higher DPI screens", dd_scale, "zoom-fit-best-symbolic", "badge-display");
 
     return page;
@@ -4018,12 +4040,6 @@ static void on_dwt_toggled(bool active, gpointer user_data) {
     gsettings_set_bool("org.gnome.desktop.peripherals.touchpad", "disable-while-typing", active);
 }
 
-static void on_touchpad_speed_changed(double val, gpointer user_data) {
-    (void)user_data;
-    gsettings_set_double("org.gnome.desktop.peripherals.touchpad", "speed", val);
-    g_config.sensitivity = 1.0 + val;
-}
-
 static void on_mouse_speed_changed(double val, gpointer user_data) {
     (void)user_data;
     gsettings_set_double("org.gnome.desktop.peripherals.mouse", "speed", val);
@@ -4031,6 +4047,7 @@ static void on_mouse_speed_changed(double val, gpointer user_data) {
 
 static void on_mouse_left_handed_toggled(bool active, gpointer user_data) {
     (void)user_data;
+    g_config.mouse_left_handed = active;
     gsettings_set_bool("org.gnome.desktop.peripherals.mouse", "left-handed", active);
 }
 
@@ -4043,12 +4060,6 @@ static void on_mouse_natural_scroll_toggled(bool active, gpointer user_data) {
 static void on_smooth_wheel_toggled(bool active, gpointer user_data) {
     (void)user_data;
     g_config.smooth_wheel_scroll = active;
-}
-
-static void on_mouse_accel_changed(int idx, gpointer user_data) {
-    (void)user_data;
-    const char *mode = (idx == 1) ? "flat" : (idx == 2) ? "adaptive" : "default";
-    gsettings_set_string("org.gnome.desktop.peripherals.mouse", "accel-profile", mode);
 }
 
 GtkWidget *build_page_mouse(void) {
@@ -4064,10 +4075,6 @@ GtkWidget *build_page_mouse(void) {
     GtkWidget *sw_nat = ui_switch(g_config.natural_scroll, on_natural_scroll_toggled, NULL);
     ui_add_row(c_tp, "Natural Scrolling (Touchpad)", "Content tracks finger movement directly (reverse direction)", sw_nat, "input-mouse-symbolic", "badge-mouse");
 
-    double tp_speed = gsettings_get_double("org.gnome.desktop.peripherals.touchpad", "speed", 0.0);
-    GtkWidget *sc_tp_speed = ui_scale(tp_speed, -1.0, 1.0, 0.05, 2, on_touchpad_speed_changed, NULL);
-    ui_add_row(c_tp, "Tracking Speed", "Adjust cursor motion sensitivity and precision", sc_tp_speed, "preferences-system-symbolic", "badge-mouse");
-
     GtkWidget *sw_dwt = ui_switch(g_config.disable_while_typing, on_dwt_toggled, NULL);
     ui_add_row(c_tp, "Lock While Typing", "Prevent accidental palm taps while working on the keyboard", sw_dwt, "input-keyboard-symbolic", "badge-mouse");
 
@@ -4078,8 +4085,7 @@ GtkWidget *build_page_mouse(void) {
     GtkWidget *sc_m_speed = ui_scale(m_speed, -1.0, 1.0, 0.05, 2, on_mouse_speed_changed, NULL);
     ui_add_row(c_mouse, "Mouse Speed", "Primary pointer tracking velocity", sc_m_speed, "input-mouse-symbolic", "badge-mouse");
 
-    bool left_handed = gsettings_get_bool("org.gnome.desktop.peripherals.mouse", "left-handed", false);
-    GtkWidget *sw_left = ui_switch(left_handed, on_mouse_left_handed_toggled, NULL);
+    GtkWidget *sw_left = ui_switch(g_config.mouse_left_handed, on_mouse_left_handed_toggled, NULL);
     ui_add_row(c_mouse, "Left-Handed Mouse", "Swap primary left and right click buttons", sw_left, "input-mouse-symbolic", "badge-mouse");
 
     GtkWidget *sw_mouse_nat = ui_switch(g_config.mouse_natural_scroll, on_mouse_natural_scroll_toggled, NULL);
@@ -4087,14 +4093,6 @@ GtkWidget *build_page_mouse(void) {
 
     GtkWidget *sw_wheel = ui_switch(g_config.smooth_wheel_scroll, on_smooth_wheel_toggled, NULL);
     ui_add_row(c_mouse, "Smooth Mouse Wheel Scroll", "Kinetic inertia for mouse wheel (auto-paused in locked-pointer games)", sw_wheel, "input-mouse-symbolic", "badge-mouse");
-
-    static const char *const ACCEL_MODES[] = { "Default", "Flat (No Acceleration)", "Adaptive", NULL };
-    char *cur_accel = gsettings_get_string("org.gnome.desktop.peripherals.mouse", "accel-profile", "default");
-    int accel_idx = (strcmp(cur_accel, "flat") == 0) ? 1 : (strcmp(cur_accel, "adaptive") == 0) ? 2 : 0;
-    g_free(cur_accel);
-
-    GtkWidget *dd_accel = ui_dropdown(ACCEL_MODES, 3, accel_idx, on_mouse_accel_changed, NULL);
-    ui_add_row(c_mouse, "Acceleration Profile", "Control pointer acceleration curves", dd_accel, "preferences-system-symbolic", "badge-mouse");
 
     return page;
 }
@@ -5815,6 +5813,22 @@ static void on_pwr_lid_changed(int idx, gpointer user_data) {
     }
 }
 
+static void on_pwr_btn_action_changed(int idx, gpointer user_data) {
+    GtkWidget **cmd_row_ptr = (GtkWidget **)user_data;
+    static const char *vals[6] = { "poweroff", "sleep", "lock", "power_menu", "nothing", "custom" };
+    if (idx >= 0 && idx < 6) {
+        snprintf(g_config.power_button_action, sizeof(g_config.power_button_action), "%s", vals[idx]);
+        if (cmd_row_ptr && *cmd_row_ptr) {
+            gtk_widget_set_visible(*cmd_row_ptr, idx == 5);
+        }
+    }
+}
+
+static void on_pwr_btn_cmd_changed(const char *text, gpointer user_data) {
+    (void)user_data;
+    snprintf(g_config.power_button_command, sizeof(g_config.power_button_command), "%s", text ? text : "");
+}
+
 static void on_pwr_low_bat_changed(double val, gpointer user_data) {
     (void)user_data;
     g_config.power_low_battery_pct = (int)lround(val);
@@ -6030,6 +6044,34 @@ GtkWidget *build_page_power(void) {
     GtkWidget *dd_lid = ui_dropdown(LID_LABELS, 3, sel_lid, on_pwr_lid_changed, NULL);
     ui_add_row(c_mgmt, "When Lid is Closed", "Action performed when laptop lid closes", dd_lid, "computer-laptop-symbolic", "badge-display");
 
+    static const char *const BTN_LABELS[] = {
+        "Power Off", "Sleep", "Lock Screen", "Power Menu", "Do Nothing", "Custom Command", NULL
+    };
+    static const char *const BTN_VALS[6] = {
+        "poweroff", "sleep", "lock", "power_menu", "nothing", "custom"
+    };
+    int sel_btn = 0;
+    for (int i = 0; i < 6; i++) {
+        if (strcmp(g_config.power_button_action, BTN_VALS[i]) == 0) {
+            sel_btn = i;
+            break;
+        }
+    }
+    GtkWidget **btn_cmd_row_ptr = g_new0(GtkWidget *, 1);
+    GtkWidget *dd_btn = ui_dropdown(BTN_LABELS, 6, sel_btn, on_pwr_btn_action_changed, btn_cmd_row_ptr);
+    g_signal_connect_swapped(dd_btn, "destroy", G_CALLBACK(g_free), btn_cmd_row_ptr);
+    ui_add_row(c_mgmt, "When Power Button is Pressed", "Action performed when pressing the hardware power button",
+               dd_btn, "system-shutdown-symbolic", "badge-sound");
+
+    GtkWidget *ent_btn_cmd = ui_entry(g_config.power_button_command, "e.g. kitty or systemctl hibernate",
+                                      on_pwr_btn_cmd_changed, NULL);
+    gtk_widget_set_size_request(ent_btn_cmd, 200, -1);
+    GtkWidget *btn_cmd_row = ui_add_row(c_mgmt, "Power Button Command",
+                                        "Shell command executed when pressing the power button",
+                                        ent_btn_cmd, "utilities-terminal-symbolic", "badge-keyboard");
+    *btn_cmd_row_ptr = btn_cmd_row;
+    gtk_widget_set_visible(btn_cmd_row, sel_btn == 5);
+
     GtkWidget *sc_low = ui_scale(g_config.power_low_battery_pct > 0 ? g_config.power_low_battery_pct : 20, 10, 30, 5, 0, on_pwr_low_bat_changed, NULL);
     ui_add_row(c_mgmt, "Low Battery Warning (%)", "Highlight battery indicator when charge falls below threshold", sc_low, "battery-caution-symbolic", "badge-gestures");
 
@@ -6158,15 +6200,18 @@ static void rebuild_widgets_list(void) {
 
         const char *sz_lbl = (strcmp(g_config.widgets[i].size, "medium") == 0) ? "Medium" : "Small";
         GtkWidget *btn_sz = gtk_button_new_with_label(sz_lbl);
-        gtk_widget_add_css_class(btn_sz, "pill-btn");
+        gtk_widget_add_css_class(btn_sz, "btn-subtle");
+        gtk_widget_set_valign(btn_sz, GTK_ALIGN_CENTER);
         g_signal_connect(btn_sz, "clicked", G_CALLBACK(on_widget_size_clicked), GINT_TO_POINTER(i));
         gtk_box_append(GTK_BOX(ctrl), btn_sz);
 
         GtkWidget *sw = ui_switch(g_config.widgets[i].enabled, on_widget_item_toggled, GINT_TO_POINTER(i));
+        gtk_widget_set_valign(sw, GTK_ALIGN_CENTER);
         gtk_box_append(GTK_BOX(ctrl), sw);
 
         GtkWidget *btn_rm = gtk_button_new_from_icon_name("user-trash-symbolic");
-        gtk_widget_add_css_class(btn_rm, "pill-btn");
+        gtk_widget_add_css_class(btn_rm, "btn-icon-destructive");
+        gtk_widget_set_valign(btn_rm, GTK_ALIGN_CENTER);
         g_signal_connect(btn_rm, "clicked", G_CALLBACK(on_widget_remove_clicked), GINT_TO_POINTER(i));
         gtk_box_append(GTK_BOX(ctrl), btn_rm);
 
@@ -6196,7 +6241,12 @@ GtkWidget *build_page_widgets(void) {
 
     // Quick Add Built-in Widgets
     GtkWidget *c_add = ui_card(page, "ADD BUILT-IN WIDGET");
-    GtkWidget *row_btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *row_btns = gtk_flow_box_new();
+    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(row_btns), GTK_SELECTION_NONE);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(row_btns), 4);
+    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(row_btns), 1);
+    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(row_btns), 8);
+    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(row_btns), 8);
     gtk_widget_set_margin_top(row_btns, 8);
     gtk_widget_set_margin_bottom(row_btns, 8);
     gtk_widget_set_margin_start(row_btns, 12);
@@ -6210,9 +6260,9 @@ GtkWidget *build_page_widgets(void) {
     };
     for (int i = 0; i < 4; i++) {
         GtkWidget *b = gtk_button_new_with_label(builtins[i].label);
-        gtk_widget_add_css_class(b, "pill-btn");
+        gtk_widget_add_css_class(b, "btn-subtle");
         g_signal_connect(b, "clicked", G_CALLBACK(on_add_builtin_widget_clicked), (gpointer)builtins[i].kind);
-        gtk_box_append(GTK_BOX(row_btns), b);
+        gtk_flow_box_append(GTK_FLOW_BOX(row_btns), b);
     }
     gtk_box_append(GTK_BOX(c_add), row_btns);
 
@@ -6220,12 +6270,12 @@ GtkWidget *build_page_widgets(void) {
     GtkWidget *c_custom = ui_card(page, "CREATE CUSTOM WIDGET");
     g_cw_title_entry = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(g_cw_title_entry), "e.g. System Uptime");
-    gtk_widget_set_size_request(g_cw_title_entry, 220, -1);
+    gtk_widget_set_size_request(g_cw_title_entry, 180, -1);
     ui_add_row(c_custom, "Widget Title", "Header shown at the top of your custom widget", g_cw_title_entry, "document-edit-symbolic", "badge-appearance");
 
     g_cw_cmd_entry = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(g_cw_cmd_entry), "e.g. uptime -p || sensors | head -n 4");
-    gtk_widget_set_size_request(g_cw_cmd_entry, 260, -1);
+    gtk_widget_set_size_request(g_cw_cmd_entry, 200, -1);
     ui_add_row(c_custom, "Shell Command", "Command whose output is rendered inside the glass widget", g_cw_cmd_entry, "utilities-terminal-symbolic", "badge-keyboard");
 
     static const char *const CW_SIZES[] = { "Small (176x176)", "Medium (364x176)", NULL };
@@ -6236,7 +6286,7 @@ GtkWidget *build_page_widgets(void) {
     ui_add_row(c_custom, "Refresh Interval (sec)", "How often the command re-runs in the background", sc_iv, "view-refresh-symbolic", "badge-workspaces");
 
     GtkWidget *btn_add_cw = gtk_button_new_with_label("Add Custom Widget");
-    gtk_widget_add_css_class(btn_add_cw, "pill-btn-primary");
+    gtk_widget_add_css_class(btn_add_cw, "btn-primary");
     g_signal_connect(btn_add_cw, "clicked", G_CALLBACK(on_add_custom_widget_clicked), NULL);
     ui_add_row(c_custom, "Add to Desktop", "Append this custom widget to your desktop", btn_add_cw, "list-add-symbolic", "badge-appearance");
 
