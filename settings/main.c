@@ -339,6 +339,7 @@ static void on_app_activate(GtkApplication *app, gpointer user_data) {
     }
 
     // Main window
+    gtk_window_set_default_icon_name("aurade-settings");
     g_main_window = gtk_application_window_new(app);
     gtk_widget_add_css_class(g_main_window, "settings-main-window");
     gtk_window_set_title(GTK_WINDOW(g_main_window), "Settings");
@@ -351,6 +352,21 @@ static void on_app_activate(GtkApplication *app, gpointer user_data) {
     gtk_style_context_add_provider_for_display(gdk_display_get_default(),
                                               GTK_STYLE_PROVIDER(g_css_provider),
                                               GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
+
+    // Optional user custom CSS override (~/.config/aurade/configs/settings.css)
+    const char *home = getenv("HOME");
+    if (g_config.custom_css_enabled && home && home[0]) {
+        char user_css[512];
+        snprintf(user_css, sizeof(user_css), "%s/.config/aurade/configs/settings.css", home);
+        if (access(user_css, R_OK) == 0) {
+            GtkCssProvider *user_prov = gtk_css_provider_new();
+            gtk_css_provider_load_from_path(user_prov, user_css);
+            gtk_style_context_add_provider_for_display(gdk_display_get_default(),
+                                                      GTK_STYLE_PROVIDER(user_prov),
+                                                      GTK_STYLE_PROVIDER_PRIORITY_USER + 10);
+            g_object_unref(user_prov);
+        }
+    }
 
     // Headerbar
     GtkWidget *header = gtk_header_bar_new();

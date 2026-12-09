@@ -4413,6 +4413,12 @@ static void on_tinted_icons_toggled(bool active, gpointer user_data) {
     settings_schedule_save();
 }
 
+static void on_custom_css_toggled(bool active, gpointer user_data) {
+    (void)user_data;
+    g_config.custom_css_enabled = active;
+    settings_schedule_save();
+}
+
 #define MAX_CURSOR_THEMES 48
 static char g_cursor_theme_buf[MAX_CURSOR_THEMES][64];
 static const char *g_cursor_themes[MAX_CURSOR_THEMES + 1];
@@ -4781,6 +4787,9 @@ GtkWidget *build_page_appearance(void) {
 
     GtkWidget *sw_tinted = ui_switch(g_config.tinted_icons, on_tinted_icons_toggled, NULL);
     ui_add_row(c_theme, "Tinted App Icons", "Stylize Dock, Launchpad and desktop icons with the selected accent colour", sw_tinted, "preferences-desktop-theme-symbolic", "badge-appearance");
+
+    GtkWidget *sw_css = ui_switch(g_config.custom_css_enabled, on_custom_css_toggled, NULL);
+    ui_add_row(c_theme, "Custom CSS Themes", "Apply ~/.config/aurade/configs/*.css overrides (turn off to restore default theme without deleting files)", sw_css, "preferences-desktop-theme-symbolic", "badge-appearance");
 
     // Cursor Theme & Size Card
     GtkWidget *c_cursor = ui_card(page, "CURSOR & POINTER");

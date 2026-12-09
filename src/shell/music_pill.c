@@ -952,14 +952,31 @@ static void music_pill_render_overlay(aurade_music_pill_t *pill) {
     if (pill->overlay_nvg_buf && nvg_renderer_available()) {
         NVGcontext *vg = nvg_buffer_begin(pill->overlay_nvg_buf);
         if (vg) {
-            float fbx = (float)bx, fby = (float)by, fcw = (float)curr_w, fch = (float)curr_h, fcr = (float)curr_r;
+            const style_rule_t *sr_mp = pill->server ? styles_get(pill->server->styles, "music-pill", STYLE_STATE_NORMAL) : NULL;
+            float fbx = (float)bx, fby = (float)by, fcw = (float)curr_w, fch = (float)curr_h;
+            float fcr = (sr_mp && sr_mp->has_border_radius) ? sr_mp->border_radius : (float)curr_r;
             float fp = (float)p;
             if (fp > 0.05f) {
                 nvg_draw_drop_shadow(vg, fbx + 2.0f, fby + 2.0f, fcw - 4.0f, fch - 4.0f, fcr, 10.0f * fp, 0.50f * fp);
             }
             nvgBeginPath(vg);
             nvgRoundedRect(vg, fbx, fby, fcw, fch, fcr);
-            if (glass_enabled) {
+            if (sr_mp && (sr_mp->has_bg || sr_mp->has_bg_grad)) {
+                if (sr_mp->has_bg_grad) {
+                    nvgFillPaint(vg, nvgLinearGradient(vg, fbx, fby, fbx, fby + fch,
+                                                       nvgRGBAf(sr_mp->bg_grad_start.r, sr_mp->bg_grad_start.g,
+                                                                sr_mp->bg_grad_start.b, sr_mp->bg_grad_start.a),
+                                                       nvgRGBAf(sr_mp->bg_grad_end.r, sr_mp->bg_grad_end.g,
+                                                                sr_mp->bg_grad_end.b, sr_mp->bg_grad_end.a)));
+                } else {
+                    nvgFillColor(vg, nvgRGBAf(sr_mp->bg.r, sr_mp->bg.g, sr_mp->bg.b, sr_mp->bg.a));
+                }
+                nvgFill(vg);
+                style_color_t bc = sr_mp->has_border_color ? sr_mp->border_color : (style_color_t){1, 1, 1, 0.20f};
+                nvgStrokeColor(vg, nvgRGBAf(bc.r, bc.g, bc.b, bc.a));
+                nvgStrokeWidth(vg, sr_mp->has_border_width ? sr_mp->border_width : 1.0f);
+                nvgStroke(vg);
+            } else if (glass_enabled) {
                 nvgFillPaint(vg, nvgLinearGradient(vg, fbx, fby, fbx, fby + fch,
                                                    nvgRGBAf(0.14f, 0.16f, 0.22f, 0.28f),
                                                    nvgRGBAf(0.06f, 0.07f, 0.10f, 0.40f)));

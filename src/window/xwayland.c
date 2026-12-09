@@ -107,11 +107,8 @@ static void xwayland_surface_map(struct wl_listener *listener, void *data) {
 
     int screen_w = server->screen_width > 0 ? server->screen_width : 1920;
     int screen_h = server->screen_height > 0 ? server->screen_height : 1080;
-    int top_margin = TOPBAR_HEIGHT;
-    bool hide_dock = server->config.dock_autohide ||
-                     server->config.dock_intellihide ||
-                     !server->config.dock_enabled;
-    int bottom_margin = hide_dock ? 0 : 96;
+    int top_margin = topbar_reserved_top(server->topbar);
+    int bottom_margin = dock_reserved_bottom(server->dock);
 
     int w = xsurface->width;
     int h = xsurface->height;

@@ -467,10 +467,19 @@ static void server_reload_config(aurade_server_t *server) {
             server->config.disable_while_typing ? "enabled" : "disabled",
             server->config.tiling_enabled ? "on" : "off");
 
+    if (server->styles) {
+        styles_set_enabled(server->styles, server->config.custom_css_enabled);
+    }
     server_update_blur_config(server);
     server_update_night_light(server);
     server_update_output_scale(server);
     server_reload_cursor_theme(server);
+    if (server->dock) dock_render(server->dock);
+    if (server->topbar) {
+        topbar_update_visibility(server->topbar);
+        topbar_render(server->topbar);
+    }
+    if (server->widgets) widgets_render_all(server->widgets);
 
     // Apply live: re-render everything that depends on configuration.
     if (server->config.num_workspaces > 0 && server->config.num_workspaces != server->num_workspaces) {
@@ -527,16 +536,75 @@ static int low_res_battery_poll_cb(void *data) {
 }
 
 
+static uint64_t apps_compute_dir_stamp(void) {
+    uint64_t h = 1469598103934665603ULL;
+    const char *static_dirs[] = {
+        "/usr/share/applications",
+        "/usr/local/share/applications",
+        "/var/lib/flatpak/exports/share/applications",
+    };
+    char dyn_dirs[3][512];
+    int dyn_count = 0;
+    const char *home = getenv("HOME");
+    if (home && home[0]) {
+        snprintf(dyn_dirs[dyn_count++], 512, "%s/.local/share/applications", home);
+        snprintf(dyn_dirs[dyn_count++], 512, "%s/.local/share/flatpak/exports/share/applications", home);
+        snprintf(dyn_dirs[dyn_count++], 512, "%s/.local/share/applications/wine/Programs", home);
+    }
+    struct stat st;
+    for (size_t i = 0; i < sizeof(static_dirs) / sizeof(static_dirs[0]); i++) {
+        if (stat(static_dirs[i], &st) == 0) {
+            h ^= (uint64_t)st.st_ino;   h *= 1099511628211ULL;
+            h ^= (uint64_t)st.st_mtim.tv_sec;  h *= 1099511628211ULL;
+            h ^= (uint64_t)st.st_mtim.tv_nsec; h *= 1099511628211ULL;
+        }
+    }
+    for (int i = 0; i < dyn_count; i++) {
+        if (stat(dyn_dirs[i], &st) == 0) {
+            h ^= (uint64_t)st.st_ino;   h *= 1099511628211ULL;
+            h ^= (uint64_t)st.st_mtim.tv_sec;  h *= 1099511628211ULL;
+            h ^= (uint64_t)st.st_mtim.tv_nsec; h *= 1099511628211ULL;
+        }
+    }
+    return h;
+}
+
+static void apps_inotify_attach_watches(aurade_server_t *server) {
+    if (!server || server->apps_inotify_fd < 0) return;
+    uint32_t app_mask = IN_CREATE | IN_DELETE | IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM |
+                        IN_DELETE_SELF | IN_MOVE_SELF;
+    inotify_add_watch(server->apps_inotify_fd, "/usr/share/applications", app_mask);
+    inotify_add_watch(server->apps_inotify_fd, "/usr/local/share/applications", app_mask);
+    inotify_add_watch(server->apps_inotify_fd, "/var/lib/flatpak", IN_CREATE | IN_MOVED_TO);
+    inotify_add_watch(server->apps_inotify_fd, "/var/lib/flatpak/exports", IN_CREATE | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF);
+    inotify_add_watch(server->apps_inotify_fd, "/var/lib/flatpak/exports/share", IN_CREATE | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF);
+    inotify_add_watch(server->apps_inotify_fd, "/var/lib/flatpak/exports/share/applications", app_mask);
+    const char *home = getenv("HOME");
+    if (home && home[0]) {
+        char udir[512];
+        snprintf(udir, sizeof(udir), "%s/.local/share/applications", home);
+        inotify_add_watch(server->apps_inotify_fd, udir, app_mask);
+        snprintf(udir, sizeof(udir), "%s/.local/share/applications/wine/Programs", home);
+        inotify_add_watch(server->apps_inotify_fd, udir, app_mask);
+        snprintf(udir, sizeof(udir), "%s/.local/share/flatpak/exports/share", home);
+        inotify_add_watch(server->apps_inotify_fd, udir, IN_CREATE | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF);
+        snprintf(udir, sizeof(udir), "%s/.local/share/flatpak/exports/share/applications", home);
+        inotify_add_watch(server->apps_inotify_fd, udir, app_mask);
+    }
+}
+
 static int apps_reload_timer_cb(void *data) {
     aurade_server_t *server = data;
     if (!server) return 0;
 
+    apps_inotify_attach_watches(server);
     desktop_apps_t *new_apps = apps_scanner_load();
     if (!new_apps) return 0;
 
     desktop_apps_t *old_apps = server->apps;
     if (server->launchpad) launchpad_cancel_drag(server->launchpad);
     server->apps = new_apps;
+    server->apps_dir_stamp = apps_compute_dir_stamp();
 
     if (server->launchpad) launchpad_refresh(server->launchpad);
     if (server->dock) dock_refresh(server);
@@ -547,7 +615,89 @@ static int apps_reload_timer_cb(void *data) {
     return 0;
 }
 
+void server_check_apps_changed(aurade_server_t *server) {
+    if (!server) return;
+    uint64_t stamp = apps_compute_dir_stamp();
+    if (stamp != server->apps_dir_stamp) {
+        apps_reload_timer_cb(server);
+    }
+}
+
 static int apps_inotify_handler(int fd, uint32_t mask, void *data) {
+    (void)mask;
+    aurade_server_t *server = data;
+    char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+    bool changed = false;
+    bool reattach = false;
+    ssize_t len;
+    while ((len = read(fd, buf, sizeof(buf))) > 0) {
+        char *ptr = buf;
+        while (ptr < buf + len) {
+            struct inotify_event *ev = (struct inotify_event *)ptr;
+            if (ev->mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_IGNORED)) {
+                reattach = true;
+                changed = true;
+            }
+            if (ev->len == 0 || strstr(ev->name, ".desktop") != NULL ||
+                strcmp(ev->name, "applications") == 0 ||
+                strcmp(ev->name, "exports") == 0 ||
+                strcmp(ev->name, "share") == 0) {
+                changed = true;
+            }
+            ptr += sizeof(struct inotify_event) + ev->len;
+        }
+    }
+    if (reattach && server) {
+        apps_inotify_attach_watches(server);
+    }
+    if (changed && server && server->apps_reload_timer) {
+        wl_event_source_timer_update(server->apps_reload_timer, 500);
+    }
+    return 0;
+}
+
+static int styles_reload_timer_cb(void *data) {
+    aurade_server_t *server = data;
+    if (!server || !server->styles) return 0;
+    styles_reload(server->styles);
+
+    if (server->dock) {
+        dock_render(server->dock);
+        if (dock_context_menu_is_open(server->dock)) {
+            dock_close_context_menu(server->dock);
+        }
+    }
+    if (server->topbar) {
+        topbar_render(server->topbar);
+    }
+    if (server->clipboard_menu && clipboard_menu_is_open(server->clipboard_menu)) {
+        clipboard_menu_resize(server->clipboard_menu, server->screen_width, server->screen_height);
+    }
+    if (server->notifications) {
+        notifications_resize(server->notifications, server->screen_width, server->screen_height);
+    }
+    if (server->osd) {
+        osd_resize(server->osd, server->screen_width, server->screen_height);
+    }
+    if (server->window_switcher) {
+        window_switcher_resize(server->window_switcher, server->screen_width, server->screen_height);
+    }
+    if (server->launchpad && server->launchpad->active) {
+        launchpad_refresh(server->launchpad);
+    }
+    if (server->control_center && server->control_center->active) {
+        server->control_center->needs_render = true;
+    }
+    if (server->widgets) {
+        widgets_render_all(server->widgets);
+    }
+    fprintf(stderr, "[AuraDE] CSS styles reloaded (%d rules, %d vars from %s)\n",
+            server->styles->rule_count, server->styles->var_count, server->styles->dir);
+    schedule_all_outputs(server);
+    return 0;
+}
+
+static int styles_inotify_handler(int fd, uint32_t mask, void *data) {
     (void)mask;
     aurade_server_t *server = data;
     char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
@@ -557,14 +707,14 @@ static int apps_inotify_handler(int fd, uint32_t mask, void *data) {
         char *ptr = buf;
         while (ptr < buf + len) {
             struct inotify_event *ev = (struct inotify_event *)ptr;
-            if (ev->len == 0 || strstr(ev->name, ".desktop") != NULL) {
+            if (ev->len == 0 || strstr(ev->name, ".css") != NULL) {
                 changed = true;
             }
             ptr += sizeof(struct inotify_event) + ev->len;
         }
     }
-    if (changed && server && server->apps_reload_timer) {
-        wl_event_source_timer_update(server->apps_reload_timer, 500);
+    if (changed && server && server->styles_reload_timer) {
+        wl_event_source_timer_update(server->styles_reload_timer, 150);
     }
     return 0;
 }
@@ -1275,15 +1425,14 @@ static void update_snap_preview(aurade_server_t *server, snap_action_t action) {
 
     int screen_w = server->screen_width > 0 ? server->screen_width : 1920;
     int screen_h = server->screen_height > 0 ? server->screen_height : 1080;
-    bool hide_dock = server->config.dock_autohide ||
-                     server->config.dock_intellihide ||
-                     !server->config.dock_enabled;
-    int bottom_margin = hide_dock ? 8 : 96;
+    int dock_res = dock_reserved_bottom(server->dock);
+    int bottom_margin = dock_res > 0 ? dock_res : 8;
 
+    int top_res = topbar_reserved_top(server->topbar);
     int target_x = 8;
-    int target_y = TOPBAR_HEIGHT + 8;
+    int target_y = top_res + 8;
     int target_w = screen_w - 16;
-    int target_h = screen_h - TOPBAR_HEIGHT - bottom_margin - 16;
+    int target_h = screen_h - top_res - bottom_margin - 16;
 
     if (action == SNAP_LEFT) {
         target_w = screen_w / 2 - 12;
@@ -1302,7 +1451,8 @@ static void update_snap_preview(aurade_server_t *server, snap_action_t action) {
             server->snap_preview_scene = wlr_scene_buffer_create(
                 server->shell_tree ? server->shell_tree : server->overlay_tree,
                 NULL);
-            if (server->topbar && server->topbar->scene_buffer && server->snap_preview_scene) {
+            if (server->topbar && server->topbar->scene_buffer && server->snap_preview_scene &&
+                server->snap_preview_scene->node.parent == server->topbar->scene_buffer->node.parent) {
                 wlr_scene_node_place_below(&server->snap_preview_scene->node,
                                            &server->topbar->scene_buffer->node);
             }
@@ -2263,7 +2413,7 @@ static void cursor_button(struct wl_listener *listener, void *data) {
     }
 
     if (server->notifications && notifications_nc_is_open(server->notifications)) {
-        bool on_clock = (server->topbar && ly <= server->topbar->height &&
+        bool on_clock = (server->topbar && topbar_contains_y(server->topbar, ly) &&
                          server->topbar->clock_w > 0 &&
                          lx >= server->topbar->clock_x &&
                          lx <= server->topbar->clock_x + server->topbar->clock_w);
@@ -2399,13 +2549,16 @@ static void cursor_button(struct wl_listener *listener, void *data) {
         clipboard_menu_set_kb_focused(server->clipboard_menu, false);
     }
 
-    // The menu bar only responds to primary clicks. Never let a secondary
-    // click fall through to a window hidden underneath the bar.
-    if (server->topbar && topbar_is_visible(server->topbar) && ly <= server->topbar->height) {
-        if (left) topbar_handle_click(server->topbar, lx, ly);
-        server_dismiss_popups(server);
-        wlr_seat_pointer_clear_focus(server->seat);
-        return;
+    // The menu bar only responds to primary clicks. When merged with the dock,
+    // clicks that don't hit a topbar widget fall through to the dock icons.
+    if (server->topbar && topbar_contains_y(server->topbar, ly)) {
+        bool merged = topbar_is_merged(server->topbar);
+        bool hit_tb = left ? topbar_handle_click(server->topbar, lx, ly) : false;
+        if (!merged || hit_tb) {
+            server_dismiss_popups(server);
+            wlr_seat_pointer_clear_focus(server->seat);
+            return;
+        }
     }
 
     // Dock icons activate on press/drag and right-click opens the context menu.
@@ -5374,6 +5527,10 @@ int main(int argc, char *argv[]) {
     // Initialize Xwayland
     server_init_xwayland(&server);
 
+    // Load CSS user styles (~/.config/aurade/configs/*.css)
+    server.styles = styles_create();
+    if (server.styles) styles_set_enabled(server.styles, server.config.custom_css_enabled);
+
     // Load Applications
     server.apps = apps_scanner_load();
 
@@ -5431,25 +5588,27 @@ if (server.config_inotify_fd >= 0) {
     fprintf(stderr, "[AuraDE] inotify_init failed, config hot‑reload disabled\n");
 }
 
+server.apps_dir_stamp = apps_compute_dir_stamp();
 server.apps_reload_timer = wl_event_loop_add_timer(event_loop, apps_reload_timer_cb, &server);
 server.apps_inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
 if (server.apps_inotify_fd >= 0) {
-    uint32_t app_mask = IN_CREATE | IN_DELETE | IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM;
-    inotify_add_watch(server.apps_inotify_fd, "/usr/share/applications", app_mask);
-    inotify_add_watch(server.apps_inotify_fd, "/usr/local/share/applications", app_mask);
-    inotify_add_watch(server.apps_inotify_fd, "/var/lib/flatpak/exports/share/applications", app_mask);
-    const char *home = getenv("HOME");
-    if (home) {
-        char udir[512];
-        snprintf(udir, sizeof(udir), "%s/.local/share/applications", home);
-        inotify_add_watch(server.apps_inotify_fd, udir, app_mask);
-        snprintf(udir, sizeof(udir), "%s/.local/share/applications/wine/Programs", home);
-        inotify_add_watch(server.apps_inotify_fd, udir, app_mask);
-    }
+    apps_inotify_attach_watches(&server);
     server.apps_inotify_source = wl_event_loop_add_fd(event_loop,
         server.apps_inotify_fd,
         WL_EVENT_READABLE,
         apps_inotify_handler,
+        &server);
+}
+
+server.styles_reload_timer = wl_event_loop_add_timer(event_loop, styles_reload_timer_cb, &server);
+server.styles_inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+if (server.styles_inotify_fd >= 0 && server.styles && server.styles->dir[0]) {
+    uint32_t css_mask = IN_CREATE | IN_DELETE | IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM;
+    inotify_add_watch(server.styles_inotify_fd, server.styles->dir, css_mask);
+    server.styles_inotify_source = wl_event_loop_add_fd(event_loop,
+        server.styles_inotify_fd,
+        WL_EVENT_READABLE,
+        styles_inotify_handler,
         &server);
 }
 
@@ -5525,6 +5684,10 @@ if (server.apps_inotify_fd >= 0) {
     if (server.clipboard_menu) clipboard_menu_destroy(server.clipboard_menu);
     screenshot_destroy(server.screenshot);
     gesture_engine_destroy(server.gesture_engine);
+    if (server.styles_inotify_source) wl_event_source_remove(server.styles_inotify_source);
+    if (server.styles_reload_timer) wl_event_source_remove(server.styles_reload_timer);
+    if (server.styles_inotify_fd >= 0) close(server.styles_inotify_fd);
+    if (server.styles) styles_destroy(server.styles);
     if (server.apps_inotify_source) wl_event_source_remove(server.apps_inotify_source);
     if (server.apps_reload_timer) wl_event_source_remove(server.apps_reload_timer);
     if (server.apps_inotify_fd >= 0) close(server.apps_inotify_fd);

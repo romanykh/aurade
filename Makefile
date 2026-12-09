@@ -32,6 +32,7 @@ SRCS = src/main.c \
        src/config/config.c \
        src/config/config_cli.c \
        src/config/config_conf.c \
+       src/config/style_css.c \
        src/render/nvg_buffer.c \
        deps/nanovg/nanovg.c \
        src/util/apps.c \
@@ -97,6 +98,11 @@ install: all
 	install -Dm755 session/aurade-session "$(DESTDIR)$(PREFIX)/bin/aurade-session"
 	install -Dm644 session/aurade.desktop "$(DESTDIR)$(DATADIR)/wayland-sessions/aurade.desktop"
 	install -Dm644 settings/aurade-settings.desktop "$(DESTDIR)$(PREFIX)/share/applications/aurade-settings.desktop"
+	install -Dm644 assets/icons/aurade-settings.svg "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/aurade-settings.svg"
+	install -Dm644 assets/icons/aurade-settings.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/aurade-settings.svg"
+	@if [ -z "$(DESTDIR)" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then \
+		gtk-update-icon-cache -f -t "$(DATADIR)/icons/hicolor" 2>/dev/null || true; \
+	fi
 	@if ls "$(CURDIR)/deps/local/lib/libscenefx-0.5.so"* >/dev/null 2>&1; then \
 		install -d "$(DESTDIR)$(PREFIX)/lib"; \
 		cp -a "$(CURDIR)/deps/local/lib/libscenefx-0.5.so"* "$(DESTDIR)$(PREFIX)/lib/"; \
@@ -121,7 +127,9 @@ uninstall:
 	      "$(DESTDIR)$(PREFIX)/bin/aurade-screenshot" \
 	      "$(DESTDIR)$(PREFIX)/bin/aurade-session" \
 	      "$(DESTDIR)$(DATADIR)/wayland-sessions/aurade.desktop" \
-	      "$(DESTDIR)$(PREFIX)/share/applications/aurade-settings.desktop"
+	      "$(DESTDIR)$(PREFIX)/share/applications/aurade-settings.desktop" \
+	      "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/aurade-settings.svg" \
+	      "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/aurade-settings.svg"
 
 %.o: %.c
 	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@

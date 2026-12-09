@@ -1,4 +1,5 @@
 #include "topbar.h"
+#include "dock.h"
 #include "launchpad.h"
 #include "control_center.h"
 #include "../ext/extension.h"
@@ -371,6 +372,9 @@ static bool read_cpu_temp(double *out_avg, double *out_max) {
     return true;
 }
 
+static int power_menu_scene_x(const aurade_topbar_t *bar);
+static int power_menu_scene_y(const aurade_topbar_t *bar);
+
 aurade_topbar_t *topbar_create(aurade_server_t *server) {
     aurade_topbar_t *bar = calloc(1, sizeof(*bar));
     bar->server = server;
@@ -411,8 +415,8 @@ aurade_topbar_t *topbar_create(aurade_server_t *server) {
                                                       (int)POWER_MENU_PANEL_H);
     if (bar->power_menu_blur_node) {
         wlr_scene_node_set_position(&bar->power_menu_blur_node->node,
-                                    (int)(POWER_MENU_SCENE_X + POWER_MENU_PANEL_X),
-                                    (int)(POWER_MENU_SCENE_Y + POWER_MENU_PANEL_Y));
+                                    (int)(power_menu_scene_x(bar) + POWER_MENU_PANEL_X),
+                                    (int)(power_menu_scene_y(bar) + POWER_MENU_PANEL_Y));
         wlr_scene_node_place_below(&bar->power_menu_blur_node->node,
                                    &bar->power_menu_scene->node);
         wlr_scene_node_set_enabled(&bar->power_menu_blur_node->node, false);
@@ -509,9 +513,28 @@ static bool topbar_has_fullscreen_on_current_ws(const aurade_server_t *server) {
     return false;
 }
 
+static bool topbar_hidden_by_css(const aurade_topbar_t *bar);
+bool topbar_is_merged(const aurade_topbar_t *bar);
+bool topbar_is_bottom(const aurade_topbar_t *bar);
+int topbar_effective_y(const aurade_topbar_t *bar);
+
 void topbar_update_visibility(aurade_topbar_t *bar) {
     if (!bar || !bar->server || !bar->scene_buffer) return;
     aurade_server_t *server = bar->server;
+
+    if (topbar_hidden_by_css(bar)) {
+        wlr_scene_node_set_enabled(&bar->scene_buffer->node, false);
+        if (bar->blur_node) wlr_scene_node_set_enabled(&bar->blur_node->node, false);
+        return;
+    }
+
+    // When merged with dock, visibility and sliding are owned by dock_apply_slide()
+    // so intellihide/autohide hide both parts together seamlessly.
+    if (topbar_is_merged(bar)) {
+        if (bar->blur_node) wlr_scene_node_set_enabled(&bar->blur_node->node, false);
+        if (bar->server->dock) dock_apply_slide(bar->server->dock);
+        return;
+    }
 
     bool mc_open = server->gesture_mode == GESTURE_MODE_MISSION_CONTROL ||
                    (server->mission_control &&
@@ -548,13 +571,15 @@ void topbar_update_visibility(aurade_topbar_t *bar) {
         schedule_all_outputs(server);
     } else if (!bar->slide_animating) {
         bool visible = !has_fullscreen;
-        int y = visible ? 0 : -bar->height;
+        bool merged = topbar_is_merged(bar);
+        int base_y = topbar_effective_y(bar);
+        int y = visible ? base_y : (topbar_is_bottom(bar) ? (server->screen_height > 0 ? server->screen_height : 1080) : -bar->height);
         bar->hide_anim = visible ? 0.0 : 1.0;
         wlr_scene_node_set_position(&bar->scene_buffer->node, 0, y);
         wlr_scene_node_set_enabled(&bar->scene_buffer->node, visible);
         if (bar->blur_node) {
             wlr_scene_node_set_position(&bar->blur_node->node, 0, y);
-            bool tb_blur = visible && (server->config.glass_topbar.blur > 0.01 || server->config.glass_topbar.liquid_glass);
+            bool tb_blur = !merged && visible && (server->config.glass_topbar.blur > 0.01 || server->config.glass_topbar.liquid_glass);
             wlr_scene_node_set_enabled(&bar->blur_node->node, tb_blur);
         }
     }
@@ -562,6 +587,19 @@ void topbar_update_visibility(aurade_topbar_t *bar) {
 
 void topbar_set_mc_progress(aurade_topbar_t *bar, double progress) {
     if (!bar || !bar->server || !bar->scene_buffer) return;
+    if (topbar_hidden_by_css(bar)) {
+        wlr_scene_node_set_enabled(&bar->scene_buffer->node, false);
+        if (bar->blur_node) wlr_scene_node_set_enabled(&bar->blur_node->node, false);
+        return;
+    }
+
+    // When merged with dock, visibility and sliding are owned by dock_apply_slide()
+    // so intellihide/autohide hide both parts together seamlessly.
+    if (topbar_is_merged(bar)) {
+        if (bar->blur_node) wlr_scene_node_set_enabled(&bar->blur_node->node, false);
+        if (bar->server->dock) dock_apply_slide(bar->server->dock);
+        return;
+    }
     if (progress < 0.0) progress = 0.0;
     if (progress > 1.0) progress = 1.0;
 
@@ -578,7 +616,11 @@ void topbar_set_mc_progress(aurade_topbar_t *bar, double progress) {
     bar->target_hidden = false;
     bar->hide_anim = progress;
     bool visible = (progress < 0.995);
-    int y = -(int)lround((double)bar->height * progress);
+    bool merged = topbar_is_merged(bar);
+    int base_y = topbar_effective_y(bar);
+    int y = topbar_is_bottom(bar)
+        ? (base_y + (int)lround((double)bar->height * progress))
+        : (base_y - (int)lround((double)bar->height * progress));
     float op = (float)(1.0 - progress);
     if (op < 0.0f) op = 0.0f;
     if (op > 1.0f) op = 1.0f;
@@ -587,7 +629,7 @@ void topbar_set_mc_progress(aurade_topbar_t *bar, double progress) {
     wlr_scene_buffer_set_opacity(bar->scene_buffer, op);
     wlr_scene_node_set_enabled(&bar->scene_buffer->node, visible);
     if (bar->blur_node) {
-        bool tb_blur = visible && (bar->server->config.glass_topbar.blur > 0.01 ||
+        bool tb_blur = !merged && visible && (bar->server->config.glass_topbar.blur > 0.01 ||
                                    bar->server->config.glass_topbar.liquid_glass);
         wlr_scene_node_set_position(&bar->blur_node->node, 0, y);
         wlr_scene_blur_set_alpha(bar->blur_node, op);
@@ -597,6 +639,12 @@ void topbar_set_mc_progress(aurade_topbar_t *bar, double progress) {
 
 void topbar_tick(aurade_topbar_t *bar, double dt) {
     if (!bar || !bar->server || !bar->scene_buffer || !bar->slide_animating) return;
+    if (topbar_hidden_by_css(bar)) {
+        bar->slide_animating = false;
+        wlr_scene_node_set_enabled(&bar->scene_buffer->node, false);
+        if (bar->blur_node) wlr_scene_node_set_enabled(&bar->blur_node->node, false);
+        return;
+    }
     double target = bar->target_hidden ? 1.0 : 0.0;
     double alpha = 1.0 - exp(-15.0 * dt);
     if (alpha > 1.0) alpha = 1.0;
@@ -607,19 +655,73 @@ void topbar_tick(aurade_topbar_t *bar, double dt) {
         bar->slide_animating = false;
     }
 
-    int y = (int)lround(-(double)bar->height * bar->hide_anim);
+    bool merged = topbar_is_merged(bar);
+    int base_y = topbar_effective_y(bar);
+    int y = topbar_is_bottom(bar)
+        ? (base_y + (int)lround((double)bar->height * bar->hide_anim))
+        : (base_y - (int)lround((double)bar->height * bar->hide_anim));
     bool visible = (bar->hide_anim < 0.995);
 
     wlr_scene_node_set_position(&bar->scene_buffer->node, 0, y);
     wlr_scene_node_set_enabled(&bar->scene_buffer->node, visible);
     if (bar->blur_node) {
         wlr_scene_node_set_position(&bar->blur_node->node, 0, y);
-        bool tb_blur = visible && (bar->server->config.glass_topbar.blur > 0.01 || bar->server->config.glass_topbar.liquid_glass);
+        bool tb_blur = !merged && visible && (bar->server->config.glass_topbar.blur > 0.01 || bar->server->config.glass_topbar.liquid_glass);
         wlr_scene_node_set_enabled(&bar->blur_node->node, tb_blur);
     }
 }
 
+static bool topbar_hidden_by_css(const aurade_topbar_t *bar) {
+    if (!bar || !bar->server) return false;
+    const style_rule_t *sr = styles_get(bar->server->styles, "topbar", STYLE_STATE_NORMAL);
+    return sr && sr->has_display && sr->display_none;
+}
+
+bool topbar_is_merged(const aurade_topbar_t *bar) {
+    if (!bar || !bar->server) return false;
+    const style_rule_t *sr = styles_get(bar->server->styles, "topbar", STYLE_STATE_NORMAL);
+    return sr && sr->has_merge_dock && sr->merge_dock;
+}
+
+bool topbar_is_bottom(const aurade_topbar_t *bar) {
+    if (!bar || !bar->server) return false;
+    if (topbar_is_merged(bar)) return true;
+    const style_rule_t *sr = styles_get(bar->server->styles, "topbar", STYLE_STATE_NORMAL);
+    return sr && sr->has_position && sr->position == STYLE_POS_BOTTOM;
+}
+
+int topbar_effective_y(const aurade_topbar_t *bar) {
+    if (!bar || !bar->server) return 0;
+    const style_rule_t *sr = styles_get(bar->server->styles, "topbar", STYLE_STATE_NORMAL);
+    int sh = bar->server->screen_height > 0 ? bar->server->screen_height : 1080;
+    if (topbar_is_merged(bar) && bar->server->dock && bar->server->dock->pill_height > 0.0) {
+        double dock_mb = 0.0;
+        const style_rule_t *sr_d = styles_get(bar->server->styles, "dock", STYLE_STATE_NORMAL);
+        if (sr_d && sr_d->has_margin_bottom) dock_mb = (double)sr_d->margin_bottom;
+        double py = bar->server->dock->pill_y - dock_mb;
+        return (int)lround(py + (bar->server->dock->pill_height - (double)bar->height) * 0.5);
+    }
+    if (topbar_is_bottom(bar)) {
+        float mb = (sr && sr->has_margin_bottom) ? sr->margin_bottom : 0.0f;
+        return sh - bar->height - (int)roundf(mb);
+    }
+    return (sr && sr->has_margin_top) ? (int)roundf(sr->margin_top) : 0;
+}
+
+int topbar_reserved_top(const aurade_topbar_t *bar) {
+    if (!bar) return TOPBAR_HEIGHT;
+    if (topbar_hidden_by_css(bar) || topbar_is_bottom(bar)) return 0;
+    return bar->height > 0 ? bar->height : TOPBAR_HEIGHT;
+}
+
+bool topbar_contains_y(const aurade_topbar_t *bar, double ly) {
+    if (!bar || !topbar_is_visible(bar)) return false;
+    int ty = topbar_effective_y(bar);
+    return ly >= (double)ty && ly <= (double)(ty + bar->height);
+}
+
 bool topbar_is_visible(const aurade_topbar_t *bar) {
+    if (topbar_hidden_by_css(bar)) return false;
     return bar && !bar->target_hidden && bar->scene_buffer && bar->scene_buffer->node.enabled;
 }
 
@@ -630,11 +732,42 @@ void topbar_render(aurade_topbar_t *bar) {
     int w = bar->width;
     int h = bar->height;
 
+    if (topbar_hidden_by_css(bar)) {
+        if (bar->scene_buffer) wlr_scene_node_set_enabled(&bar->scene_buffer->node, false);
+        if (bar->blur_node) wlr_scene_node_set_enabled(&bar->blur_node->node, false);
+        return;
+    }
+
+    bool merged = topbar_is_merged(bar);
+    int target_h = TOPBAR_HEIGHT;
+    if (merged && bar->server && bar->server->dock && bar->server->dock->pill_height > 0.0) {
+        target_h = (int)lround(bar->server->dock->pill_height);
+        if (target_h < TOPBAR_HEIGHT) target_h = TOPBAR_HEIGHT;
+        if (target_h > 84) target_h = 84;
+    }
+    if (bar->height != target_h) {
+        bar->height = target_h;
+        h = target_h;
+        if (bar->nvg_buf) {
+            nvg_buffer_resize(bar->nvg_buf, bar->width, bar->height);
+        }
+    }
+    if (bar->scene_buffer && bar->server) {
+        struct wlr_scene_tree *want_tree = (merged && bar->server->dock_tree) ? bar->server->dock_tree : bar->server->shell_tree;
+        if (want_tree && bar->scene_buffer->node.parent != want_tree) {
+            wlr_scene_node_reparent(&bar->scene_buffer->node, want_tree);
+        }
+        if (merged) {
+            wlr_scene_node_raise_to_top(&bar->scene_buffer->node);
+        } else if (!bar->target_hidden) {
+            wlr_scene_node_set_enabled(&bar->scene_buffer->node, true);
+        }
+    }
 
     glass_element_t gt = bar->server ? bar->server->config.glass_topbar : (glass_element_t){ 0.72, 0.0, false };
     if (bar->blur_node) {
         bool bar_shown = bar->scene_buffer && bar->scene_buffer->node.enabled;
-        bool tb_blur = bar_shown && (gt.blur > 0.01 || gt.liquid_glass);
+        bool tb_blur = !merged && bar_shown && (gt.blur > 0.01 || gt.liquid_glass);
         wlr_scene_blur_set_strength(bar->blur_node, (float)gt.blur);
         wlr_scene_blur_set_liquid_glass(bar->blur_node, gt.liquid_glass);
         wlr_scene_node_set_enabled(&bar->blur_node->node, tb_blur);
@@ -649,68 +782,180 @@ void topbar_render(aurade_topbar_t *bar) {
             if (op_scale < 0.0) op_scale = 0.0;
             if (op_scale > 1.4) op_scale = 1.4;
 
-            // Soft vignette shading
-            nvgBeginPath(vg);
-            nvgRect(vg, 0.0f, 0.0f, fw, fh);
-            nvgFillPaint(vg, nvgLinearGradient(vg, 0, 0, 0, fh,
-                                               nvgRGBAf(0.0f, 0.0f, 0.0f, (float)(0.42 * op_scale)),
-                                               nvgRGBAf(0.0f, 0.0f, 0.0f, 0.0f)));
-            nvgFill(vg);
-
-            // System menu sun logo
-            bar->sysmenu_x = 4.0; bar->sysmenu_y = 3.0; bar->sysmenu_w = 28.0; bar->sysmenu_h = h - 6.0;
-            if (bar->hover_sysmenu || bar->power_menu_state != POWER_MENU_CLOSED) {
-                nvgBeginPath(vg);
-                nvgRoundedRect(vg, (float)bar->sysmenu_x, (float)bar->sysmenu_y, (float)bar->sysmenu_w, (float)bar->sysmenu_h, 5.0f);
-                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.16f));
-                nvgFill(vg);
+            const style_rule_t *sr_tb = bar->server ? styles_get(bar->server->styles, "topbar", STYLE_STATE_NORMAL) : NULL;
+            float tb_ml = (sr_tb && sr_tb->has_margin_left) ? sr_tb->margin_left : 0.0f;
+            float tb_mr = (sr_tb && sr_tb->has_margin_right) ? sr_tb->margin_right : 0.0f;
+            int eff_y = topbar_effective_y(bar);
+            float tb_r  = (sr_tb && sr_tb->has_border_radius) ? sr_tb->border_radius : 0.0f;
+            if (bar->scene_buffer) {
+                if (merged && bar->server && bar->server->dock) {
+                    dock_apply_slide(bar->server->dock);
+                } else {
+                    wlr_scene_node_set_position(&bar->scene_buffer->node, 0, eff_y);
+                }
             }
-            nvg_draw_sun_icon(vg, 18.0f, fh * 0.5f + 0.5f, 14.5f, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.94f));
+            if (bar->blur_node) {
+                wlr_scene_node_set_position(&bar->blur_node->node, (int)roundf(tb_ml), eff_y);
+                wlr_scene_blur_set_size(bar->blur_node, (int)roundf(fw - tb_ml - tb_mr), h);
+                wlr_scene_blur_set_corner_radius(bar->blur_node, (int)roundf(tb_r));
+            }
 
-            // Clock
+            // Background (transparent when merged into dock, CSS override, or default soft vignette)
+            if (!merged) {
+                nvgBeginPath(vg);
+                if (tb_r > 0.5f || tb_ml > 0.5f || tb_mr > 0.5f) {
+                    nvgRoundedRect(vg, tb_ml, 0.0f, fw - tb_ml - tb_mr, fh, tb_r);
+                } else {
+                    nvgRect(vg, 0.0f, 0.0f, fw, fh);
+                }
+                if (sr_tb && sr_tb->has_bg_grad) {
+                    nvgFillPaint(vg, nvgLinearGradient(vg, 0, 0, 0, fh,
+                                                       nvgRGBAf(sr_tb->bg_grad_start.r, sr_tb->bg_grad_start.g,
+                                                                sr_tb->bg_grad_start.b, sr_tb->bg_grad_start.a),
+                                                       nvgRGBAf(sr_tb->bg_grad_end.r, sr_tb->bg_grad_end.g,
+                                                                sr_tb->bg_grad_end.b, sr_tb->bg_grad_end.a)));
+                } else if (sr_tb && sr_tb->has_bg) {
+                    nvgFillColor(vg, nvgRGBAf(sr_tb->bg.r, sr_tb->bg.g, sr_tb->bg.b, sr_tb->bg.a));
+                } else {
+                    nvgFillPaint(vg, nvgLinearGradient(vg, 0, 0, 0, fh,
+                                                       nvgRGBAf(0.0f, 0.0f, 0.0f, (float)(0.42 * op_scale)),
+                                                       nvgRGBAf(0.0f, 0.0f, 0.0f, 0.0f)));
+                }
+                nvgFill(vg);
+                if (sr_tb && (sr_tb->has_border_color || sr_tb->has_border_width)) {
+                    style_color_t bc = sr_tb->has_border_color ? sr_tb->border_color : (style_color_t){1, 1, 1, 0.16f};
+                    nvgStrokeColor(vg, nvgRGBAf(bc.r, bc.g, bc.b, bc.a));
+                    nvgStrokeWidth(vg, sr_tb->has_border_width ? sr_tb->border_width : 1.0f);
+                    nvgStroke(vg);
+                }
+            }
+
+            float ui_sc = 1.0f;
+            if (merged) {
+                ui_sc = fh / 44.0f;
+                if (ui_sc < 1.0f) ui_sc = 1.0f;
+                if (ui_sc > 1.18f) ui_sc = 1.18f;
+            }
+            const style_rule_t *sr_lp = bar->server ? styles_get(bar->server->styles, "dock-launchpad", STYLE_STATE_NORMAL) : NULL;
+            bool lp_left = merged && sr_lp && sr_lp->has_position &&
+                           (sr_lp->position == STYLE_POS_BOTTOM_LEFT || sr_lp->position == STYLE_POS_TOP_LEFT);
+
+            // System menu sun logo (far left normally, or tucked neatly beside Launchpad when lp_left)
+            {
+                double sm_h = merged ? fmin((double)h - 12.0, 30.0 * ui_sc) : (double)(h - 6);
+                double sm_w = merged ? sm_h : 28.0;
+                double sm_x = merged ? 8.0 : 4.0;
+                if (lp_left) {
+                    double lp_ml = sr_lp->has_margin_left ? (double)sr_lp->margin_left : 14.0;
+                    double lp_sz = (bar->server && bar->server->dock && bar->server->dock->base_icon_size > 0)
+                                   ? (double)bar->server->dock->base_icon_size : 32.0;
+                    sm_x = lp_ml + lp_sz + 14.0;
+                }
+                bar->sysmenu_x = sm_x;
+                bar->sysmenu_y = ((double)h - sm_h) * 0.5;
+                bar->sysmenu_w = sm_w;
+                bar->sysmenu_h = sm_h;
+                if (lp_left || bar->hover_sysmenu || bar->power_menu_state != POWER_MENU_CLOSED) {
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, (float)bar->sysmenu_x, (float)bar->sysmenu_y,
+                                   (float)bar->sysmenu_w, (float)bar->sysmenu_h,
+                                   merged ? (float)(sm_h * 0.5) : 5.0f);
+                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f,
+                                              (bar->hover_sysmenu || bar->power_menu_state != POWER_MENU_CLOSED) ? 0.20f : 0.08f));
+                    nvgFill(vg);
+                }
+                nvg_draw_sun_icon(vg, (float)(bar->sysmenu_x + bar->sysmenu_w * 0.5),
+                                  fh * 0.5f + 0.5f, 14.0f * ui_sc, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.94f));
+            }
+
+            // Clock (compact date + time when merged into ChromeOS shelf)
+            float clock_fsz = 12.5f * ui_sc;
             time_t now = time(NULL);
             static time_t nvg_last_clock_sec = 0;
+            static float nvg_last_clock_fsz = 0.0f;
+            static bool nvg_last_clock_merged = false;
             static char nvg_clock_str[64] = {0};
             static double nvg_clock_w = 0.0;
-            if (now != nvg_last_clock_sec || nvg_clock_w <= 0.0) {
+            if (now != nvg_last_clock_sec || nvg_clock_w <= 0.0 ||
+                fabsf(clock_fsz - nvg_last_clock_fsz) > 0.05f || nvg_last_clock_merged != merged) {
                 nvg_last_clock_sec = now;
+                nvg_last_clock_fsz = clock_fsz;
+                nvg_last_clock_merged = merged;
                 struct tm tm;
                 localtime_r(&now, &tm);
-                strftime(nvg_clock_str, sizeof(nvg_clock_str), "%a %b %-d  %-I:%M %p", &tm);
-                nvg_clock_w = (double)nvg_text_width(vg, nvg_clock_str, 12.5f, true);
+                strftime(nvg_clock_str, sizeof(nvg_clock_str),
+                         merged ? "%b %-d  %-I:%M %p" : "%a %b %-d  %-I:%M %p", &tm);
+                nvg_clock_w = (double)nvg_text_width(vg, nvg_clock_str, clock_fsz, true);
             }
-            double clock_x = w - 14.0 - nvg_clock_w;
-            bar->clock_x = clock_x - 8.0;
-            bar->clock_w = nvg_clock_w + 16.0;
+
+            // Pre-measure Battery & CC widths so merged mode can draw a unified ChromeOS status pill behind them
+            int capacity = 0; bool charging = false;
+            bool has_bat = read_battery(&capacity, &charging);
+            bool show_pct = bar->server && bar->server->config.topbar_battery_percent;
+            char pct_str[12] = {0};
+            double pct_w = 0.0;
+            float bat_fsz = 11.5f * ui_sc;
+            double bw = 23.0 * ui_sc, bh = 11.0 * ui_sc;
+            double bat_pill_w = 0.0, bat_pill_h = fmin((double)h - 10.0, 20.0 * ui_sc);
+            if (has_bat) {
+                if (show_pct) {
+                    snprintf(pct_str, sizeof(pct_str), "%d%%", capacity);
+                    pct_w = (double)nvg_text_width(vg, pct_str, bat_fsz, true) + 5.0 * ui_sc;
+                }
+                bat_pill_w = bw + pct_w + 12.0 * ui_sc;
+            }
+            double cc_w = 30.0 * ui_sc, cc_h = fmin((double)h - 10.0, 20.0 * ui_sc);
+            double tray_gap = 8.0 * ui_sc;
+
+            double clock_x = w - (merged ? 18.0 : 14.0) - nvg_clock_w;
+            bar->clock_x = clock_x - 8.0 * ui_sc;
+            bar->clock_w = nvg_clock_w + 16.0 * ui_sc;
+
+            // Optional ChromeOS unified status tray pill behind [CC + Battery + Clock] when merged & styled
+            if (merged && sr_tb && (sr_tb->has_bg || sr_tb->has_border_color)) {
+                double group_left = clock_x - 16.0 * ui_sc;
+                if (has_bat) group_left -= (bat_pill_w + tray_gap);
+                group_left -= (cc_w + 8.0 * ui_sc);
+                double group_right = (double)w - 8.0;
+                double gp_h = fmin((double)h - 10.0, 32.0 * ui_sc);
+                double gp_y = ((double)h - gp_h) * 0.5;
+                float gp_r = (sr_tb->has_border_radius) ? sr_tb->border_radius : (float)(gp_h * 0.5);
+                if (gp_r > (float)(gp_h * 0.5)) gp_r = (float)(gp_h * 0.5);
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, (float)group_left, (float)gp_y, (float)(group_right - group_left), (float)gp_h, gp_r);
+                if (sr_tb->has_bg) {
+                    nvgFillColor(vg, nvgRGBAf(sr_tb->bg.r, sr_tb->bg.g, sr_tb->bg.b, sr_tb->bg.a));
+                    nvgFill(vg);
+                }
+                if (sr_tb->has_border_color || sr_tb->has_border_width) {
+                    style_color_t bc = sr_tb->has_border_color ? sr_tb->border_color : (style_color_t){1, 1, 1, 0.14f};
+                    nvgStrokeColor(vg, nvgRGBAf(bc.r, bc.g, bc.b, bc.a));
+                    nvgStrokeWidth(vg, sr_tb->has_border_width ? sr_tb->border_width : 1.0f);
+                    nvgStroke(vg);
+                }
+            }
+
             bool cal_open = bar->server && notifications_nc_calendar_is_open(bar->server->notifications);
             if (bar->hover_clock || cal_open) {
+                float ch_h = merged ? (float)fmin((double)h - 14.0, 26.0 * ui_sc) : (fh - 6.0f);
                 nvgBeginPath(vg);
-                nvgRoundedRect(vg, (float)bar->clock_x, 3.0f, (float)bar->clock_w, fh - 6.0f, (fh - 6.0f) * 0.5f);
+                nvgRoundedRect(vg, (float)bar->clock_x, (fh - ch_h) * 0.5f, (float)bar->clock_w, ch_h, ch_h * 0.5f);
                 nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, cal_open ? 0.22f : 0.14f));
                 nvgFill(vg);
                 nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, cal_open ? 0.22f : 0.12f));
                 nvgStrokeWidth(vg, 1.0f);
                 nvgStroke(vg);
             }
-            nvg_draw_text(vg, nvg_clock_str, 12.5f, true, 1.0f, 1.0f, 1.0f,
+            nvg_draw_text(vg, nvg_clock_str, clock_fsz, true, 1.0f, 1.0f, 1.0f,
                           (bar->hover_clock || cal_open) ? 1.0f : 0.92f,
                           (float)clock_x, fh * 0.5f, false, true);
 
-            double cursor_x = clock_x - 16.0;
+            double cursor_x = clock_x - 16.0 * ui_sc;
 
             // Battery
-            int capacity = 0; bool charging = false;
             bar->bat_w = 0.0;
-            if (read_battery(&capacity, &charging)) {
-                bool show_pct = bar->server && bar->server->config.topbar_battery_percent;
-                char pct_str[12] = {0};
-                double pct_w = 0.0;
-                if (show_pct) {
-                    snprintf(pct_str, sizeof(pct_str), "%d%%", capacity);
-                    pct_w = (double)nvg_text_width(vg, pct_str, 11.5f, true) + 5.0;
-                }
-                double bw = 23.0, bh = 11.0;
-                double pill_w = bw + pct_w + 12.0, pill_h = 18.0;
+            if (has_bat) {
+                double pill_w = bat_pill_w, pill_h = bat_pill_h;
                 cursor_x -= pill_w;
                 bar->bat_x = cursor_x; bar->bat_y = (h - pill_h) * 0.5;
                 bar->bat_w = pill_w; bar->bat_h = pill_h;
@@ -723,20 +968,19 @@ void topbar_render(aurade_topbar_t *bar) {
                     nvgStrokeWidth(vg, 1.0f);
                     nvgStroke(vg);
                 }
-                double ix = bar->bat_x + 6.0;
+                double ix = bar->bat_x + 6.0 * ui_sc;
                 if (show_pct) {
-                    nvg_draw_text(vg, pct_str, 11.5f, true, 1.0f, 1.0f, 1.0f,
+                    nvg_draw_text(vg, pct_str, bat_fsz, true, 1.0f, 1.0f, 1.0f,
                                   (bar->hover_bat || bar->bat_menu_open) ? 1.0f : 0.90f,
                                   (float)ix, fh * 0.5f, false, true);
                     ix += pct_w;
                 }
                 nvg_draw_battery_icon(vg, (float)ix, (float)((h - bh) * 0.5), (float)bw, (float)bh,
                                       capacity, charging, nvgRGBAf(1.0f, 1.0f, 1.0f, (bar->hover_bat || bar->bat_menu_open) ? 1.0f : 0.92f));
-                cursor_x -= 8.0;
+                cursor_x -= tray_gap;
             }
 
             // Control Center pill
-            double cc_w = 30.0, cc_h = 17.0;
             cursor_x -= cc_w;
             bar->cc_x = cursor_x; bar->cc_y = (h - cc_h) * 0.5; bar->cc_w = cc_w; bar->cc_h = cc_h;
             bool cc_open = bar->server && control_center_is_open(bar->server->control_center);
@@ -747,9 +991,9 @@ void topbar_render(aurade_topbar_t *bar) {
             nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.18f));
             nvgStrokeWidth(vg, 1.0f);
             nvgStroke(vg);
-            nvg_draw_sliders_icon(vg, (float)(cursor_x + cc_w * 0.5), fh * 0.5f, 14.0f,
+            nvg_draw_sliders_icon(vg, (float)(cursor_x + cc_w * 0.5), fh * 0.5f, 14.0f * ui_sc,
                                   nvgRGBAf(1.0f, 1.0f, 1.0f, (bar->hover_cc || cc_open) ? 1.0f : 0.88f));
-            cursor_x -= 8.0;
+            cursor_x -= (merged && sr_tb && sr_tb->has_bg) ? (14.0 * ui_sc) : tray_gap;
 
             // CPU Temperature pill
             bool show_cpu = bar->server && bar->server->config.topbar_cpu_temp;
@@ -766,14 +1010,17 @@ void topbar_render(aurade_topbar_t *bar) {
                     char str_avg_val[16], str_max_val[16];
                     snprintf(str_avg_val, sizeof(str_avg_val), "%.0f°", bar->cached_cpu_avg);
                     snprintf(str_max_val, sizeof(str_max_val), "%.0f°", bar->cached_cpu_max);
-                    float fsz = 11.0f, pad_h = 7.0f, icon_sz = 11.0f;
-                    float w_avg_lbl = nvg_text_width(vg, "avg ", fsz, false);
+                    float fsz = 11.0f * ui_sc, pad_h = 7.0f * ui_sc, icon_sz = 11.0f * ui_sc;
+                    const char *avg_lbl = merged ? "" : "avg ";
+                    const char *sep_lbl = merged ? "/" : "  ";
+                    const char *max_lbl = merged ? "" : "max ";
+                    float w_avg_lbl = merged ? 0.0f : nvg_text_width(vg, avg_lbl, fsz, false);
                     float w_avg_val = nvg_text_width(vg, str_avg_val, fsz, true);
-                    float w_sep     = nvg_text_width(vg, "  ", fsz, false);
-                    float w_max_lbl = nvg_text_width(vg, "max ", fsz, false);
+                    float w_sep     = nvg_text_width(vg, sep_lbl, fsz, false);
+                    float w_max_lbl = merged ? 0.0f : nvg_text_width(vg, max_lbl, fsz, false);
                     float w_max_val = nvg_text_width(vg, str_max_val, fsz, true);
-                    double pill_w = pad_h * 2.0 + icon_sz + 6.0 + w_avg_lbl + w_avg_val + w_sep + w_max_lbl + w_max_val;
-                    double pill_h = 18.0;
+                    double pill_w = pad_h * 2.0 + icon_sz + 5.0 * ui_sc + w_avg_lbl + w_avg_val + w_sep + w_max_lbl + w_max_val;
+                    double pill_h = fmin((double)h - 10.0, (merged ? 32.0 : 18.0) * ui_sc);
                     cursor_x -= pill_w;
                     bar->cpu_temp_x = cursor_x; bar->cpu_temp_y = (h - pill_h) * 0.5;
                     bar->cpu_temp_w = pill_w; bar->cpu_temp_h = pill_h;
@@ -792,24 +1039,36 @@ void topbar_render(aurade_topbar_t *bar) {
 
                     // Small CPU chip glyph
                     float icx = (float)bar->cpu_temp_x + pad_h + icon_sz * 0.5f, icy = fh * 0.5f;
+                    float cr = 4.0f * ui_sc;
                     nvgBeginPath(vg);
-                    nvgRoundedRect(vg, icx - 4.0f, icy - 4.0f, 8.0f, 8.0f, 1.5f);
+                    nvgRoundedRect(vg, icx - cr, icy - cr, cr * 2.0f, cr * 2.0f, 1.5f * ui_sc);
                     nvgStrokeColor(vg, nvgRGBAf(tr, tg, tb, 0.95f));
-                    nvgStrokeWidth(vg, 1.2f);
+                    nvgStrokeWidth(vg, 1.2f * ui_sc);
                     nvgStroke(vg);
 
-                    float tx = icx + icon_sz * 0.5f + 5.0f;
-                    nvg_draw_text(vg, "avg ", fsz, false, 1.0f, 1.0f, 1.0f, 0.60f, tx, fh * 0.5f, false, true); tx += w_avg_lbl;
-                    nvg_draw_text(vg, str_avg_val, fsz, true, 1.0f, 1.0f, 1.0f, 0.95f, tx, fh * 0.5f, false, true); tx += w_avg_val + w_sep;
-                    nvg_draw_text(vg, "max ", fsz, false, 1.0f, 1.0f, 1.0f, 0.60f, tx, fh * 0.5f, false, true); tx += w_max_lbl;
+                    float tx = icx + icon_sz * 0.5f + 5.0f * ui_sc;
+                    if (!merged) {
+                        nvg_draw_text(vg, avg_lbl, fsz, false, 1.0f, 1.0f, 1.0f, 0.60f, tx, fh * 0.5f, false, true);
+                        tx += w_avg_lbl;
+                    }
+                    nvg_draw_text(vg, str_avg_val, fsz, true, 1.0f, 1.0f, 1.0f, 0.95f, tx, fh * 0.5f, false, true); tx += w_avg_val;
+                    if (merged) {
+                        nvg_draw_text(vg, sep_lbl, fsz, false, 1.0f, 1.0f, 1.0f, 0.50f, tx, fh * 0.5f, false, true);
+                    }
+                    tx += w_sep;
+                    if (!merged) {
+                        nvg_draw_text(vg, max_lbl, fsz, false, 1.0f, 1.0f, 1.0f, 0.60f, tx, fh * 0.5f, false, true);
+                        tx += w_max_lbl;
+                    }
                     nvg_draw_text(vg, str_max_val, fsz, true, tr, tg, tb, 0.98f, tx, fh * 0.5f, false, true);
-                    cursor_x -= 8.0;
+                    cursor_x -= tray_gap;
                 } else {
                     bar->cpu_temp_w = 0; bar->cpu_temp_h = 0;
                 }
             } else {
                 bar->cpu_temp_w = 0; bar->cpu_temp_h = 0;
             }
+            bar->right_tray_left_x = cursor_x;
 
             // Screen recording pill
             bool is_rec = bar->server && screenshot_is_recording(bar->server->screenshot);
@@ -864,7 +1123,7 @@ void topbar_render(aurade_topbar_t *bar) {
                 double pl = bar->server->music_pill->pill_x - 14.0;
                 if (pl < right_limit) right_limit = pl;
             }
-            if (right_limit - app_x > 24.0) {
+            if (!merged && right_limit - app_x > 24.0) {
                 nvg_draw_text_clamped(vg, bar->active_app_title, 13.0f, true, 1.0f, 1.0f, 1.0f, 0.96f,
                                       (float)app_x, fh * 0.5f, (float)(right_limit - app_x));
             }
@@ -893,9 +1152,38 @@ void topbar_render(aurade_topbar_t *bar) {
 // System / power menu
 // -------------------------------------------------------------
 
-static int power_menu_row_at(double x, double y) {
-    double mx = x - POWER_MENU_SCENE_X;
-    double my = y - POWER_MENU_SCENE_Y;
+static int power_menu_scene_x(const aurade_topbar_t *bar) {
+    if (bar && bar->sysmenu_w > 0.0 && bar->sysmenu_x > (double)bar->width * 0.5) {
+        int x = (int)lround(bar->sysmenu_x + bar->sysmenu_w * 0.5 - POWER_MENU_BUFFER_W * 0.5);
+        int max_x = bar->width - POWER_MENU_BUFFER_W - 4;
+        if (x > max_x) x = max_x;
+        if (x < 4) x = 4;
+        return x;
+    }
+    return POWER_MENU_SCENE_X;
+}
+
+static int power_menu_scene_y(const aurade_topbar_t *bar) {
+    if (topbar_is_bottom(bar)) {
+        int ty = topbar_effective_y(bar);
+        int y = ty - POWER_MENU_BUFFER_H - 4;
+        return y > 8 ? y : 8;
+    }
+    return POWER_MENU_SCENE_Y;
+}
+
+static int bat_menu_scene_y(const aurade_topbar_t *bar) {
+    if (topbar_is_bottom(bar)) {
+        int ty = topbar_effective_y(bar);
+        int y = ty - BAT_MENU_BUFFER_H - 4;
+        return y > 8 ? y : 8;
+    }
+    return BAT_MENU_SCENE_Y;
+}
+
+static int power_menu_row_at(const aurade_topbar_t *bar, double x, double y) {
+    double mx = x - power_menu_scene_x(bar);
+    double my = y - power_menu_scene_y(bar);
     if (mx < POWER_MENU_PANEL_X || mx > POWER_MENU_PANEL_X + POWER_MENU_PANEL_W ||
         my < POWER_MENU_PANEL_Y || my > POWER_MENU_PANEL_Y + POWER_MENU_PANEL_H) {
         return -1;
@@ -908,9 +1196,9 @@ static int power_menu_row_at(double x, double y) {
     return -1;
 }
 
-static int power_menu_confirm_button_at(double x, double y) {
-    double mx = x - POWER_MENU_SCENE_X;
-    double my = y - POWER_MENU_SCENE_Y;
+static int power_menu_confirm_button_at(const aurade_topbar_t *bar, double x, double y) {
+    double mx = x - power_menu_scene_x(bar);
+    double my = y - power_menu_scene_y(bar);
     if (my < POWER_BUTTON_Y || my > POWER_BUTTON_Y + POWER_BUTTON_H) return 0;
     if (mx >= 30.0 && mx <= 30.0 + POWER_BUTTON_W) return 1;
     if (mx >= 162.0 && mx <= 162.0 + POWER_BUTTON_W) return 2;
@@ -1093,11 +1381,22 @@ static void topbar_apply_droplet_anim(aurade_topbar_t *bar,
     double overshoot = p > 1.0 ? (p - 1.0) : 0.0;
     if (overshoot > 0.15) overshoot = 0.15;
 
+    const style_rule_t *sr_tb = (bar && bar->server) ? styles_get(bar->server->styles, "topbar", STYLE_STATE_NORMAL) : NULL;
+    bool css_bottom_rise = sr_tb && sr_tb->has_translate_y && sr_tb->anim_ty > 0.0;
+
     bool settled_open = (fabs(p - 1.0) < 0.0005);
     double sy = settled_open ? 1.0 : (0.18 + 0.82 * pow(p_clamped, 0.80) + overshoot * 0.45);
     double sx = settled_open ? 1.0 : (0.28 + 0.72 * pow(p_clamped, 1.15) + overshoot * 0.35);
     double dy = settled_open ? 0.0 : (-10.0 * (1.0 - p_clamped) + overshoot * 6.0);
     double extra_r = settled_open ? 0.0 : (22.0 * pow(1.0 - p_clamped, 1.5));
+    if (css_bottom_rise && !settled_open) {
+        double s0 = sr_tb->has_scale ? sr_tb->anim_scale : 0.90;
+        if (s0 < 0.1) s0 = 0.1;
+        double e = pow(p_clamped, 0.75);
+        sx = sy = s0 + (1.0 - s0) * e + overshoot * 0.10;
+        dy = sr_tb->anim_ty * (1.0 - e);
+        extra_r = 0.0;
+    }
     double alpha = settled_open ? 1.0
         : (opening ? fmin(1.0, pow(p_clamped, 0.58) * 1.15) : p_clamped);
 
@@ -1111,7 +1410,8 @@ static void topbar_apply_droplet_anim(aurade_topbar_t *bar,
     if (dh < 4) dh = 4;
 
     double bx_f = settled_open ? (double)scene_x : ((double)scene_x + ax * (double)buf_w * (1.0 - sx));
-    double by_f = settled_open ? (double)scene_y : ((double)scene_y + dy);
+    double by_f = settled_open ? (double)scene_y
+        : (css_bottom_rise ? ((double)scene_y + (double)(buf_h - dh) + dy) : ((double)scene_y + dy));
 
     if (scene_buf) {
         wlr_scene_buffer_set_dest_size(scene_buf, dw, dh);
@@ -1149,7 +1449,7 @@ static void pm_anim_apply(aurade_topbar_t *bar) {
     topbar_apply_droplet_anim(bar, bar->power_menu_scene, bar->power_menu_blur_node,
                               bar->pm_anim, bar->pm_target,
                               POWER_MENU_BUFFER_W, POWER_MENU_BUFFER_H,
-                              POWER_MENU_SCENE_X, POWER_MENU_SCENE_Y,
+                              power_menu_scene_x(bar), power_menu_scene_y(bar),
                               POWER_MENU_PANEL_X, POWER_MENU_PANEL_Y,
                               POWER_MENU_PANEL_W, POWER_MENU_PANEL_H,
                               12.0, anchor_x);
@@ -1198,7 +1498,7 @@ static void pm_anim_to(aurade_topbar_t *bar, bool open) {
 
 static int bat_menu_hit_test(aurade_topbar_t *bar, double x, double y) {
     double mx = x - bar->bat_menu_x;
-    double my = y - BAT_MENU_SCENE_Y;
+    double my = y - bat_menu_scene_y(bar);
     if (mx < BAT_MENU_PANEL_X || mx > BAT_MENU_PANEL_X + BAT_MENU_PANEL_W ||
         my < BAT_MENU_PANEL_Y || my > BAT_MENU_PANEL_Y + BAT_MENU_PANEL_H) {
         return -2; // outside panel
@@ -1355,7 +1655,7 @@ static void bat_anim_apply(aurade_topbar_t *bar) {
     topbar_apply_droplet_anim(bar, bar->bat_menu_scene, bar->bat_menu_blur_node,
                               bar->bat_anim, bar->bat_target,
                               BAT_MENU_BUFFER_W, BAT_MENU_BUFFER_H,
-                              bar->bat_menu_x, BAT_MENU_SCENE_Y,
+                              bar->bat_menu_x, bat_menu_scene_y(bar),
                               BAT_MENU_PANEL_X, BAT_MENU_PANEL_Y,
                               BAT_MENU_PANEL_W, BAT_MENU_PANEL_H,
                               14.0, anchor_x);
@@ -1533,9 +1833,18 @@ static void res_poll_telemetry(aurade_topbar_t *bar) {
     }
 }
 
+static int res_menu_scene_y(const aurade_topbar_t *bar) {
+    if (topbar_is_bottom(bar)) {
+        int ty = topbar_effective_y(bar);
+        int y = ty - RES_MENU_BUFFER_H - 4;
+        return y > 8 ? y : 8;
+    }
+    return RES_MENU_SCENE_Y;
+}
+
 static int res_menu_hit_test(aurade_topbar_t *bar, double x, double y) {
     double mx = x - bar->res_menu_x;
-    double my = y - RES_MENU_SCENE_Y;
+    double my = y - res_menu_scene_y(bar);
     if (mx < RES_MENU_PANEL_X || mx > RES_MENU_PANEL_X + RES_MENU_PANEL_W ||
         my < RES_MENU_PANEL_Y || my > RES_MENU_PANEL_Y + RES_MENU_PANEL_H) {
         return -2;
@@ -1710,7 +2019,7 @@ static void res_anim_apply(aurade_topbar_t *bar) {
     topbar_apply_droplet_anim(bar, bar->res_menu_scene, bar->res_menu_blur_node,
                               bar->res_anim, bar->res_target,
                               RES_MENU_BUFFER_W, RES_MENU_BUFFER_H,
-                              bar->res_menu_x, RES_MENU_SCENE_Y,
+                              bar->res_menu_x, res_menu_scene_y(bar),
                               RES_MENU_PANEL_X, RES_MENU_PANEL_Y,
                               RES_MENU_PANEL_W, RES_MENU_PANEL_H,
                               14.0, anchor_x);
@@ -1838,8 +2147,8 @@ void topbar_open_power_menu(aurade_topbar_t *bar) {
     wlr_scene_node_raise_to_top(&bar->power_menu_scene->node);
     if (bar->power_menu_blur_node) {
         wlr_scene_node_set_position(&bar->power_menu_blur_node->node,
-                                    (int)(POWER_MENU_SCENE_X + POWER_MENU_PANEL_X),
-                                    (int)(POWER_MENU_SCENE_Y + POWER_MENU_PANEL_Y));
+                                    (int)(power_menu_scene_x(bar) + POWER_MENU_PANEL_X),
+                                    (int)(power_menu_scene_y(bar) + POWER_MENU_PANEL_Y));
         glass_element_t gp = bar->server ? bar->server->config.glass_power_menu : (glass_element_t){ 0.85, 1.0, true };
         wlr_scene_blur_set_liquid_glass(bar->power_menu_blur_node, gp.liquid_glass);
         bool pm_glass = (gp.blur > 0.01 || gp.liquid_glass);
@@ -1910,7 +2219,7 @@ bool topbar_handle_power_menu_click(aurade_topbar_t *bar, double x, double y) {
     if (bar->power_menu_state == POWER_MENU_CLOSED) return false;
 
     if (bar->power_menu_state == POWER_MENU_CONFIRM) {
-        int button = power_menu_confirm_button_at(x, y);
+        int button = power_menu_confirm_button_at(bar, x, y);
         if (button == 1) {
             // Back to the menu instead of closing everything.
             bar->power_menu_state = POWER_MENU_OPEN;
@@ -1928,7 +2237,7 @@ bool topbar_handle_power_menu_click(aurade_topbar_t *bar, double x, double y) {
         return true;
     }
 
-    int row = power_menu_row_at(x, y);
+    int row = power_menu_row_at(bar, x, y);
     if (row < 0) {
         topbar_close_power_menu(bar);
         return true;
@@ -1972,13 +2281,13 @@ bool topbar_handle_motion(aurade_topbar_t *bar, double x, double y) {
     if (bar->power_menu_state != POWER_MENU_CLOSED) {
         bool changed = false;
         if (bar->power_menu_state == POWER_MENU_OPEN) {
-            int row = power_menu_row_at(x, y);
+            int row = power_menu_row_at(bar, x, y);
             if (row != bar->power_menu_hover_row) {
                 bar->power_menu_hover_row = row;
                 changed = true;
             }
         } else {
-            int button = power_menu_confirm_button_at(x, y);
+            int button = power_menu_confirm_button_at(bar, x, y);
             if (button != bar->power_menu_confirm_hover) {
                 bar->power_menu_confirm_hover = button;
                 changed = true;
@@ -1987,7 +2296,8 @@ bool topbar_handle_motion(aurade_topbar_t *bar, double x, double y) {
         if (changed) power_menu_render(bar);
     }
 
-    if (y > bar->height + 2.0) {
+    double ly = y - (double)topbar_effective_y(bar);
+    if (ly < -2.0 || ly > (double)bar->height + 2.0) {
         if (bar->hover_cc || bar->hover_sysmenu || bar->hover_rec || bar->hover_cpu_temp || bar->hover_clock || bar->hover_bat) {
             bar->hover_cc = false;
             bar->hover_sysmenu = false;
@@ -2001,19 +2311,19 @@ bool topbar_handle_motion(aurade_topbar_t *bar, double x, double y) {
     }
 
     bool cc = (x >= bar->cc_x && x <= bar->cc_x + bar->cc_w &&
-               y >= bar->cc_y && y <= bar->cc_y + bar->cc_h);
+               ly >= bar->cc_y && ly <= bar->cc_y + bar->cc_h);
     bool sysmenu = (x >= bar->sysmenu_x && x <= bar->sysmenu_x + bar->sysmenu_w &&
-                    y >= bar->sysmenu_y && y <= bar->sysmenu_y + bar->sysmenu_h);
+                    ly >= bar->sysmenu_y && ly <= bar->sysmenu_y + bar->sysmenu_h);
     bool rec = (bar->rec_w > 0 &&
                 x >= bar->rec_x && x <= bar->rec_x + bar->rec_w &&
-                y >= bar->rec_y && y <= bar->rec_y + bar->rec_h);
+                ly >= bar->rec_y && ly <= bar->rec_y + bar->rec_h);
     bool temp = (bar->cpu_temp_w > 0 &&
                  x >= bar->cpu_temp_x && x <= bar->cpu_temp_x + bar->cpu_temp_w &&
-                 y >= bar->cpu_temp_y && y <= bar->cpu_temp_y + bar->cpu_temp_h);
+                 ly >= bar->cpu_temp_y && ly <= bar->cpu_temp_y + bar->cpu_temp_h);
     bool clk = (bar->clock_w > 0 && x >= bar->clock_x && x <= bar->clock_x + bar->clock_w);
     bool bat = (bar->bat_w > 0 &&
                 x >= bar->bat_x && x <= bar->bat_x + bar->bat_w &&
-                y >= bar->bat_y && y <= bar->bat_y + bar->bat_h);
+                ly >= bar->bat_y && ly <= bar->bat_y + bar->bat_h);
 
     if (cc != bar->hover_cc || sysmenu != bar->hover_sysmenu ||
         rec != bar->hover_rec || temp != bar->hover_cpu_temp ||
@@ -2040,8 +2350,10 @@ bool topbar_handle_motion(aurade_topbar_t *bar, double x, double y) {
 }
 
 bool topbar_handle_click(aurade_topbar_t *bar, double x, double y) {
-    if (!bar || y > bar->height) return false;
+    if (!bar) return false;
     if (bar->scene_buffer && !bar->scene_buffer->node.enabled) return false;
+    y -= (double)topbar_effective_y(bar);
+    if (y < 0.0 || y > (double)bar->height) return false;
 
     // Music pill in topbar center
     if (bar->server->music_pill &&
@@ -2116,7 +2428,7 @@ bool topbar_handle_click(aurade_topbar_t *bar, double x, double y) {
         return true;
     }
 
-    return true; // The menu bar itself never forwards clicks to windows.
+    return !topbar_is_merged(bar); // When merged with dock, let clicks pass through to dock icons.
 }
 
 void topbar_destroy(aurade_topbar_t *bar) {

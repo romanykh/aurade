@@ -411,6 +411,7 @@ static bool write_fresh_conf(const aurade_config_t *cfg, const char *tmp_path) {
     fprintf(f, "    dark_mode = %s                    # true = темна тема, false = світла\n", cfg->dark_mode ? "true" : "false");
     fprintf(f, "    accent_color = %s            # акцентний колір (#007AFF, #34C759, #AF52DE...)\n", cfg->accent_color[0] ? cfg->accent_color : "#007AFF");
     fprintf(f, "    tinted_icons = %s                 # тонувати іконки додатків акцентним кольором\n", cfg->tinted_icons ? "true" : "false");
+    fprintf(f, "    custom_css = %s                   # застосовувати власні CSS-теми з ~/.config/aurade/configs/\n", cfg->custom_css_enabled ? "true" : "false");
     fprintf(f, "    wallpaper_path = %s               # шлях до шпалер (порожньо = вбудований градієнт)\n", cfg->wallpaper_path);
     fprintf(f, "    cursor_theme = %s                 # назва теми курсора\n", cfg->cursor_theme);
     fprintf(f, "    cursor_size = %d                  # розмір курсора (16..96)\n", cfg->cursor_size > 0 ? cfg->cursor_size : 24);

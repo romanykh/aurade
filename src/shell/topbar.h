@@ -46,6 +46,7 @@ typedef struct aurade_topbar {
 
     // CPU Temperature widget
     double cpu_temp_x, cpu_temp_y, cpu_temp_w, cpu_temp_h;
+    double right_tray_left_x;
     bool hover_cpu_temp;
     double cached_cpu_avg;
     double cached_cpu_max;
@@ -121,6 +122,11 @@ void topbar_update_visibility(aurade_topbar_t *bar);
 void topbar_set_mc_progress(aurade_topbar_t *bar, double progress);
 void topbar_tick(aurade_topbar_t *bar, double dt);
 bool topbar_is_visible(const aurade_topbar_t *bar);
+bool topbar_is_bottom(const aurade_topbar_t *bar);
+bool topbar_is_merged(const aurade_topbar_t *bar);
+int topbar_effective_y(const aurade_topbar_t *bar);
+int topbar_reserved_top(const aurade_topbar_t *bar);
+bool topbar_contains_y(const aurade_topbar_t *bar, double ly);
 void topbar_render(aurade_topbar_t *bar);
 bool topbar_handle_click(aurade_topbar_t *bar, double x, double y);
 bool topbar_handle_motion(aurade_topbar_t *bar, double x, double y);

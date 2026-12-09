@@ -2,7 +2,8 @@
 Name=AuraDE Settings
 Comment=Desktop environment settings: dock, gestures, appearance, keyboard
 Exec=aurade-settings
-Icon=preferences-desktop
+Icon=aurade-settings
+StartupWMClass=com.aurade.settings
 Terminal=false
 Type=Application
 Categories=Settings;DesktopSettings;

@@ -1911,11 +1911,43 @@ static int cc_module_at(const cc_layout_t *L, double x, double y) {
     return CC_MODULE_NONE;
 }
 
+static void cc_panel_origin(const aurade_control_center_t *cc, double *ox, double *oy) {
+    double px = (cc->screen_width - CC_MARGIN_RIGHT) - CC_WIDTH;
+    double py = TOPBAR_HEIGHT + CC_MARGIN_TOP;
+    const style_rule_t *sr_cc = (cc && cc->server) ? styles_get(cc->server->styles, "control-center", STYLE_STATE_NORMAL) : NULL;
+    bool bottom = (cc && cc->server && cc->server->topbar && topbar_is_bottom(cc->server->topbar));
+    if (sr_cc && sr_cc->has_position) {
+        if (sr_cc->position == STYLE_POS_BOTTOM_RIGHT || sr_cc->position == STYLE_POS_BOTTOM_LEFT || sr_cc->position == STYLE_POS_BOTTOM) {
+            bottom = true;
+        } else {
+            bottom = false;
+        }
+        if (sr_cc->position == STYLE_POS_BOTTOM_LEFT || sr_cc->position == STYLE_POS_TOP_LEFT) {
+            px = sr_cc->has_margin_left ? (double)sr_cc->margin_left : 12.0;
+        } else if (sr_cc->has_margin_right) {
+            px = (cc->screen_width - (double)sr_cc->margin_right) - CC_WIDTH;
+        }
+    } else if (sr_cc && sr_cc->has_margin_right) {
+        px = (cc->screen_width - (double)sr_cc->margin_right) - CC_WIDTH;
+    }
+    if (bottom) {
+        double ph = (cc->anim_panel_h > 100.0) ? cc->anim_panel_h : cc_layout(cc).panel_h;
+        double mb = (sr_cc && sr_cc->has_margin_bottom) ? (double)sr_cc->margin_bottom : 72.0;
+        py = cc->screen_height - ph - mb;
+        if (py < 8.0) py = 8.0;
+    } else if (sr_cc && sr_cc->has_margin_top) {
+        py = TOPBAR_HEIGHT + (double)sr_cc->margin_top;
+    }
+    if (ox) *ox = px;
+    if (oy) *oy = py;
+}
+
 static void cc_to_panel_coords(const aurade_control_center_t *cc, double x, double y,
                                double *px, double *py) {
-    double top = TOPBAR_HEIGHT + CC_MARGIN_TOP;
-    if (px) *px = x - ((cc->screen_width - CC_MARGIN_RIGHT) - CC_WIDTH);
-    if (py) *py = y - top;
+    double ox = 0.0, oy = 0.0;
+    cc_panel_origin(cc, &ox, &oy);
+    if (px) *px = x - ox;
+    if (py) *py = y - oy;
 }
 
 // ---------------------------------------------------------------------------
@@ -2205,11 +2237,23 @@ static void cc_apply_transform(aurade_control_center_t *cc, double p) {
     double overshoot = p > 1.0 ? (p - 1.0) : 0.0;
     if (overshoot > 0.15) overshoot = 0.15;
 
+    const style_rule_t *sr_cc = (cc && cc->server) ? styles_get(cc->server->styles, "control-center", STYLE_STATE_NORMAL) : NULL;
+    bool css_anim = sr_cc && (sr_cc->has_translate_y || sr_cc->has_translate_x || sr_cc->has_scale);
     bool settled_open = (fabs(p - 1.0) < 0.0005);
     double sy = settled_open ? 1.0 : (0.18 + 0.82 * pow(p_clamped, 0.80) + overshoot * 0.45);
     double sx = settled_open ? 1.0 : (0.28 + 0.72 * pow(p_clamped, 1.15) + overshoot * 0.35);
     double dy = settled_open ? 0.0 : (-12.0 * (1.0 - p_clamped) + overshoot * 6.0);
+    double dx = 0.0;
     double extra_r = settled_open ? 0.0 : (22.0 * pow(1.0 - p_clamped, 1.5));
+    if (css_anim && !settled_open) {
+        double s0 = sr_cc->has_scale ? sr_cc->anim_scale : 0.92;
+        if (s0 < 0.1) s0 = 0.1;
+        double e = pow(p_clamped, 0.72);
+        sx = sy = s0 + (1.0 - s0) * e + overshoot * 0.12;
+        dy = sr_cc->has_translate_y ? (sr_cc->anim_ty * (1.0 - e)) : 0.0;
+        dx = sr_cc->has_translate_x ? (sr_cc->anim_tx * (1.0 - e)) : 0.0;
+        extra_r = 0.0;
+    }
 
     double opacity = settled_open ? 1.0 : fmin(1.0, pow(p_clamped, 0.58) * 1.20);
 
@@ -2226,8 +2270,10 @@ static void cc_apply_transform(aurade_control_center_t *cc, double p) {
     if (base_op < 0.05) base_op = 0.05;
     wlr_scene_buffer_set_opacity(cc->scene_buffer, (float)(opacity * base_op / 0.85 > 1.0 ? 1.0 : opacity * (base_op / 0.85)));
 
-    double rest_x = (cc->screen_width - CC_MARGIN_RIGHT) - (CC_SHADOW_PAD + CC_WIDTH);
-    double rest_y = (TOPBAR_HEIGHT + CC_MARGIN_TOP) - CC_SHADOW_PAD;
+    double ox = 0.0, oy = 0.0;
+    cc_panel_origin(cc, &ox, &oy);
+    double rest_x = ox - CC_SHADOW_PAD;
+    double rest_y = oy - CC_SHADOW_PAD;
     double anchor_x = (cc->server && cc->server->topbar && cc->server->topbar->cc_w > 0.0)
         ? (cc->server->topbar->cc_x + cc->server->topbar->cc_w * 0.5)
         : (cc->screen_width - CC_MARGIN_RIGHT - 28.0);
@@ -2235,8 +2281,17 @@ static void cc_apply_transform(aurade_control_center_t *cc, double p) {
     if (ax < 0.04) ax = 0.04;
     if (ax > 0.96) ax = 0.96;
 
-    double node_x = settled_open ? rest_x : (rest_x + ax * (double)bw * (1.0 - sx));
-    double node_y = settled_open ? rest_y : (rest_y + dy);
+    double node_x = settled_open ? rest_x : (rest_x + ax * (double)bw * (1.0 - sx) + dx);
+    double node_y;
+    if (settled_open) {
+        node_y = rest_y;
+    } else if (css_anim && sr_cc->has_translate_y && sr_cc->anim_ty > 0.0) {
+        // Anchor to bottom edge of panel so it rises smoothly up from the bottom shelf
+        double ph = (cc->anim_panel_h > 100.0) ? cc->anim_panel_h : (double)bh;
+        node_y = rest_y + ph * (1.0 - sy) + dy;
+    } else {
+        node_y = rest_y + dy;
+    }
     wlr_scene_node_set_position(&cc->scene_buffer->node, (int)lround(node_x),
                                 (int)lround(node_y));
 
@@ -3294,6 +3349,25 @@ static bool cc_render_nvg(aurade_control_center_t *cc) {
     bool dark = cc_is_dark(cc);
     const char *accent = (cc->server && cc->server->config.accent_color[0]) ? cc->server->config.accent_color : "";
     cc_theme_t theme = cc_theme(dark, accent[0] ? accent : NULL);
+
+    const style_rule_t *sr_cc = cc->server ? styles_get(cc->server->styles, "control-center", STYLE_STATE_NORMAL) : NULL;
+    const style_rule_t *sr_card = cc->server ? styles_get(cc->server->styles, "control-center-card", STYLE_STATE_NORMAL) : NULL;
+    const style_rule_t *sr_act = cc->server ? styles_get(cc->server->styles, "control-center-active", STYLE_STATE_NORMAL) : NULL;
+    if (sr_cc && sr_cc->has_bg_grad) {
+        theme.panel_top = cc_rgba(sr_cc->bg_grad_start.r, sr_cc->bg_grad_start.g, sr_cc->bg_grad_start.b, sr_cc->bg_grad_start.a);
+        theme.panel_bottom = cc_rgba(sr_cc->bg_grad_end.r, sr_cc->bg_grad_end.g, sr_cc->bg_grad_end.b, sr_cc->bg_grad_end.a);
+    } else if (sr_cc && sr_cc->has_bg) {
+        theme.panel_top = theme.panel_bottom = cc_rgba(sr_cc->bg.r, sr_cc->bg.g, sr_cc->bg.b, sr_cc->bg.a);
+    }
+    if (sr_cc && sr_cc->has_color) {
+        theme.text = cc_rgba(sr_cc->color.r, sr_cc->color.g, sr_cc->color.b, sr_cc->color.a);
+    }
+    if (sr_card && sr_card->has_bg) {
+        theme.card = cc_rgba(sr_card->bg.r, sr_card->bg.g, sr_card->bg.b, sr_card->bg.a);
+    }
+    if (sr_act && sr_act->has_bg) {
+        theme.accent = theme.accent_blue = cc_rgba(sr_act->bg.r, sr_act->bg.g, sr_act->bg.b, sr_act->bg.a);
+    }
 
     static double s_last_panel_h = 0.0;
     if (fabs(s_last_panel_h - panel_h) > 0.25) {

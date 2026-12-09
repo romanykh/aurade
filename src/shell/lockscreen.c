@@ -404,12 +404,24 @@ void lockscreen_render(aurade_lockscreen_t *ls) {
         if (vg) {
             float fw = (float)w, fh = (float)h;
 
-            // 1. Subtle cinematic vertical vignette
+            const style_rule_t *sr_ls = ls->server ? styles_get(ls->server->styles, "lockscreen", STYLE_STATE_NORMAL) : NULL;
+            const style_rule_t *sr_lsc = ls->server ? styles_get(ls->server->styles, "lockscreen-clock", STYLE_STATE_NORMAL) : NULL;
+            // 1. Subtle cinematic vertical vignette (or lockscreen.css background)
             nvgBeginPath(vg);
             nvgRect(vg, 0, 0, fw, fh);
-            nvgFillPaint(vg, nvgLinearGradient(vg, 0, 0, 0, fh,
-                                               nvgRGBAf(0.02f, 0.03f, 0.06f, 0.34f),
-                                               nvgRGBAf(0.02f, 0.03f, 0.06f, 0.44f)));
+            if (sr_ls && sr_ls->has_bg_grad) {
+                nvgFillPaint(vg, nvgLinearGradient(vg, 0, 0, 0, fh,
+                                                   nvgRGBAf(sr_ls->bg_grad_start.r, sr_ls->bg_grad_start.g,
+                                                            sr_ls->bg_grad_start.b, sr_ls->bg_grad_start.a),
+                                                   nvgRGBAf(sr_ls->bg_grad_end.r, sr_ls->bg_grad_end.g,
+                                                            sr_ls->bg_grad_end.b, sr_ls->bg_grad_end.a)));
+            } else if (sr_ls && sr_ls->has_bg) {
+                nvgFillColor(vg, nvgRGBAf(sr_ls->bg.r, sr_ls->bg.g, sr_ls->bg.b, sr_ls->bg.a));
+            } else {
+                nvgFillPaint(vg, nvgLinearGradient(vg, 0, 0, 0, fh,
+                                                   nvgRGBAf(0.02f, 0.03f, 0.06f, 0.34f),
+                                                   nvgRGBAf(0.02f, 0.03f, 0.06f, 0.44f)));
+            }
             nvgFill(vg);
 
             // 2. Top status indicators
@@ -462,8 +474,10 @@ void lockscreen_render(aurade_lockscreen_t *ls) {
             strftime(time_str, sizeof(time_str), "%H:%M", &tm);
             strftime(date_str, sizeof(date_str), "%A, %B %-d", &tm);
             float cx = fw * 0.5f, time_y = fh * 0.18f;
-            nvg_draw_text_shadowed(vg, date_str, 17.5f, true, 0.96f, 0.97f, 1.0f, 0.90f, 0.42f, cx, time_y - 54.0f, true, true);
-            nvg_draw_text_shadowed(vg, time_str, 84.0f, true, 1.0f, 1.0f, 1.0f, 0.98f, 0.48f, cx, time_y + 4.0f, true, true);
+            float clk_sz = (sr_lsc && sr_lsc->has_font_size) ? sr_lsc->font_size : 84.0f;
+            style_color_t clk_col = (sr_lsc && sr_lsc->has_color) ? sr_lsc->color : (style_color_t){1.0f, 1.0f, 1.0f, 0.98f};
+            nvg_draw_text_shadowed(vg, date_str, 17.5f, true, clk_col.r, clk_col.g, clk_col.b, 0.90f * clk_col.a, 0.42f, cx, time_y - 54.0f, true, true);
+            nvg_draw_text_shadowed(vg, time_str, clk_sz, true, clk_col.r, clk_col.g, clk_col.b, clk_col.a, 0.48f, cx, time_y + 4.0f, true, true);
 
             // 4. Avatar & Display Name
             float avatar_y = fh * 0.43f, avatar_r = 44.0f;

@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <!-- Deep Liquid Glass squircle background -->
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2c6ef6"/>
+      <stop offset="48%" stop-color="#153c9e"/>
+      <stop offset="100%" stop-color="#0b1b47"/>
+    </linearGradient>
+    <!-- Soft radial aura glow in center -->
+    <radialGradient id="aura" cx="50%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#6ee7ff" stop-opacity="0.55"/>
+      <stop offset="55%" stop-color="#2e7dff" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#0b1b47" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Top glass sheen -->
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.34"/>
+      <stop offset="45%" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <!-- Metallic silver-white gear gradient -->
+    <linearGradient id="gear" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="55%" stop-color="#dce8ff"/>
+      <stop offset="100%" stop-color="#9cbaf5"/>
+    </linearGradient>
+    <!-- Inner core accent -->
+    <linearGradient id="core" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5ce1ff"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer squircle -->
+  <rect x="6" y="6" width="116" height="116" rx="28" ry="28" fill="url(#bg)"/>
+  <rect x="6" y="6" width="116" height="116" rx="28" ry="28" fill="url(#aura)"/>
+  <!-- Glass top highlight -->
+  <path d="M34 7 H94 C109 7 121 19 121 34 V56 C96 66 32 66 7 56 V34 C7 19 19 7 34 7 Z" fill="url(#sheen)"/>
+  <!-- Specular border -->
+  <rect x="7" y="7" width="114" height="114" rx="27" ry="27" fill="none" stroke="#ffffff" stroke-opacity="0.28" stroke-width="2"/>
+
+  <!-- Subtle luminous aura halo ring -->
+  <circle cx="64" cy="64" r="41" fill="none" stroke="#7dd3fc" stroke-opacity="0.28" stroke-width="2"/>
+
+  <!-- 8-tooth precision gear (centered at 64,64) -->
+  <g transform="translate(64,64)">
+    <!-- Soft drop shadow -->
+    <g transform="translate(0,2.5)" opacity="0.32" fill="#040a1d">
+      <rect x="-7.5" y="-36" width="15" height="72" rx="4.5"/>
+      <rect x="-7.5" y="-36" width="15" height="72" rx="4.5" transform="rotate(45)"/>
+      <rect x="-7.5" y="-36" width="15" height="72" rx="4.5" transform="rotate(90)"/>
+      <rect x="-7.5" y="-36" width="15" height="72" rx="4.5" transform="rotate(135)"/>
+      <circle cx="0" cy="0" r="27"/>
+    </g>
+
+    <!-- Main gear teeth -->
+    <g fill="url(#gear)">
+      <rect x="-7.5" y="-36" width="15" height="72" rx="4.5"/>
+      <rect x="-7.5" y="-36" width="15" height="72" rx="4.5" transform="rotate(45)"/>
+      <rect x="-7.5" y="-36" width="15" height="72" rx="4.5" transform="rotate(90)"/>
+      <rect x="-7.5" y="-36" width="15" height="72" rx="4.5" transform="rotate(135)"/>
+      <circle cx="0" cy="0" r="27"/>
+    </g>
+
+    <!-- Recessed dark glass ring inside gear -->
+    <circle cx="0" cy="0" r="18.5" fill="#10255c"/>
+    <circle cx="0" cy="0" r="18.5" fill="none" stroke="#081433" stroke-width="2"/>
+
+    <!-- Glowing Aura core -->
+    <circle cx="0" cy="0" r="11" fill="url(#core)"/>
+    <circle cx="0" cy="0" r="11" fill="none" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1.5"/>
+    <circle cx="-3" cy="-3.5" r="3.2" fill="#ffffff" fill-opacity="0.6"/>
+  </g>
+</svg>

@@ -1420,8 +1420,20 @@ void notifications_render(aurade_notifications_t *notif) {
     if (nvg_renderer_available() && notif->nvg_buf && notif->scene_buffer) {
         NVGcontext *vg = nvg_buffer_begin(notif->nvg_buf);
         if (vg) {
-            int pos_x = notif->screen_width - NOTIF_BUFFER_W - 8;
-            int pos_y = 36;
+            const style_rule_t *sr_n = notif->server ? styles_get(notif->server->styles, "notification", STYLE_STATE_NORMAL) : NULL;
+            float nr = (sr_n && sr_n->has_border_radius) ? sr_n->border_radius : 16.0f;
+            int pos_x = notif->screen_width - NOTIF_BUFFER_W - (int)roundf((sr_n && sr_n->has_margin_right) ? sr_n->margin_right : 8.0f);
+            int pos_y = 28 + (int)roundf((sr_n && sr_n->has_margin_top) ? sr_n->margin_top : 8.0f);
+            if (sr_n && sr_n->has_position) {
+                if (sr_n->position == STYLE_POS_TOP_LEFT || sr_n->position == STYLE_POS_BOTTOM_LEFT) {
+                    pos_x = (int)roundf(sr_n->has_margin_left ? sr_n->margin_left : 8.0f);
+                }
+                if (sr_n->position == STYLE_POS_BOTTOM_LEFT || sr_n->position == STYLE_POS_BOTTOM_RIGHT) {
+                    pos_y = notif->screen_height - NOTIF_BUFFER_H - (int)roundf(sr_n->has_margin_bottom ? sr_n->margin_bottom : 24.0f);
+                    if (pos_y < 36) pos_y = 36;
+                }
+            }
+            wlr_scene_node_set_position(&notif->scene_buffer->node, pos_x, pos_y);
             glass_element_t gn = notif->server ? notif->server->config.glass_notifications : (glass_element_t){ 0.88, 1.0, true };
             bool blur_enabled = (gn.blur > 0.01 || gn.liquid_glass);
 
@@ -1450,7 +1462,7 @@ void notifications_render(aurade_notifications_t *notif) {
                         int bx = pos_x + (int)lround(cx);
                         int by = pos_y + (int)lround(cy);
                         wlr_scene_blur_set_size(notif->blur_nodes[i], (int)lround(cw), (int)lround(ch));
-                        wlr_scene_blur_set_corner_radius(notif->blur_nodes[i], 16);
+                        wlr_scene_blur_set_corner_radius(notif->blur_nodes[i], (int)roundf(nr));
                         wlr_scene_node_set_position(&notif->blur_nodes[i]->node, bx, by);
                         wlr_scene_blur_set_alpha(notif->blur_nodes[i], a);
                         wlr_scene_blur_set_liquid_glass(notif->blur_nodes[i], gn.liquid_glass);
@@ -1462,8 +1474,27 @@ void notifications_render(aurade_notifications_t *notif) {
                     }
                 }
 
-                nvg_draw_drop_shadow(vg, cx, cy, cw, ch, 16.0f, 14.0f, 0.45f * a);
-                nvg_draw_glass_panel(vg, cx, cy, cw, ch, 16.0f, 0.12f, 0.13f, 0.17f, (float)gn.opacity * a);
+                nvg_draw_drop_shadow(vg, cx, cy, cw, ch, nr, 14.0f, 0.45f * a);
+                if (sr_n && (sr_n->has_bg || sr_n->has_bg_grad)) {
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, cx, cy, cw, ch, nr);
+                    if (sr_n->has_bg_grad) {
+                        nvgFillPaint(vg, nvgLinearGradient(vg, cx, cy, cx, cy + ch,
+                                                           nvgRGBAf(sr_n->bg_grad_start.r, sr_n->bg_grad_start.g,
+                                                                    sr_n->bg_grad_start.b, sr_n->bg_grad_start.a * a),
+                                                           nvgRGBAf(sr_n->bg_grad_end.r, sr_n->bg_grad_end.g,
+                                                                    sr_n->bg_grad_end.b, sr_n->bg_grad_end.a * a)));
+                    } else {
+                        nvgFillColor(vg, nvgRGBAf(sr_n->bg.r, sr_n->bg.g, sr_n->bg.b, sr_n->bg.a * a));
+                    }
+                    nvgFill(vg);
+                    style_color_t bc = sr_n->has_border_color ? sr_n->border_color : (style_color_t){1, 1, 1, 0.22f};
+                    nvgStrokeColor(vg, nvgRGBAf(bc.r, bc.g, bc.b, bc.a * a));
+                    nvgStrokeWidth(vg, sr_n->has_border_width ? sr_n->border_width : 1.0f);
+                    nvgStroke(vg);
+                } else {
+                    nvg_draw_glass_panel(vg, cx, cy, cw, ch, nr, 0.12f, 0.13f, 0.17f, (float)gn.opacity * a);
+                }
 
                 float header_icon_cx = cx + 22.0f;
                 float header_icon_cy = cy + 17.0f;

@@ -37,6 +37,7 @@
 #include <wlr/xwayland.h>
 
 #include "config/config.h"
+#include "config/style_css.h"
 #include "gestures/physics.h"
 #include "util/apps.h"
 #include "render/nvg_buffer.h"
@@ -389,6 +390,13 @@ typedef struct aurade_server {
     int apps_inotify_fd;
     struct wl_event_source *apps_inotify_source;
     struct wl_event_source *apps_reload_timer;
+    uint64_t apps_dir_stamp;
+
+    // CSS user styles (~/.config/aurade/configs/*.css) + hot-reload watcher
+    aurade_styles_t *styles;
+    int styles_inotify_fd;
+    struct wl_event_source *styles_inotify_source;
+    struct wl_event_source *styles_reload_timer;
 
     // Hardware Session State (Volume, Brightness & Earbuds Protection)
     aurade_session_state_t state;
@@ -452,6 +460,7 @@ void server_handle_gesture_end(aurade_server_t *server, bool cancelled, double v
 void schedule_all_outputs(aurade_server_t *server);
 void server_update_blur_config(aurade_server_t *server);
 void server_close_overlay(aurade_server_t *server);
+void server_check_apps_changed(aurade_server_t *server);
 void server_lock_screen(aurade_server_t *server);
 void server_lock_screen_immediate(aurade_server_t *server);
 void server_unlock_screen(aurade_server_t *server);

@@ -92,6 +92,7 @@ static const key_def_t KEYS[] = {
     KS("appearance.wallpaper_path", wallpaper_path, NULL),
     KS("appearance.accent_color", accent_color, NULL),
     KB("appearance.tinted_icons", tinted_icons),
+    KB("appearance.custom_css", custom_css_enabled),
     KS("appearance.cursor_theme", cursor_theme, NULL),
     KI("appearance.cursor_size", cursor_size, 16, 96),
     KD("appearance.window_opacity", window_opacity, 0.1, 1.0),

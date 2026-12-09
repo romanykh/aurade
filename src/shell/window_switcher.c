@@ -277,18 +277,37 @@ static void ws_render(aurade_window_switcher_t *sw) {
     NVGcontext *vg = nvg_buffer_begin(sw->nvg_buf);
     if (!vg) return;
 
+    const style_rule_t *sr_ws = sw->server ? styles_get(sw->server->styles, "window-switcher", STYLE_STATE_NORMAL) : NULL;
+    const style_rule_t *sr_wsi = sw->server ? styles_get(sw->server->styles, "window-switcher-item", STYLE_STATE_SELECTED) : NULL;
     float fx = (float)WS_SHADOW_PAD;
     float fy = (float)WS_SHADOW_PAD;
     float fw = (float)sw->panel_w;
     float fh = (float)sw->panel_h;
-    float fr = WS_CORNER_R;
+    float fr = (sr_ws && sr_ws->has_border_radius) ? sr_ws->border_radius : WS_CORNER_R;
     float fop = (float)go.opacity;
     if (fop < 0.72f) fop = 0.72f;
     if (fop > 1.0f) fop = 1.0f;
 
     nvg_draw_drop_shadow(vg, fx, fy + 2.0f, fw, fh, fr, 16.0f, 0.42f);
 
-    if (liquid) {
+    if (sr_ws && (sr_ws->has_bg || sr_ws->has_bg_grad)) {
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, fx, fy, fw, fh, fr);
+        if (sr_ws->has_bg_grad) {
+            nvgFillPaint(vg, nvgLinearGradient(vg, fx, fy, fx, fy + fh,
+                                               nvgRGBAf(sr_ws->bg_grad_start.r, sr_ws->bg_grad_start.g,
+                                                        sr_ws->bg_grad_start.b, sr_ws->bg_grad_start.a),
+                                               nvgRGBAf(sr_ws->bg_grad_end.r, sr_ws->bg_grad_end.g,
+                                                        sr_ws->bg_grad_end.b, sr_ws->bg_grad_end.a)));
+        } else {
+            nvgFillColor(vg, nvgRGBAf(sr_ws->bg.r, sr_ws->bg.g, sr_ws->bg.b, sr_ws->bg.a));
+        }
+        nvgFill(vg);
+        style_color_t bc = sr_ws->has_border_color ? sr_ws->border_color : (style_color_t){1, 1, 1, 0.20f};
+        nvgStrokeColor(vg, nvgRGBAf(bc.r, bc.g, bc.b, bc.a));
+        nvgStrokeWidth(vg, sr_ws->has_border_width ? sr_ws->border_width : 1.0f);
+        nvgStroke(vg);
+    } else if (liquid) {
         nvgBeginPath(vg);
         nvgRoundedRect(vg, fx, fy, fw, fh, fr);
         nvgFillPaint(vg, nvgLinearGradient(vg, fx, fy, fx, fy + fh,
@@ -338,9 +357,10 @@ static void ws_render(aurade_window_switcher_t *sw) {
         float th = (float)sw->tile_h;
 
         if (sel) {
+            style_color_t sbg = (sr_wsi && sr_wsi->has_bg) ? sr_wsi->bg : (style_color_t){1.0f, 1.0f, 1.0f, 0.16f};
             nvgBeginPath(vg);
-            nvgRoundedRect(vg, tx, ty, tw, th, 14.0f);
-            nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.16f));
+            nvgRoundedRect(vg, tx, ty, tw, th, (sr_wsi && sr_wsi->has_border_radius) ? sr_wsi->border_radius : 14.0f);
+            nvgFillColor(vg, nvgRGBAf(sbg.r, sbg.g, sbg.b, sbg.a));
             nvgFill(vg);
 
             nvgBeginPath(vg);

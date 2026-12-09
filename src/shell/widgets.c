@@ -497,35 +497,59 @@ static void trigger_custom_exec(aurade_widgets_t *w, int idx) {
 /* ---- Rendering Helpers ---- */
 
 static void draw_widget_glass_bg(NVGcontext *vg, int w, int h, bool dark,
-                                 bool hovered, bool focused, const glass_element_t *gw) {
+                                 bool hovered, bool focused, const glass_element_t *gw,
+                                 const aurade_styles_t *styles, const char *type) {
     float op = gw ? (float)gw->opacity : 0.68f;
     if (op < 0.0f) op = 0.0f;
     if (op > 1.0f) op = 1.0f;
     bool lg = gw ? gw->liquid_glass : false;
 
-    nvgBeginPath(vg);
-    nvgRoundedRect(vg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, (float)WIDGET_RADIUS);
-
-    NVGpaint pat;
-    if (dark) {
-        pat = nvgLinearGradient(vg, 0.0f, 0.0f, 0.0f, (float)h,
-                                nvgRGBAf(0.11f, 0.12f, 0.16f, op * 0.92f),
-                                nvgRGBAf(0.07f, 0.08f, 0.11f, op));
-    } else {
-        pat = nvgLinearGradient(vg, 0.0f, 0.0f, 0.0f, (float)h,
-                                nvgRGBAf(1.0f, 1.0f, 1.0f, op * 0.82f),
-                                nvgRGBAf(0.92f, 0.94f, 0.98f, op * 0.68f));
+    const style_rule_t *sr_w = styles ? styles_get(styles, "widget", STYLE_STATE_NORMAL) : NULL;
+    const style_rule_t *sr_wh = (styles && hovered) ? styles_get(styles, "widget", STYLE_STATE_HOVER) : NULL;
+    char typed_sel[48] = {0};
+    const style_rule_t *sr_t = NULL;
+    if (styles && type && type[0]) {
+        snprintf(typed_sel, sizeof(typed_sel), "widget-%s", type);
+        sr_t = styles_get(styles, typed_sel, STYLE_STATE_NORMAL);
     }
-    nvgFillPaint(vg, pat);
-    nvgFill(vg);
+    const style_rule_t *sr_eff = (sr_t && (sr_t->has_bg || sr_t->has_bg_grad || sr_t->has_border_radius || sr_t->has_border_color)) ? sr_t : sr_w;
+    float rad = (sr_eff && sr_eff->has_border_radius) ? sr_eff->border_radius : (float)WIDGET_RADIUS;
 
-    if (lg) {
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, rad);
+
+    if (sr_eff && sr_eff->has_bg_grad) {
+        nvgFillPaint(vg, nvgLinearGradient(vg, 0.0f, 0.0f, 0.0f, (float)h,
+                                           nvgRGBAf(sr_eff->bg_grad_start.r, sr_eff->bg_grad_start.g,
+                                                    sr_eff->bg_grad_start.b, sr_eff->bg_grad_start.a),
+                                           nvgRGBAf(sr_eff->bg_grad_end.r, sr_eff->bg_grad_end.g,
+                                                    sr_eff->bg_grad_end.b, sr_eff->bg_grad_end.a)));
+        nvgFill(vg);
+    } else if (sr_eff && sr_eff->has_bg) {
+        nvgFillColor(vg, nvgRGBAf(sr_eff->bg.r, sr_eff->bg.g, sr_eff->bg.b, sr_eff->bg.a));
+        nvgFill(vg);
+    } else {
+        NVGpaint pat;
+        if (dark) {
+            pat = nvgLinearGradient(vg, 0.0f, 0.0f, 0.0f, (float)h,
+                                    nvgRGBAf(0.11f, 0.12f, 0.16f, op * 0.92f),
+                                    nvgRGBAf(0.07f, 0.08f, 0.11f, op));
+        } else {
+            pat = nvgLinearGradient(vg, 0.0f, 0.0f, 0.0f, (float)h,
+                                    nvgRGBAf(1.0f, 1.0f, 1.0f, op * 0.82f),
+                                    nvgRGBAf(0.92f, 0.94f, 0.98f, op * 0.68f));
+        }
+        nvgFillPaint(vg, pat);
+        nvgFill(vg);
+    }
+
+    if (lg && !(sr_eff && sr_eff->has_border_color)) {
         float gl = (float)nvg_get_glass_light();
         NVGpaint rim = nvgLinearGradient(vg, 0.0f, 0.0f, 0.0f, (float)h,
                                          nvgRGBAf(1.0f, 1.0f, 1.0f, (dark ? 0.36f : 0.68f) * gl),
                                          nvgRGBAf(1.0f, 1.0f, 1.0f, (dark ? 0.08f : 0.24f) * gl));
         nvgBeginPath(vg);
-        nvgRoundedRect(vg, 0.75f, 0.75f, (float)w - 1.5f, (float)h - 1.5f, (float)WIDGET_RADIUS - 0.5f);
+        nvgRoundedRect(vg, 0.75f, 0.75f, (float)w - 1.5f, (float)h - 1.5f, rad - 0.5f);
         nvgStrokePaint(vg, rim);
         nvgStrokeWidth(vg, 1.25f);
         nvgStroke(vg);
@@ -533,7 +557,7 @@ static void draw_widget_glass_bg(NVGcontext *vg, int w, int h, bool dark,
 
     if (focused) {
         nvgBeginPath(vg);
-        nvgRoundedRect(vg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, (float)WIDGET_RADIUS);
+        nvgRoundedRect(vg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, rad);
         float ar, ag, ab;
         nvg_get_accent_color(&ar, &ag, &ab);
         nvgStrokeColor(vg, nvgRGBAf(ar, ag, ab, 0.85f));
@@ -541,13 +565,21 @@ static void draw_widget_glass_bg(NVGcontext *vg, int w, int h, bool dark,
         nvgStroke(vg);
     } else if (hovered) {
         nvgBeginPath(vg);
-        nvgRoundedRect(vg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, (float)WIDGET_RADIUS);
-        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, dark ? 0.28f : 0.62f));
-        nvgStrokeWidth(vg, 1.3f);
+        nvgRoundedRect(vg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, rad);
+        style_color_t hc = (sr_wh && sr_wh->has_border_color) ? sr_wh->border_color : (style_color_t){1.0f, 1.0f, 1.0f, dark ? 0.28f : 0.62f};
+        nvgStrokeColor(vg, nvgRGBAf(hc.r, hc.g, hc.b, hc.a));
+        nvgStrokeWidth(vg, (sr_wh && sr_wh->has_border_width) ? sr_wh->border_width : 1.3f);
+        nvgStroke(vg);
+    } else if (sr_eff && sr_eff->has_border_color) {
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, rad);
+        nvgStrokeColor(vg, nvgRGBAf(sr_eff->border_color.r, sr_eff->border_color.g,
+                                    sr_eff->border_color.b, sr_eff->border_color.a));
+        nvgStrokeWidth(vg, sr_eff->has_border_width ? sr_eff->border_width : 1.2f);
         nvgStroke(vg);
     } else if (!lg) {
         nvgBeginPath(vg);
-        nvgRoundedRect(vg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, (float)WIDGET_RADIUS);
+        nvgRoundedRect(vg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, rad);
         nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, dark ? 0.14f : 0.42f));
         nvgStrokeWidth(vg, 1.0f);
         nvgStroke(vg);
@@ -1144,7 +1176,8 @@ static void render_slot(aurade_widgets_t *w, int idx) {
 
     NVGcontext *vg = nvg_buffer_begin(sl->buffer);
     if (!vg) return;
-    draw_widget_glass_bg(vg, sl->width, sl->height, dark, hovered, focused, &cfg->glass_widgets);
+    draw_widget_glass_bg(vg, sl->width, sl->height, dark, hovered, focused, &cfg->glass_widgets,
+                         w->server ? w->server->styles : NULL, cfg->widgets[idx].type);
 
     const char *t = cfg->widgets[idx].type;
     if (strcmp(t, "batteries") == 0) {

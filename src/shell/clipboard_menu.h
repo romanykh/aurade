@@ -61,6 +61,10 @@ typedef struct aurade_clipboard_menu {
     int panel_w;
     int panel_h;
     double content_h;
+    bool custom_pos;
+    bool panel_dragging;
+    double panel_drag_off_x;
+    double panel_drag_off_y;
 
     // Window-style open/close animation
     cb_anim_mode_t anim_mode;

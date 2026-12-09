@@ -232,19 +232,45 @@ static void lp_compute_geom(const aurade_launchpad_t *lp, lp_geom_t *g) {
     memset(g, 0, sizeof(*g));
     int sw = lp->screen_width > 0 ? lp->screen_width : 1920;
     int sh = lp->screen_height > 0 ? lp->screen_height : 1080;
-    g->window_mode = lp_is_window_mode(lp);
+    const style_rule_t *sr_lp = lp->server ? styles_get(lp->server->styles, "launchpad", STYLE_STATE_NORMAL) : NULL;
+    bool css_window = sr_lp && (sr_lp->has_position || sr_lp->has_width || sr_lp->has_height);
+    g->window_mode = lp_is_window_mode(lp) || css_window;
 
     if (g->window_mode) {
         double top_res = TOPBAR_HEIGHT + 16.0;
         double bot_res = 104.0;
         double avail_h = sh - top_res - bot_res;
-        g->win_w = fmin(880.0, sw - 72.0);
-        g->win_h = fmin(580.0, avail_h);
-        if (g->win_w < 520.0) g->win_w = sw - 24.0;
-        if (g->win_h < 380.0) g->win_h = fmax(320.0, sh - 120.0);
+        g->win_w = (sr_lp && sr_lp->has_width) ? fmin((double)sr_lp->width, sw - 24.0) : fmin(880.0, sw - 72.0);
+        g->win_h = (sr_lp && sr_lp->has_height) ? fmin((double)sr_lp->height, sh - 60.0) : fmin(580.0, avail_h);
+        if (g->win_w < 340.0) g->win_w = fmin(340.0, sw - 24.0);
+        if (g->win_h < 300.0) g->win_h = fmin(300.0, sh - 60.0);
         g->win_x = floor((sw - g->win_w) * 0.5);
         g->win_y = floor(top_res + (avail_h - g->win_h) * 0.5);
         if (g->win_y < top_res) g->win_y = top_res;
+
+        if (sr_lp && sr_lp->has_position) {
+            double ml = sr_lp->has_margin_left ? (double)sr_lp->margin_left : 12.0;
+            double mr = sr_lp->has_margin_right ? (double)sr_lp->margin_right : 12.0;
+            double mt = sr_lp->has_margin_top ? (double)sr_lp->margin_top : 12.0;
+            double mb = sr_lp->has_margin_bottom ? (double)sr_lp->margin_bottom : 72.0;
+            if (sr_lp->position == STYLE_POS_BOTTOM_LEFT) {
+                g->win_x = floor(ml);
+                g->win_y = floor(sh - g->win_h - mb);
+            } else if (sr_lp->position == STYLE_POS_BOTTOM_RIGHT) {
+                g->win_x = floor(sw - g->win_w - mr);
+                g->win_y = floor(sh - g->win_h - mb);
+            } else if (sr_lp->position == STYLE_POS_TOP_LEFT) {
+                g->win_x = floor(ml);
+                g->win_y = floor(TOPBAR_HEIGHT + mt);
+            } else if (sr_lp->position == STYLE_POS_TOP_RIGHT) {
+                g->win_x = floor(sw - g->win_w - mr);
+                g->win_y = floor(TOPBAR_HEIGHT + mt);
+            }
+            if (g->win_x < 6.0) g->win_x = 6.0;
+            if (g->win_y < 6.0) g->win_y = 6.0;
+            if (g->win_x + g->win_w > sw - 6.0) g->win_x = sw - g->win_w - 6.0;
+            if (g->win_y + g->win_h > sh - 6.0) g->win_y = sh - g->win_h - 6.0;
+        }
 
         g->search_h = 36.0;
         g->search_x = g->win_x + 22.0;
@@ -263,7 +289,7 @@ static void lp_compute_geom(const aurade_launchpad_t *lp, lp_geom_t *g) {
         g->grid_y = g->search_y + g->search_h + 22.0;
         g->grid_w = g->win_w - 48.0;
         g->grid_h = g->win_h - (g->grid_y - g->win_y) - 42.0;
-        g->cols = 6;
+        g->cols = (g->win_w < 430.0) ? 4 : ((g->win_w < 620.0) ? 5 : 6);
         g->rows = 4;
         g->icon_sz = g->grid_h < 420.0 ? 48.0 : 54.0;
         g->dots_y = g->win_y + g->win_h - 20.0;
@@ -951,29 +977,44 @@ void launchpad_render(aurade_launchpad_t *lp) {
         }
         NVGcontext *vg = lp->nvg_buf ? nvg_buffer_begin(lp->nvg_buf) : NULL;
         if (vg) {
-            float tr = dark ? 1.0f : 0.10f;
-            float tg = dark ? 1.0f : 0.12f;
-            float tb = dark ? 1.0f : 0.16f;
+            const style_rule_t *sr_lp = lp->server ? styles_get(lp->server->styles, "launchpad", STYLE_STATE_NORMAL) : NULL;
+            const style_rule_t *sr_lps = lp->server ? styles_get(lp->server->styles, "launchpad-search", STYLE_STATE_NORMAL) : NULL;
+            float tr = (sr_lp && sr_lp->has_color) ? sr_lp->color.r : (dark ? 1.0f : 0.10f);
+            float tg = (sr_lp && sr_lp->has_color) ? sr_lp->color.g : (dark ? 1.0f : 0.12f);
+            float tb = (sr_lp && sr_lp->has_color) ? sr_lp->color.b : (dark ? 1.0f : 0.16f);
 
             nvgSave(vg);
             nvgTranslate(vg, (float)-off_x, (float)-off_y);
 
             // 1. Background / Window container
             if (g.window_mode) {
+                float win_r = (sr_lp && sr_lp->has_border_radius) ? sr_lp->border_radius : (float)LP_WIN_RADIUS;
                 nvg_draw_drop_shadow(vg, (float)g.win_x, (float)g.win_y, (float)g.win_w, (float)g.win_h,
-                                     (float)LP_WIN_RADIUS, 12.0f, 0.34f);
-                NVGpaint bg = nvgLinearGradient(vg, (float)g.win_x, (float)g.win_y,
-                                                (float)g.win_x, (float)(g.win_y + g.win_h),
-                                                dark ? nvgRGBAf(0.10f, 0.11f, 0.16f, 0.76f)
-                                                     : nvgRGBAf(0.99f, 0.99f, 1.0f, 0.78f),
-                                                dark ? nvgRGBAf(0.06f, 0.07f, 0.11f, 0.84f)
-                                                     : nvgRGBAf(0.92f, 0.94f, 0.98f, 0.85f));
+                                     win_r, 12.0f, 0.34f);
                 nvgBeginPath(vg);
-                nvgRoundedRect(vg, (float)g.win_x, (float)g.win_y, (float)g.win_w, (float)g.win_h, (float)LP_WIN_RADIUS);
-                nvgFillPaint(vg, bg);
+                nvgRoundedRect(vg, (float)g.win_x, (float)g.win_y, (float)g.win_w, (float)g.win_h, win_r);
+                if (sr_lp && sr_lp->has_bg_grad) {
+                    nvgFillPaint(vg, nvgLinearGradient(vg, (float)g.win_x, (float)g.win_y,
+                                                       (float)g.win_x, (float)(g.win_y + g.win_h),
+                                                       nvgRGBAf(sr_lp->bg_grad_start.r, sr_lp->bg_grad_start.g,
+                                                                sr_lp->bg_grad_start.b, sr_lp->bg_grad_start.a),
+                                                       nvgRGBAf(sr_lp->bg_grad_end.r, sr_lp->bg_grad_end.g,
+                                                                sr_lp->bg_grad_end.b, sr_lp->bg_grad_end.a)));
+                } else if (sr_lp && sr_lp->has_bg) {
+                    nvgFillColor(vg, nvgRGBAf(sr_lp->bg.r, sr_lp->bg.g, sr_lp->bg.b, sr_lp->bg.a));
+                } else {
+                    NVGpaint bg = nvgLinearGradient(vg, (float)g.win_x, (float)g.win_y,
+                                                    (float)g.win_x, (float)(g.win_y + g.win_h),
+                                                    dark ? nvgRGBAf(0.10f, 0.11f, 0.16f, 0.76f)
+                                                         : nvgRGBAf(0.99f, 0.99f, 1.0f, 0.78f),
+                                                    dark ? nvgRGBAf(0.06f, 0.07f, 0.11f, 0.84f)
+                                                         : nvgRGBAf(0.92f, 0.94f, 0.98f, 0.85f));
+                    nvgFillPaint(vg, bg);
+                }
                 nvgFill(vg);
-                nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, dark ? 0.20f : 0.72f));
-                nvgStrokeWidth(vg, 1.2f);
+                style_color_t lp_bd = (sr_lp && sr_lp->has_border_color) ? sr_lp->border_color : (style_color_t){1.0f, 1.0f, 1.0f, dark ? 0.20f : 0.72f};
+                nvgStrokeColor(vg, nvgRGBAf(lp_bd.r, lp_bd.g, lp_bd.b, lp_bd.a));
+                nvgStrokeWidth(vg, (sr_lp && sr_lp->has_border_width) ? sr_lp->border_width : 1.2f);
                 nvgStroke(vg);
 
                 if (!lp->search_query[0]) {
@@ -989,7 +1030,15 @@ void launchpad_render(aurade_launchpad_t *lp) {
                 glass_element_t glp = lp->server ? lp->server->config.glass_launchpad : (glass_element_t){ 0.85, 1.0, false };
                 nvgBeginPath(vg);
                 nvgRect(vg, 0.0f, 0.0f, (float)sw, (float)sh);
-                if (!lp->server || glp.blur <= 0.01) {
+                if (sr_lp && sr_lp->has_bg_grad) {
+                    nvgFillPaint(vg, nvgLinearGradient(vg, 0, 0, 0, (float)sh,
+                                                       nvgRGBAf(sr_lp->bg_grad_start.r, sr_lp->bg_grad_start.g,
+                                                                sr_lp->bg_grad_start.b, sr_lp->bg_grad_start.a),
+                                                       nvgRGBAf(sr_lp->bg_grad_end.r, sr_lp->bg_grad_end.g,
+                                                                sr_lp->bg_grad_end.b, sr_lp->bg_grad_end.a)));
+                } else if (sr_lp && sr_lp->has_bg) {
+                    nvgFillColor(vg, nvgRGBAf(sr_lp->bg.r, sr_lp->bg.g, sr_lp->bg.b, sr_lp->bg.a));
+                } else if (!lp->server || glp.blur <= 0.01) {
                     nvgFillColor(vg, nvgRGBAf(dark ? 0.04f : 0.86f, dark ? 0.05f : 0.88f, dark ? 0.09f : 0.93f, (float)glp.opacity));
                 } else {
                     nvgFillColor(vg, nvgRGBAf(dark ? 0.02f : 0.95f, dark ? 0.03f : 0.96f, dark ? 0.06f : 0.98f, dark ? 0.50f : 0.34f));
@@ -999,13 +1048,23 @@ void launchpad_render(aurade_launchpad_t *lp) {
 
             // 2. Search Bar
             bool has_q = (lp->search_query[0] != '\0');
+            float sr_r = (sr_lps && sr_lps->has_border_radius) ? sr_lps->border_radius : (float)(g.search_h * 0.5);
             nvgBeginPath(vg);
-            nvgRoundedRect(vg, (float)g.search_x, (float)g.search_y, (float)g.search_w, (float)g.search_h, (float)(g.search_h * 0.5));
-            nvgFillColor(vg, nvgRGBAf(dark ? 1.0f : 0.10f, dark ? 1.0f : 0.12f, dark ? 1.0f : 0.18f,
-                                      dark ? (has_q ? 0.10f : 0.09f) : (has_q ? 0.08f : 0.07f)));
+            nvgRoundedRect(vg, (float)g.search_x, (float)g.search_y, (float)g.search_w, (float)g.search_h, sr_r);
+            if (sr_lps && sr_lps->has_bg) {
+                nvgFillColor(vg, nvgRGBAf(sr_lps->bg.r, sr_lps->bg.g, sr_lps->bg.b, sr_lps->bg.a));
+            } else {
+                nvgFillColor(vg, nvgRGBAf(dark ? 1.0f : 0.10f, dark ? 1.0f : 0.12f, dark ? 1.0f : 0.18f,
+                                          dark ? (has_q ? 0.10f : 0.09f) : (has_q ? 0.08f : 0.07f)));
+            }
             nvgFill(vg);
-            nvgStrokeColor(vg, nvgRGBAf(dark ? 1.0f : 0.20f, dark ? 1.0f : 0.25f, dark ? 1.0f : 0.35f, has_q ? 0.35f : 0.18f));
-            nvgStrokeWidth(vg, 1.0f);
+            if (sr_lps && sr_lps->has_border_color) {
+                nvgStrokeColor(vg, nvgRGBAf(sr_lps->border_color.r, sr_lps->border_color.g,
+                                            sr_lps->border_color.b, sr_lps->border_color.a));
+            } else {
+                nvgStrokeColor(vg, nvgRGBAf(dark ? 1.0f : 0.20f, dark ? 1.0f : 0.25f, dark ? 1.0f : 0.35f, has_q ? 0.35f : 0.18f));
+            }
+            nvgStrokeWidth(vg, (sr_lps && sr_lps->has_border_width) ? sr_lps->border_width : 1.0f);
             nvgStroke(vg);
 
             float mx = (float)(g.search_x + 18.0);
@@ -1464,6 +1523,7 @@ void launchpad_begin(aurade_launchpad_t *lp) {
     lp->file_count = 0;
     pthread_mutex_unlock(&lp->file_lock);
 
+    if (lp->server) server_check_apps_changed(lp->server);
     filter_items(lp);
     launchpad_setup_scene(lp);
     launchpad_update_folder_scene(lp);
@@ -1501,7 +1561,15 @@ void launchpad_update_progress(aurade_launchpad_t *lp, double progress) {
     }
     lp_geom_t g;
     lp_compute_geom(lp, &g);
-    double scale = g.window_mode ? (0.92 + 0.08 * e) : (1.06 - 0.06 * e);
+    const style_rule_t *sr_lp = lp->server ? styles_get(lp->server->styles, "launchpad", STYLE_STATE_NORMAL) : NULL;
+    bool css_anim = sr_lp && (sr_lp->has_translate_y || sr_lp->has_translate_x || sr_lp->has_scale);
+    double s0 = (css_anim && sr_lp->has_scale) ? sr_lp->anim_scale : (g.window_mode ? 0.92 : 1.06);
+    if (s0 < 0.1) s0 = 0.1;
+    double scale = s0 + (1.0 - s0) * e;
+    double tx = (css_anim && sr_lp->has_translate_x) ? (sr_lp->anim_tx * (1.0 - e)) : 0.0;
+    double ty = (css_anim && sr_lp->has_translate_y) ? (sr_lp->anim_ty * (1.0 - e)) : 0.0;
+    bool bottom_anchor = g.window_mode && css_anim && sr_lp->has_translate_y && sr_lp->anim_ty > 0.0;
+
     double cx = g.window_mode ? (g.win_x + g.win_w * 0.5) : (sw * 0.5);
     double cy = g.window_mode ? (g.win_y + g.win_h * 0.5) : (sh * 0.5);
 
@@ -1512,11 +1580,13 @@ void launchpad_update_progress(aurade_launchpad_t *lp, double progress) {
         int dh = (int)lround(bh * scale);
         if (dw < 1) dw = 1;
         if (dh < 1) dh = 1;
+        double nx = cx - dw * 0.5 + tx;
+        double ny = bottom_anchor ? (g.win_y + g.win_h + 16.0 - dh + ty) : (cy - dh * 0.5 + ty);
         wlr_scene_buffer_set_dest_size(lp->fg_scene_buffer, dw, dh);
         wlr_scene_buffer_set_opacity(lp->fg_scene_buffer, (float)e);
         wlr_scene_node_set_position(&lp->fg_scene_buffer->node,
-                                    (int)lround(cx - dw * 0.5),
-                                    (int)lround(cy - dh * 0.5));
+                                    (int)lround(nx),
+                                    (int)lround(ny));
     }
     if (lp->win_blur_node) {
         glass_element_t glp = lp->server ? lp->server->config.glass_launchpad : (glass_element_t){ 0.85, 1.0, false };
@@ -1525,11 +1595,13 @@ void launchpad_update_progress(aurade_launchpad_t *lp, double progress) {
             int bdh = (int)lround(g.win_h * scale);
             if (bdw < 1) bdw = 1;
             if (bdh < 1) bdh = 1;
+            double bnx = cx - bdw * 0.5 + tx;
+            double bny = bottom_anchor ? (g.win_y + g.win_h - bdh + ty) : (cy - bdh * 0.5 + ty);
             wlr_scene_blur_set_size(lp->win_blur_node, bdw, bdh);
             wlr_scene_blur_set_alpha(lp->win_blur_node, 1.0f);
             wlr_scene_node_set_position(&lp->win_blur_node->node,
-                                        (int)lround(cx - bdw * 0.5),
-                                        (int)lround(cy - bdh * 0.5));
+                                        (int)lround(bnx),
+                                        (int)lround(bny));
             wlr_scene_node_set_enabled(&lp->win_blur_node->node, true);
         } else if (!g.window_mode && glp.blur > 0.01 && e > 0.05) {
             wlr_scene_blur_set_size(lp->win_blur_node, sw, sh);

@@ -811,7 +811,8 @@ void view_anim_settle(aurade_view_t *view) {
     view->anim_type = VIEW_ANIM_NONE;
     if (!view->scene_tree) return;
 
-    if (!view->fullscreen && view->y < TOPBAR_HEIGHT) view->y = TOPBAR_HEIGHT;
+    int top_res = topbar_reserved_top(view->server->topbar);
+    if (!view->fullscreen && view->y < top_res) view->y = top_res;
 
     if (prev == VIEW_ANIM_MINIMIZE) {
         view->minimized = true;
@@ -1025,7 +1026,8 @@ void server_tick_view_animations(aurade_server_t *server, double dt) {
 
                 if (cur_w < 50.0) cur_w = 50.0;
                 if (cur_h < 50.0) cur_h = 50.0;
-                if (!view->fullscreen && cur_y < TOPBAR_HEIGHT) cur_y = TOPBAR_HEIGHT;
+                int top_res = topbar_reserved_top(view->server->topbar);
+                if (!view->fullscreen && cur_y < top_res) cur_y = top_res;
 
                 int cur_base_w = view->width > 0 ? view->width : 1;
                 int cur_base_h = view->height > 0 ? view->height : 1;
@@ -1221,7 +1223,8 @@ static void view_apply_geometry(aurade_view_t *view) {
     // assert inside wlr_xdg_toplevel_set_size.
     if (view->width < 240) view->width = 240;
     if (view->height < 180) view->height = 180;
-    if (!view->fullscreen && view->y < TOPBAR_HEIGHT) view->y = TOPBAR_HEIGHT;
+    int top_res = topbar_reserved_top(view->server->topbar);
+    if (!view->fullscreen && view->y < top_res) view->y = top_res;
     if (view->scene_tree) {
         wlr_scene_node_set_position(&view->scene_tree->node, view->x, view->y);
         view_update_workspace_clip(view);
@@ -1316,11 +1319,8 @@ void workspace_relayout_tiling(aurade_server_t *server, int workspace) {
 
     int screen_w = server->screen_width > 0 ? server->screen_width : 1920;
     int screen_h = server->screen_height > 0 ? server->screen_height : 1080;
-    int top_margin = TOPBAR_HEIGHT;
-    bool hide_dock = server->config.dock_autohide ||
-                     server->config.dock_intellihide ||
-                     !server->config.dock_enabled;
-    int bottom_margin = hide_dock ? 0 : 96;
+    int top_margin = topbar_reserved_top(server->topbar);
+    int bottom_margin = dock_reserved_bottom(server->dock);
 
     int gap = server->config.tiling_gap;
     if (gap < 0) gap = 0;
@@ -1441,10 +1441,7 @@ void server_untile_all_workspaces(aurade_server_t *server) {
     if (!server) return;
     int screen_w = server->screen_width > 0 ? server->screen_width : 1920;
     int screen_h = server->screen_height > 0 ? server->screen_height : 1080;
-    bool hide_dock = server->config.dock_autohide ||
-                     server->config.dock_intellihide ||
-                     !server->config.dock_enabled;
-    int bottom_margin = hide_dock ? 0 : 96;
+    int bottom_margin = dock_reserved_bottom(server->dock);
 
     aurade_view_t *v;
     wl_list_for_each(v, &server->views, link) {
@@ -1452,6 +1449,7 @@ void server_untile_all_workspaces(aurade_server_t *server) {
         v->is_tiled = false;
         if (v->maximized || v->fullscreen) continue;
 
+        int top_margin = topbar_reserved_top(server->topbar);
         int old_x = v->x, old_y = v->y, old_w = v->width, old_h = v->height;
         int tx = v->float_x;
         int ty = v->float_y;
@@ -1461,9 +1459,9 @@ void server_untile_all_workspaces(aurade_server_t *server) {
             tw = 800;
             th = 550;
             tx = (screen_w - tw) / 2;
-            ty = TOPBAR_HEIGHT + ((screen_h - TOPBAR_HEIGHT - bottom_margin) - th) / 2;
+            ty = top_margin + ((screen_h - top_margin - bottom_margin) - th) / 2;
         }
-        if (ty < TOPBAR_HEIGHT) ty = TOPBAR_HEIGHT;
+        if (ty < top_margin) ty = top_margin;
 
         v->x = tx;
         v->y = ty;
@@ -1508,10 +1506,8 @@ void view_toggle_floating(aurade_view_t *view) {
         view->is_tiled = false;
         int screen_w = server->screen_width > 0 ? server->screen_width : 1920;
         int screen_h = server->screen_height > 0 ? server->screen_height : 1080;
-        bool hide_dock = server->config.dock_autohide ||
-                         server->config.dock_intellihide ||
-                         !server->config.dock_enabled;
-        int bottom_margin = hide_dock ? 0 : 96;
+        int top_margin = topbar_reserved_top(server->topbar);
+        int bottom_margin = dock_reserved_bottom(server->dock);
 
         int old_x = view->x, old_y = view->y, old_w = view->width, old_h = view->height;
         int tx = view->float_x;
@@ -1522,9 +1518,9 @@ void view_toggle_floating(aurade_view_t *view) {
             tw = 800;
             th = 550;
             tx = (screen_w - tw) / 2;
-            ty = TOPBAR_HEIGHT + ((screen_h - TOPBAR_HEIGHT - bottom_margin) - th) / 2;
+            ty = top_margin + ((screen_h - top_margin - bottom_margin) - th) / 2;
         }
-        if (ty < TOPBAR_HEIGHT) ty = TOPBAR_HEIGHT;
+        if (ty < top_margin) ty = top_margin;
 
         view->x = tx;
         view->y = ty;
@@ -1574,11 +1570,8 @@ void view_tile(aurade_view_t *view, bool left_half) {
     if (!view) return;
     int screen_w = view->server->screen_width > 0 ? view->server->screen_width : 1920;
     int screen_h = view->server->screen_height > 0 ? view->server->screen_height : 1080;
-    int top_margin = TOPBAR_HEIGHT;
-    bool hide_dock = view->server->config.dock_autohide ||
-                     view->server->config.dock_intellihide ||
-                     !view->server->config.dock_enabled;
-    int bottom_margin = hide_dock ? 0 : 96;
+    int top_margin = topbar_reserved_top(view->server->topbar);
+    int bottom_margin = dock_reserved_bottom(view->server->dock);
 
     int old_x = view->x;
     int old_y = view->y;
@@ -1636,10 +1629,7 @@ void view_toggle_maximize(aurade_view_t *view) {
     struct aurade_server *server = view->server;
     int screen_w = server->screen_width > 0 ? server->screen_width : 1920;
     int screen_h = server->screen_height > 0 ? server->screen_height : 1080;
-    bool hide_dock = server->config.dock_autohide ||
-                     server->config.dock_intellihide ||
-                     !server->config.dock_enabled;
-    int bottom_margin = hide_dock ? 0 : 96;
+    int bottom_margin = dock_reserved_bottom(server->dock);
 
     int old_x = view->x;
     int old_y = view->y;
@@ -1662,21 +1652,23 @@ void view_toggle_maximize(aurade_view_t *view) {
             workspace_relayout_tiling(server, view->workspace);
             return;
         }
+        int top_res = topbar_reserved_top(server->topbar);
         if (view->prev_w >= 240 && view->prev_h >= 180) {
             target_x = view->prev_x;
             target_y = view->prev_y;
             target_w = view->prev_w;
             target_h = view->prev_h;
-            if (target_y < TOPBAR_HEIGHT) target_y = TOPBAR_HEIGHT;
+            if (target_y < top_res) target_y = top_res;
         } else {
             // The view was maximized before its first configure, so there is
             // no real previous geometry to restore. Use a centered window.
             target_w = screen_w * 3 / 4;
-            target_h = (screen_h - TOPBAR_HEIGHT - bottom_margin) * 3 / 4;
+            target_h = (screen_h - top_res - bottom_margin) * 3 / 4;
             target_x = (screen_w - target_w) / 2;
-            target_y = TOPBAR_HEIGHT + ((screen_h - bottom_margin - TOPBAR_HEIGHT) - target_h) / 2;
+            target_y = top_res + ((screen_h - bottom_margin - top_res) - target_h) / 2;
         }
     } else {
+        int top_res = topbar_reserved_top(server->topbar);
         view->prev_x = view->x;
         view->prev_y = view->y;
         view->prev_w = view->width;
@@ -1686,9 +1678,9 @@ void view_toggle_maximize(aurade_view_t *view) {
 
         // fluid windows maximise below the menu bar and above the Dock.
         target_x = 0;
-        target_y = TOPBAR_HEIGHT;
+        target_y = top_res;
         target_w = screen_w;
-        target_h = screen_h - TOPBAR_HEIGHT - bottom_margin;
+        target_h = screen_h - top_res - bottom_margin;
     }
 
     view->x = target_x;
@@ -1744,10 +1736,7 @@ void view_set_fullscreen(aurade_view_t *view, bool fullscreen) {
     struct aurade_server *server = view->server;
     int screen_w = server->screen_width > 0 ? server->screen_width : 1920;
     int screen_h = server->screen_height > 0 ? server->screen_height : 1080;
-    bool hide_dock = server->config.dock_autohide ||
-                     server->config.dock_intellihide ||
-                     !server->config.dock_enabled;
-    int bottom_margin = hide_dock ? 0 : 96;
+    int bottom_margin = dock_reserved_bottom(server->dock);
 
     if (fullscreen) {
         view->pre_fullscreen_maximized = view->maximized;
@@ -2254,11 +2243,8 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
         // Center window in available screen area (between topbar and dock)
         int screen_w = view->server->screen_width > 0 ? view->server->screen_width : 1920;
         int screen_h = view->server->screen_height > 0 ? view->server->screen_height : 1080;
-        int top_margin = TOPBAR_HEIGHT;
-        bool hide_dock = view->server->config.dock_autohide ||
-                         view->server->config.dock_intellihide ||
-                         !view->server->config.dock_enabled;
-        int bottom_margin = hide_dock ? 0 : 96;
+        int top_margin = topbar_reserved_top(view->server->topbar);
+        int bottom_margin = dock_reserved_bottom(view->server->dock);
 
         int avail_w = screen_w;
         int avail_h = screen_h - top_margin - bottom_margin;
@@ -2285,7 +2271,8 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
         }
     }
 
-    if (!view->fullscreen && view->y < TOPBAR_HEIGHT) view->y = TOPBAR_HEIGHT;
+    int top_res = topbar_reserved_top(view->server->topbar);
+    if (!view->fullscreen && view->y < top_res) view->y = top_res;
 
     wlr_scene_node_set_position(&view->scene_tree->node, view->x, view->y);
     view_focus(view);

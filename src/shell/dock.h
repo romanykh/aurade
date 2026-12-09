@@ -107,6 +107,7 @@ bool dock_handle_press(aurade_dock_t *dock, double x, double y);
 bool dock_handle_release(aurade_dock_t *dock, double x, double y);
 bool dock_handle_click(aurade_dock_t *dock, double x, double y);
 bool dock_pointer_owns(aurade_dock_t *dock, double x, double y);
+int dock_reserved_bottom(const aurade_dock_t *dock);
 void dock_update_running_state(aurade_dock_t *dock);
 void dock_refresh(aurade_server_t *server);
 void dock_render(aurade_dock_t *dock);

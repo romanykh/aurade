@@ -685,19 +685,28 @@ static void cb_update_geom(aurade_clipboard_menu_t *cb) {
     int sw = cb->screen_width > 0 ? cb->screen_width : 1920;
     int sh = cb->screen_height > 0 ? cb->screen_height : 1080;
 
-    cb->panel_w = CB_PANEL_W;
+    const style_rule_t *sr_cb = cb->server ? styles_get(cb->server->styles, "clipboard", STYLE_STATE_NORMAL) : NULL;
+    cb->panel_w = (sr_cb && sr_cb->has_width) ? (int)roundf(sr_cb->width) : CB_PANEL_W;
     if (cb->panel_w > sw - 24) cb->panel_w = sw - 24;
     if (cb->panel_w < 260) cb->panel_w = 260;
 
-    cb->panel_h = CB_PANEL_H;
+    cb->panel_h = (sr_cb && sr_cb->has_height) ? (int)roundf(sr_cb->height) : CB_PANEL_H;
     if (cb->panel_h > sh - TOPBAR_HEIGHT - 36) cb->panel_h = sh - TOPBAR_HEIGHT - 36;
     if (cb->panel_h < 260) cb->panel_h = 260;
 
-    cb->panel_x = sw - cb->panel_w - 20;
-    if (cb->panel_x < 12) cb->panel_x = 12;
+    if (!cb->custom_pos) {
+        cb->panel_x = sw - cb->panel_w - 20;
+        cb->panel_y = (sh - cb->panel_h) / 2;
+    }
 
-    cb->panel_y = (sh - cb->panel_h) / 2;
-    if (cb->panel_y < TOPBAR_HEIGHT + 12) cb->panel_y = TOPBAR_HEIGHT + 12;
+    int max_x = sw - cb->panel_w - 8;
+    int max_y = sh - cb->panel_h - 8;
+    if (max_x < 8) max_x = 8;
+    if (max_y < TOPBAR_HEIGHT + 6) max_y = TOPBAR_HEIGHT + 6;
+    if (cb->panel_x < 8) cb->panel_x = 8;
+    if (cb->panel_x > max_x) cb->panel_x = max_x;
+    if (cb->panel_y < TOPBAR_HEIGHT + 6) cb->panel_y = TOPBAR_HEIGHT + 6;
+    if (cb->panel_y > max_y) cb->panel_y = max_y;
 }
 
 static double cb_list_viewport_h(const aurade_clipboard_menu_t *cb) {
@@ -1011,11 +1020,12 @@ static void cb_render(aurade_clipboard_menu_t *cb) {
     NVGcontext *vg = nvg_buffer_begin(cb->nvg_buf);
     if (!vg) return;
 
+    const style_rule_t *sr_cb = cb->server ? styles_get(cb->server->styles, "clipboard", STYLE_STATE_NORMAL) : NULL;
     float fx = (float)CB_SHADOW_PAD;
     float fy = (float)CB_SHADOW_PAD;
     float fw = (float)cb->panel_w;
     float fh = (float)cb->panel_h;
-    float fr = CB_CORNER_R;
+    float fr = (sr_cb && sr_cb->has_border_radius) ? sr_cb->border_radius : CB_CORNER_R;
     float fop = (float)go.opacity;
     if (fop < 0.72f) fop = 0.72f;
     if (fop > 1.0f) fop = 1.0f;
@@ -1025,7 +1035,24 @@ static void cb_render(aurade_clipboard_menu_t *cb) {
 
     nvg_draw_drop_shadow(vg, fx, fy + 2.0f, fw, fh, fr, 16.0f, 0.44f);
 
-    if (liquid) {
+    if (sr_cb && (sr_cb->has_bg || sr_cb->has_bg_grad)) {
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, fx, fy, fw, fh, fr);
+        if (sr_cb->has_bg_grad) {
+            nvgFillPaint(vg, nvgLinearGradient(vg, fx, fy, fx, fy + fh,
+                                               nvgRGBAf(sr_cb->bg_grad_start.r, sr_cb->bg_grad_start.g,
+                                                        sr_cb->bg_grad_start.b, sr_cb->bg_grad_start.a),
+                                               nvgRGBAf(sr_cb->bg_grad_end.r, sr_cb->bg_grad_end.g,
+                                                        sr_cb->bg_grad_end.b, sr_cb->bg_grad_end.a)));
+        } else {
+            nvgFillColor(vg, nvgRGBAf(sr_cb->bg.r, sr_cb->bg.g, sr_cb->bg.b, sr_cb->bg.a));
+        }
+        nvgFill(vg);
+        style_color_t bc = sr_cb->has_border_color ? sr_cb->border_color : (style_color_t){1, 1, 1, 0.18f};
+        nvgStrokeColor(vg, nvgRGBAf(bc.r, bc.g, bc.b, bc.a));
+        nvgStrokeWidth(vg, sr_cb->has_border_width ? sr_cb->border_width : 1.0f);
+        nvgStroke(vg);
+    } else if (liquid) {
         nvgBeginPath(vg);
         nvgRoundedRect(vg, fx, fy, fw, fh, fr);
         nvgFillPaint(vg, nvgLinearGradient(vg, fx, fy, fx, fy + fh,
@@ -1283,7 +1310,7 @@ bool clipboard_menu_is_kb_focused(const aurade_clipboard_menu_t *cb) {
 }
 
 bool clipboard_menu_is_dragging(const aurade_clipboard_menu_t *cb) {
-    return cb && (cb->drag_pending || cb->dragging);
+    return cb && (cb->drag_pending || cb->dragging || cb->panel_dragging);
 }
 
 void clipboard_menu_set_kb_focused(aurade_clipboard_menu_t *cb, bool focused) {
@@ -1307,19 +1334,20 @@ void clipboard_menu_open(aurade_clipboard_menu_t *cb) {
     cb->copied_idx = -1;
     if (cb->selected >= cb->count) cb->selected = 0;
 
-    // Window-style pop-in spring animation (matches VIEW_ANIM_MAP)
+    // Window-style pop-in spring animation (tunable via clipboard.css)
+    const style_rule_t *sr_cb = cb->server ? styles_get(cb->server->styles, "clipboard", STYLE_STATE_NORMAL) : NULL;
     spring_config_t open_cfg = {
         .mass = 1.0,
-        .stiffness = 380.0,
-        .damping = 0.86,
+        .stiffness = (sr_cb && sr_cb->has_spring_stiffness) ? sr_cb->spring_stiffness : 380.0,
+        .damping = (sr_cb && sr_cb->has_spring_damping) ? sr_cb->spring_damping : 0.86,
         .velocity_threshold = 0.005,
         .position_threshold = 0.001,
     };
     spring_simulation_start(&cb->anim_spring, &open_cfg, 0.0, 1.0, 0.0);
     cb->anim_mode = CB_ANIM_OPEN;
-    cb->anim_scale = 0.78;
+    cb->anim_scale = (sr_cb && sr_cb->has_scale) ? sr_cb->anim_scale : 0.78;
     cb->anim_opacity = 0.0;
-    cb->anim_y_offset = 16.0;
+    cb->anim_y_offset = (sr_cb && sr_cb->has_translate_y) ? sr_cb->anim_ty : 16.0;
 
     cb_render(cb);
     if (cb->server) schedule_all_outputs(cb->server);
@@ -1327,6 +1355,7 @@ void clipboard_menu_open(aurade_clipboard_menu_t *cb) {
 
 void clipboard_menu_cancel_drag(aurade_clipboard_menu_t *cb) {
     if (!cb) return;
+    cb->panel_dragging = false;
     cb_dnd_leave(cb);
     if (cb->drag_scene) wlr_scene_node_set_enabled(&cb->drag_scene->node, false);
     if (!cb->dragging && !cb->drag_pending) return;
@@ -1345,10 +1374,11 @@ void clipboard_menu_close(aurade_clipboard_menu_t *cb) {
     cb->drag_hover = false;
     cb->copied_idx = -1;
 
-    // Window-style shrink & fade-out animation (matches close_anims)
+    // Window-style shrink & fade-out animation (tunable via clipboard.css)
+    const style_rule_t *sr_cb = cb->server ? styles_get(cb->server->styles, "clipboard", STYLE_STATE_NORMAL) : NULL;
     cb->anim_mode = CB_ANIM_CLOSE;
     cb->anim_elapsed = 0.0;
-    cb->anim_duration = 0.20;
+    cb->anim_duration = (sr_cb && sr_cb->has_duration) ? sr_cb->duration_sec : 0.20;
     cb->anim_scale = 1.0;
     cb->anim_opacity = 1.0;
     cb->anim_y_offset = 0.0;
@@ -1480,6 +1510,28 @@ static void cb_hit_test(const aurade_clipboard_menu_t *cb, double lx, double ly,
 void clipboard_menu_handle_motion(aurade_clipboard_menu_t *cb, double lx, double ly) {
     if (!cb || !cb->open) return;
 
+    if (cb->panel_dragging) {
+        int sw = cb->screen_width > 0 ? cb->screen_width : 1920;
+        int sh = cb->screen_height > 0 ? cb->screen_height : 1080;
+        int nx = (int)lround(lx - cb->panel_drag_off_x);
+        int ny = (int)lround(ly - cb->panel_drag_off_y);
+        int max_x = sw - cb->panel_w - 8;
+        int max_y = sh - cb->panel_h - 8;
+        if (max_x < 8) max_x = 8;
+        if (max_y < TOPBAR_HEIGHT + 6) max_y = TOPBAR_HEIGHT + 6;
+        if (nx < 8) nx = 8;
+        if (nx > max_x) nx = max_x;
+        if (ny < TOPBAR_HEIGHT + 6) ny = TOPBAR_HEIGHT + 6;
+        if (ny > max_y) ny = max_y;
+        if (nx != cb->panel_x || ny != cb->panel_y) {
+            cb->panel_x = nx;
+            cb->panel_y = ny;
+            cb_apply_anim_transform(cb);
+            if (cb->server) schedule_all_outputs(cb->server);
+        }
+        return;
+    }
+
     if (cb->drag_pending || cb->dragging) {
         if (cb->drag_pending && hypot(lx - cb->drag_start_x, ly - cb->drag_start_y) >= 6.0) {
             cb->drag_pending = false;
@@ -1595,6 +1647,16 @@ void clipboard_menu_handle_press(aurade_clipboard_menu_t *cb, double lx, double 
         if (cb->server) schedule_all_outputs(cb->server);
         return;
     }
+
+    double ry = ly - (double)cb->panel_y;
+    if (ry >= 0.0 && ry <= (double)CB_HEADER_H) {
+        cb->panel_dragging = true;
+        cb->custom_pos = true;
+        cb->panel_drag_off_x = lx - (double)cb->panel_x;
+        cb->panel_drag_off_y = ly - (double)cb->panel_y;
+        cb->kb_focused = true;
+        return;
+    }
     if (item >= 0 && item < cb->count) {
         if (del) {
             cb_remove_item(cb, item);
@@ -1620,6 +1682,10 @@ void clipboard_menu_handle_press(aurade_clipboard_menu_t *cb, double lx, double 
 void clipboard_menu_handle_release(aurade_clipboard_menu_t *cb, double lx, double ly,
                                    struct wlr_surface *surface, double sx, double sy) {
     if (!cb) return;
+    if (cb->panel_dragging) {
+        cb->panel_dragging = false;
+        return;
+    }
     if (!cb->drag_pending && !cb->dragging) return;
 
     int idx = cb->drag_idx;

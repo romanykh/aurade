@@ -201,7 +201,27 @@ void osd_render(aurade_osd_t *osd) {
     double py = OSD_PAD_Y;
     double pw = OSD_PILL_W;
     double ph = OSD_PILL_H;
-    double pr = OSD_CORNER;
+    const style_rule_t *sr_osd = osd->server ? styles_get(osd->server->styles, "osd", STYLE_STATE_NORMAL) : NULL;
+    double pr = (sr_osd && sr_osd->has_border_radius) ? (double)sr_osd->border_radius : OSD_CORNER;
+
+    if (osd->scene_buffer && sr_osd && (sr_osd->has_position || sr_osd->has_margin_bottom || sr_osd->has_margin_top)) {
+        int sw = osd->screen_width > 0 ? osd->screen_width : 1920;
+        int sh = osd->screen_height > 0 ? osd->screen_height : 1080;
+        int sx = (sw - OSD_BUFFER_W) / 2;
+        int sy = sh - OSD_BUFFER_H - (int)roundf(sr_osd->has_margin_bottom ? sr_osd->margin_bottom : 86.0f);
+        if (sr_osd->has_position) {
+            if (sr_osd->position == STYLE_POS_TOP) {
+                sy = 28 + (int)roundf(sr_osd->has_margin_top ? sr_osd->margin_top : 18.0f);
+            } else if (sr_osd->position == STYLE_POS_CENTER) {
+                sy = (sh - OSD_BUFFER_H) / 2;
+            }
+        }
+        wlr_scene_node_set_position(&osd->scene_buffer->node, sx, sy);
+        if (osd->blur_node) {
+            wlr_scene_node_set_position(&osd->blur_node->node, sx + (int)OSD_PAD_X, sy + (int)OSD_PAD_Y);
+            wlr_scene_blur_set_corner_radius(osd->blur_node, (int)lround(pr));
+        }
+    }
 
     if (osd->nvg_buf && nvg_renderer_available()) {
         NVGcontext *vg = nvg_buffer_begin(osd->nvg_buf);
@@ -209,7 +229,24 @@ void osd_render(aurade_osd_t *osd) {
             float fx = (float)px, fy = (float)py, fw = (float)pw, fh = (float)ph, fr = (float)pr;
             float fa = (float)a, fop = (float)(a * go.opacity);
 
-            if (liquid) {
+            if (sr_osd && (sr_osd->has_bg || sr_osd->has_bg_grad)) {
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, fx, fy, fw, fh, fr);
+                if (sr_osd->has_bg_grad) {
+                    nvgFillPaint(vg, nvgLinearGradient(vg, fx, fy, fx, fy + fh,
+                                                       nvgRGBAf(sr_osd->bg_grad_start.r, sr_osd->bg_grad_start.g,
+                                                                sr_osd->bg_grad_start.b, sr_osd->bg_grad_start.a * fa),
+                                                       nvgRGBAf(sr_osd->bg_grad_end.r, sr_osd->bg_grad_end.g,
+                                                                sr_osd->bg_grad_end.b, sr_osd->bg_grad_end.a * fa)));
+                } else {
+                    nvgFillColor(vg, nvgRGBAf(sr_osd->bg.r, sr_osd->bg.g, sr_osd->bg.b, sr_osd->bg.a * fa));
+                }
+                nvgFill(vg);
+                style_color_t bc = sr_osd->has_border_color ? sr_osd->border_color : (style_color_t){1, 1, 1, 0.20f};
+                nvgStrokeColor(vg, nvgRGBAf(bc.r, bc.g, bc.b, bc.a * fa));
+                nvgStrokeWidth(vg, sr_osd->has_border_width ? sr_osd->border_width : 1.0f);
+                nvgStroke(vg);
+            } else if (liquid) {
                 nvgBeginPath(vg);
                 nvgRoundedRect(vg, fx, fy, fw, fh, fr);
                 nvgFillPaint(vg, nvgLinearGradient(vg, fx, fy, fx, fy + fh,

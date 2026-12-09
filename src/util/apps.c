@@ -59,8 +59,10 @@ static aura_image_t *search_icon_name(const char *name) {
 
     const char *home = getenv("HOME");
     char user_local_icons[512] = {0};
+    char user_flatpak_icons[512] = {0};
     if (home) {
         snprintf(user_local_icons, sizeof(user_local_icons), "%s/.local/share/icons", home);
+        snprintf(user_flatpak_icons, sizeof(user_flatpak_icons), "%s/.local/share/flatpak/exports/share/icons", home);
     }
 
     // High-priority icon directories (WhiteSur active fluid theme, Papirus, hicolor, Adwaita, pixmaps)
@@ -83,6 +85,8 @@ static aura_image_t *search_icon_name(const char *name) {
         "/usr/share/icons/Papirus/48x48/apps",
 
         // Hicolor (standard Freedesktop system repository)
+        "/usr/local/share/icons/hicolor/scalable/apps",
+        "/usr/local/share/icons/hicolor/256x256/apps",
         "/usr/share/icons/hicolor/scalable/apps",
         "/usr/share/icons/hicolor/512x512/apps",
         "/usr/share/icons/hicolor/256x256/apps",
@@ -124,6 +128,9 @@ static aura_image_t *search_icon_name(const char *name) {
                 snprintf(full_path, sizeof(full_path), "%s/hicolor/%s/%s", user_local_icons, hicolor_subdirs[k], name);
                 aura_image_t *s = try_file(full_path);
                 if (s) return s;
+                snprintf(full_path, sizeof(full_path), "%s/hicolor/%s/%s", user_flatpak_icons, hicolor_subdirs[k], name);
+                s = try_file(full_path);
+                if (s) return s;
             }
         }
     }
@@ -140,16 +147,19 @@ static aura_image_t *search_icon_name(const char *name) {
     }
 
     if (home && user_local_icons[0]) {
-        for (size_t k = 0; k < sizeof(hicolor_subdirs) / sizeof(hicolor_subdirs[0]); k++) {
-            snprintf(full_path, sizeof(full_path), "%s/hicolor/%s/%s.png", user_local_icons, hicolor_subdirs[k], name);
-            aura_image_t *s = try_file(full_path);
-            if (s) return s;
-            snprintf(full_path, sizeof(full_path), "%s/hicolor/%s/%s.svg", user_local_icons, hicolor_subdirs[k], name);
-            s = try_file(full_path);
-            if (s) return s;
-            snprintf(full_path, sizeof(full_path), "%s/hicolor/%s/%s", user_local_icons, hicolor_subdirs[k], name);
-            s = try_file(full_path);
-            if (s) return s;
+        const char *user_roots[2] = { user_local_icons, user_flatpak_icons };
+        for (int r = 0; r < 2; r++) {
+            for (size_t k = 0; k < sizeof(hicolor_subdirs) / sizeof(hicolor_subdirs[0]); k++) {
+                snprintf(full_path, sizeof(full_path), "%s/hicolor/%s/%s.png", user_roots[r], hicolor_subdirs[k], name);
+                aura_image_t *s = try_file(full_path);
+                if (s) return s;
+                snprintf(full_path, sizeof(full_path), "%s/hicolor/%s/%s.svg", user_roots[r], hicolor_subdirs[k], name);
+                s = try_file(full_path);
+                if (s) return s;
+                snprintf(full_path, sizeof(full_path), "%s/hicolor/%s/%s", user_roots[r], hicolor_subdirs[k], name);
+                s = try_file(full_path);
+                if (s) return s;
+            }
         }
     }
 
@@ -313,6 +323,7 @@ desktop_apps_t *apps_scanner_load(void) {
     if (!list) return NULL;
 
     char user_app_dir[512] = {0};
+    char user_flatpak_dir[512] = {0};
     char wine_programs_dir[512] = {0};
 
     const char *home = getenv("HOME");
@@ -323,6 +334,7 @@ desktop_apps_t *apps_scanner_load(void) {
 
     if (home) {
         snprintf(user_app_dir, sizeof(user_app_dir), "%s/.local/share/applications", home);
+        snprintf(user_flatpak_dir, sizeof(user_flatpak_dir), "%s/.local/share/flatpak/exports/share/applications", home);
         snprintf(wine_programs_dir, sizeof(wine_programs_dir), "%s/.local/share/applications/wine/Programs", home);
     }
 
@@ -330,6 +342,9 @@ desktop_apps_t *apps_scanner_load(void) {
     scan_desktop_dir(list, "/usr/local/share/applications", false, 0);
     scan_desktop_dir(list, "/var/lib/flatpak/exports/share/applications", false, 0);
 
+    if (user_flatpak_dir[0]) {
+        scan_desktop_dir(list, user_flatpak_dir, false, 0);
+    }
     if (user_app_dir[0]) {
         scan_desktop_dir(list, user_app_dir, false, 0);
     }
