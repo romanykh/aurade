@@ -5651,6 +5651,23 @@ if (server.styles_inotify_fd >= 0 && server.styles && server.styles->dir[0]) {
     // Sync session environment with D-Bus (portable for all init systems: OpenRC, runit, systemd, s6)
     system("dbus-update-activation-environment --all 2>/dev/null &");
     system("if command -v systemctl >/dev/null 2>&1; then systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP QT_QPA_PLATFORMTHEME GTK_USE_PORTAL GSK_DEBUG 2>/dev/null & fi");
+    // Auto-start AuraDE's native Polkit Authentication Agent (single-instance via GtkApplication)
+    {
+        pid_t pk_pid = fork();
+        if (pk_pid == 0) {
+            setsid();
+            int devnull = open("/dev/null", O_RDWR);
+            if (devnull >= 0) {
+                dup2(devnull, STDIN_FILENO);
+                dup2(devnull, STDOUT_FILENO);
+                dup2(devnull, STDERR_FILENO);
+                if (devnull > 2) close(devnull);
+            }
+            execlp("aurade-polkit-agent", "aurade-polkit-agent", (char *)NULL);
+            execl("/usr/local/bin/aurade-polkit-agent", "aurade-polkit-agent", (char *)NULL);
+            _exit(127);
+        }
+    }
     printf("[AuraDE] Running on WAYLAND_DISPLAY=%s\n", socket_name);
     printf("[AuraDE] Gestures Active: Swipe Up (Mission Control), Down (Exposé), Horizontal (Spaces), Pinch In (Launchpad), Spread (Show Desktop)\n");
     fflush(stdout);

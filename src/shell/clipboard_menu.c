@@ -137,16 +137,36 @@ static void cb_write_all(int fd, const char *data, size_t len) {
  * Custom wlr_data_source to push selected item back into Wayland clipboard
  * ------------------------------------------------------------------------- */
 
+static void cb_stream_file_to_fd(const char *path, int fd) {
+    if (!path || !path[0]) return;
+    int in_fd = open(path, O_RDONLY);
+    if (in_fd < 0) return;
+    char buf[16384];
+    ssize_t n;
+    while ((n = read(in_fd, buf, sizeof(buf))) > 0) {
+        cb_write_all(fd, buf, (size_t)n);
+    }
+    close(in_fd);
+}
+
 typedef struct {
     struct wlr_data_source base;
     cb_item_kind_t kind;
     char *text;
     char *uri_list;
     char *gnome_files;
+    char *image_path;
+    char image_mime[32];
 } cb_data_source_t;
 
 static void cb_ds_send(struct wlr_data_source *source, const char *mime_type, int32_t fd) {
     cb_data_source_t *ds = wl_container_of(source, ds, base);
+    if (ds->image_path && ds->image_mime[0] && mime_type &&
+        strcmp(mime_type, ds->image_mime) == 0) {
+        cb_stream_file_to_fd(ds->image_path, fd);
+        close(fd);
+        return;
+    }
     const char *payload = ds->text;
     if (ds->kind == CB_ITEM_FILES && mime_type) {
         if (strcmp(mime_type, "text/uri-list") == 0) {
@@ -166,6 +186,7 @@ static void cb_ds_destroy(struct wlr_data_source *source) {
     free(ds->text);
     free(ds->uri_list);
     free(ds->gnome_files);
+    free(ds->image_path);
     free(ds);
 }
 
@@ -194,6 +215,11 @@ static void cb_copy_item_to_clipboard(aurade_clipboard_menu_t *cb, int idx) {
     if (it->kind == CB_ITEM_FILES && it->path_count > 0) {
         ds->uri_list = cb_build_uri_list(it->paths, it->path_count, false);
         ds->gnome_files = cb_build_uri_list(it->paths, it->path_count, true);
+        if (it->is_image && it->image_mime[0] && it->paths[0]) {
+            ds->image_path = strdup(it->paths[0]);
+            snprintf(ds->image_mime, sizeof(ds->image_mime), "%s", it->image_mime);
+            cb_ds_add_mime(&ds->base, ds->image_mime);
+        }
         cb_ds_add_mime(&ds->base, "text/uri-list");
         cb_ds_add_mime(&ds->base, "x-special/gnome-copied-files");
         cb_ds_add_mime(&ds->base, "text/plain;charset=utf-8");
@@ -218,6 +244,8 @@ typedef struct {
     char *text;
     char *uri_list;
     char *gnome_files;
+    char *image_path;
+    char image_mime[32];
 } cb_dnd_offer_data_t;
 
 static void cb_offer_accept(struct wl_client *c, struct wl_resource *r,
@@ -230,6 +258,12 @@ static void cb_offer_receive(struct wl_client *c, struct wl_resource *r,
     (void)c;
     cb_dnd_offer_data_t *d = wl_resource_get_user_data(r);
     if (d) {
+        if (d->image_path && d->image_mime[0] && mime &&
+            strcmp(mime, d->image_mime) == 0) {
+            cb_stream_file_to_fd(d->image_path, fd);
+            close(fd);
+            return;
+        }
         const char *payload = d->text;
         if (d->kind == CB_ITEM_FILES && mime) {
             if (strcmp(mime, "text/uri-list") == 0) {
@@ -273,6 +307,7 @@ static void cb_offer_res_destroy(struct wl_resource *r) {
     free(d->text);
     free(d->uri_list);
     free(d->gnome_files);
+    free(d->image_path);
     free(d);
 }
 
@@ -517,6 +552,8 @@ typedef struct {
     int fd;
     struct wl_event_source *src;
     bool is_uri_list;
+    bool is_image;
+    char image_mime[32];
     char *buf;
     size_t len;
     size_t cap;
@@ -569,11 +606,65 @@ static void cb_parse_uri_list_payload(aurade_clipboard_menu_t *cb, const char *d
     }
 }
 
+static void cb_save_and_add_image(aurade_clipboard_menu_t *cb, const char *data, size_t len, const char *mime) {
+    if (!cb || !data || len < 8 || !mime) return;
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) return;
+
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s/.cache", home);
+    mkdir(dir, 0755);
+    snprintf(dir, sizeof(dir), "%s/.cache/aurade", home);
+    mkdir(dir, 0755);
+    snprintf(dir, sizeof(dir), "%s/.cache/aurade/clipboard", home);
+    mkdir(dir, 0755);
+
+    const char *ext = "png";
+    if (strstr(mime, "jpeg") || strstr(mime, "jpg")) ext = "jpg";
+    else if (strstr(mime, "webp")) ext = "webp";
+
+    static unsigned img_seq = 0;
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    char path[640];
+    snprintf(path, sizeof(path), "%s/clip_%04d%02d%02d_%02d%02d%02d_%u.%s",
+             dir, tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+             tm.tm_hour, tm.tm_min, tm.tm_sec, ++img_seq, ext);
+
+    int out_fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (out_fd < 0) return;
+    cb_write_all(out_fd, data, len);
+    close(out_fd);
+
+    char *arr[1] = { path };
+    cb_add_files_array(cb, arr, 1);
+    if (cb->count > 0) {
+        cb->items[0].is_image = true;
+        snprintf(cb->items[0].image_mime, sizeof(cb->items[0].image_mime), "%s", mime);
+        snprintf(cb->items[0].title, sizeof(cb->items[0].title), "Image %02d:%02d", tm.tm_hour, tm.tm_min);
+        if (cb->open) {
+            cb_render(cb);
+            if (cb->server) schedule_all_outputs(cb->server);
+        }
+    }
+}
+
 static int cb_on_pipe_readable(int fd, uint32_t mask, void *data) {
     (void)mask;
     cb_pipe_read_t *pr = data;
+    size_t max_cap = pr->is_image ? (16 * 1024 * 1024) : CB_MAX_READ_BYTES;
 
-    while (pr->len + 1 < pr->cap) {
+    while (1) {
+        if (pr->len + 1 >= pr->cap) {
+            if (pr->cap >= max_cap) break;
+            size_t new_cap = pr->cap * 2;
+            if (new_cap > max_cap) new_cap = max_cap;
+            char *nb = realloc(pr->buf, new_cap);
+            if (!nb) break;
+            pr->buf = nb;
+            pr->cap = new_cap;
+        }
         ssize_t n = read(fd, pr->buf + pr->len, pr->cap - 1 - pr->len);
         if (n > 0) {
             pr->len += (size_t)n;
@@ -588,7 +679,9 @@ static int cb_on_pipe_readable(int fd, uint32_t mask, void *data) {
 
     pr->buf[pr->len] = '\0';
     if (pr->len > 0 && pr->cb) {
-        if (pr->is_uri_list) {
+        if (pr->is_image) {
+            cb_save_and_add_image(pr->cb, pr->buf, pr->len, pr->image_mime);
+        } else if (pr->is_uri_list) {
             cb_parse_uri_list_payload(pr->cb, pr->buf);
         } else {
             clipboard_menu_add_text(pr->cb, pr->buf);
@@ -615,6 +708,9 @@ const char *clipboard_menu_pick_drag_mime(struct wlr_data_source *source) {
     static const char *const preferred[] = {
         "text/uri-list",
         "x-special/gnome-copied-files",
+        "image/png",
+        "image/jpeg",
+        "image/webp",
         "text/plain;charset=utf-8",
         "UTF8_STRING",
         "text/plain",
@@ -649,7 +745,13 @@ void clipboard_menu_receive_data_source(aurade_clipboard_menu_t *cb,
     }
     pr->cb = cb;
     pr->fd = fds[0];
-    pr->cap = CB_MAX_READ_BYTES;
+    pr->is_image = (strncmp(mime, "image/", 6) == 0);
+    if (pr->is_image) {
+        snprintf(pr->image_mime, sizeof(pr->image_mime), "%s", mime);
+        pr->cap = 256 * 1024;
+    } else {
+        pr->cap = CB_MAX_READ_BYTES;
+    }
     pr->buf = malloc(pr->cap);
     if (!pr->buf) {
         free(pr);
@@ -1162,7 +1264,7 @@ static void cb_render(aurade_clipboard_menu_t *cb) {
         nvgScissor(vg, fx + 4.0f, ly, fw - 8.0f, lh);
 
         for (int i = 0; i < cb->count; i++) {
-            const cb_item_t *it = &cb->items[i];
+            cb_item_t *it = &cb->items[i];
             float ix = lx + (float)it->rx;
             float iy = ly + (float)(it->ry - cb->scroll_y);
             float iw = (float)it->rw;
@@ -1192,10 +1294,45 @@ static void cb_render(aurade_clipboard_menu_t *cb) {
                 nvgStroke(vg);
             }
 
-            if (it->kind == CB_ITEM_FILES) {
-                cb_draw_file_icon(vg, it, ix + iw * 0.5f, iy + 31.0f, acc_r, acc_g, acc_b);
-            } else {
-                cb_draw_text_icon(vg, ix + iw * 0.5f, iy + 31.0f);
+            bool drew_thumb = false;
+            if (it->kind == CB_ITEM_FILES && it->path_count == 1 && it->paths && it->paths[0] &&
+                (it->is_image || strcasecmp(it->ext, "PNG") == 0 ||
+                 strcasecmp(it->ext, "JPG") == 0 || strcasecmp(it->ext, "JPEG") == 0)) {
+                if (!it->thumb_tried) {
+                    it->thumb_tried = true;
+                    it->thumb_img = nvgCreateImage(vg, it->paths[0], 0);
+                }
+                if (it->thumb_img > 0) {
+                    int img_w = 0, img_h = 0;
+                    nvgImageSize(vg, it->thumb_img, &img_w, &img_h);
+                    if (img_w > 0 && img_h > 0) {
+                        float tw = iw - 16.0f;
+                        float th = 46.0f;
+                        float tx = ix + 8.0f;
+                        float ty = iy + 8.0f;
+                        float sc = fmaxf(tw / (float)img_w, th / (float)img_h);
+                        float dw = (float)img_w * sc;
+                        float dh = (float)img_h * sc;
+                        float ox = tx + (tw - dw) * 0.5f;
+                        float oy = ty + (th - dh) * 0.5f;
+                        NVGpaint pat = nvgImagePattern(vg, ox, oy, dw, dh, 0.0f, it->thumb_img, 1.0f);
+                        nvgBeginPath(vg);
+                        nvgRoundedRect(vg, tx, ty, tw, th, 7.0f);
+                        nvgFillPaint(vg, pat);
+                        nvgFill(vg);
+                        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.16f));
+                        nvgStrokeWidth(vg, 1.0f);
+                        nvgStroke(vg);
+                        drew_thumb = true;
+                    }
+                }
+            }
+            if (!drew_thumb) {
+                if (it->kind == CB_ITEM_FILES) {
+                    cb_draw_file_icon(vg, it, ix + iw * 0.5f, iy + 31.0f, acc_r, acc_g, acc_b);
+                } else {
+                    cb_draw_text_icon(vg, ix + iw * 0.5f, iy + 31.0f);
+                }
             }
 
             char short_name[128];
@@ -1594,11 +1731,18 @@ void clipboard_menu_update_dnd(aurade_clipboard_menu_t *cb, double lx, double ly
                         if (it->kind == CB_ITEM_FILES && it->path_count > 0) {
                             od->uri_list = cb_build_uri_list(it->paths, it->path_count, false);
                             od->gnome_files = cb_build_uri_list(it->paths, it->path_count, true);
+                            if (it->is_image && it->image_mime[0] && it->paths[0]) {
+                                od->image_path = strdup(it->paths[0]);
+                                snprintf(od->image_mime, sizeof(od->image_mime), "%s", it->image_mime);
+                            }
                         }
                         wl_resource_set_implementation(offer, &cb_offer_impl, od, cb_offer_res_destroy);
 
                         wl_data_device_send_data_offer(dd_res, offer);
                         if (it->kind == CB_ITEM_FILES) {
+                            if (od->image_path && od->image_mime[0]) {
+                                wl_data_offer_send_offer(offer, od->image_mime);
+                            }
                             wl_data_offer_send_offer(offer, "text/uri-list");
                             wl_data_offer_send_offer(offer, "x-special/gnome-copied-files");
                             wl_data_offer_send_offer(offer, "text/plain;charset=utf-8");

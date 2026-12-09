@@ -125,7 +125,7 @@ sudo pacman -S --needed gcc make pkgconf meson ninja git wlroots0.20 wayland \
                         libinput libdrm pixman libxcb xcb-util-wm pam \
                         gtk4 gtk4-layer-shell curl pipewire wireplumber \
                         networkmanager bluez bluez-utils brightnessctl \
-                        grim wl-clipboard wf-recorder
+                        polkit grim wl-clipboard wf-recorder
 ```
 
 ### Fedora (41+)
@@ -135,7 +135,7 @@ sudo dnf install gcc make pkgconf-pkg-config meson ninja-build git wlroots-devel
                  cairo-devel pango-devel json-c-devel libinput-devel libdrm-devel \
                  librsvg2-devel pixman-devel libxcb-devel xcb-util-wm-devel \
                  pam-devel gtk4-devel pipewire wireplumber NetworkManager bluez \
-                 brightnessctl
+                 brightnessctl polkit-devel
 ```
 
 ### Ubuntu / Debian (requires wlroots 0.20+)
@@ -145,7 +145,8 @@ sudo apt install build-essential pkg-config meson ninja-build git libwlroots-0.2
                  libpango1.0-dev libjson-c-dev libinput-dev libdrm-dev \
                  librsvg2-dev libpixman-1-dev libxcb1-dev libxcb-icccm4-dev \
                  libxcb-ewmh-dev libpam0g-dev libgtk-4-dev \
-                 pipewire wireplumber network-manager bluez brightnessctl
+                 pipewire wireplumber network-manager bluez brightnessctl \
+                 libpolkit-agent-1-dev
 ```
 
 ---

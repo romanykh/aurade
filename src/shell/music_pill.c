@@ -843,7 +843,9 @@ void music_pill_render_topbar_nvg(aurade_music_pill_t *pill, NVGcontext *vg, int
         return;
     }
 
-    double h = 21.0;
+    bool merged = (pill->server && pill->server->topbar && topbar_is_merged(pill->server->topbar));
+    double h = merged ? fmin((double)topbar_h - 14.0, 30.0) : 21.0;
+    if (h < 21.0) h = 21.0;
     double y = (topbar_h - h) / 2.0;
 
     char label[256];
@@ -861,6 +863,38 @@ void music_pill_render_topbar_nvg(aurade_music_pill_t *pill, NVGcontext *vg, int
     double icon_sz = 15.0, wave_w = 22.0, pad = 8.0;
     double w = pad + icon_sz + 7.0 + text_w + 9.0 + wave_w + pad;
     double x = (topbar_w - w) / 2.0;
+
+    if (merged && pill->server && pill->server->topbar) {
+        // Place cleanly in the empty left area of the merged shelf so it never overlaps centered dock icons
+        aurade_topbar_t *tb = pill->server->topbar;
+        double left_x = (tb->sysmenu_w > 0.0) ? (tb->sysmenu_x + tb->sysmenu_w + 12.0) : 104.0;
+        double max_right = (double)topbar_w * 0.36;
+        if (pill->server->dock && pill->server->dock->item_count > 1) {
+            aurade_dock_t *dk = pill->server->dock;
+            double first_center_left = (double)topbar_w;
+            for (int i = 0; i < dk->item_count; i++) {
+                if (dk->items[i].center_x > left_x + 40.0) {
+                    double edge = dk->items[i].center_x - dk->items[i].width * 0.5;
+                    if (edge < first_center_left) first_center_left = edge;
+                }
+            }
+            if (first_center_left < (double)topbar_w) {
+                max_right = first_center_left - 14.0;
+            }
+        }
+        double avail = max_right - left_x;
+        if (avail < 90.0) {
+            // Too narrow for pill next to icons — hide cleanly instead of overlapping
+            pill->pill_w = 0.0;
+            return;
+        }
+        if (w > avail) {
+            w = avail;
+            text_w = w - (pad + icon_sz + 7.0 + 9.0 + wave_w + pad);
+            if (text_w < 24.0) text_w = 24.0;
+        }
+        x = left_x;
+    }
 
     pill->pill_x = x; pill->pill_y = y; pill->pill_w = w; pill->pill_h = h;
     pill->start_pill_w = w; pill->start_pill_h = h;
@@ -911,14 +945,26 @@ static void music_pill_render_overlay(aurade_music_pill_t *pill) {
 
     double screen_w = (pill->server && pill->server->screen_width > 0) ?
                       (double)pill->server->screen_width : 1920.0;
+    bool tb_bottom = (pill->server && pill->server->topbar && topbar_is_bottom(pill->server->topbar));
+    bool tb_merged = (pill->server && pill->server->topbar && topbar_is_merged(pill->server->topbar));
     int scene_x = (int)((screen_w - OVERLAY_WIDTH) / 2.0);
     int scene_y = 3;
-    wlr_scene_node_set_position(&pill->overlay_scene->node, scene_x, scene_y);
-
-    // Inside the buffer (width OVERLAY_WIDTH, height OVERLAY_HEIGHT),
-    // the capsule is centered horizontally:
     double bx = (OVERLAY_WIDTH - curr_w) / 2.0;
     double by = 0.0;
+    if (tb_bottom && pill->server && pill->server->topbar) {
+        scene_y = topbar_effective_y(pill->server->topbar) - (int)OVERLAY_HEIGHT - 8;
+        if (scene_y < 8) scene_y = 8;
+        by = OVERLAY_HEIGHT - curr_h;
+        if (tb_merged && pill->pill_w > 0.0) {
+            scene_x = (int)lround(pill->pill_x);
+            if (scene_x < 10) scene_x = 10;
+            if (scene_x + (int)OVERLAY_WIDTH > (int)screen_w - 10) {
+                scene_x = (int)screen_w - (int)OVERLAY_WIDTH - 10;
+            }
+            bx = 0.0;
+        }
+    }
+    wlr_scene_node_set_position(&pill->overlay_scene->node, scene_x, scene_y);
 
     // Global screen hit test coordinates for the capsule
     pill->overlay_x = (double)scene_x + bx;

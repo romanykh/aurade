@@ -6,7 +6,7 @@ CFLAGS ?= -Wall -Wextra -O2 -pipe -g -D_GNU_SOURCE -DWLR_USE_UNSTABLE -MMD -MP
 PKG_PATHS := $(CURDIR)/deps/local/lib/pkgconfig:$(CURDIR)/deps/local/lib64/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:$(HOME)/.local/lib/pkgconfig:$(PKG_CONFIG_PATH)
 PKGS := scenefx-0.5 wlroots-0.20 wayland-server xkbcommon json-c libinput libdrm gdk-pixbuf-2.0 gio-2.0 gio-unix-2.0 xcb xcb-icccm xcb-ewmh pixman-1
 
-SKIP_DEP_CHECK_GOALS := clean deps uninstall settings screenshot install-whitesur
+SKIP_DEP_CHECK_GOALS := clean deps uninstall settings screenshot polkit install-whitesur
 ifeq ($(filter $(SKIP_DEP_CHECK_GOALS),$(MAKECMDGOALS)),)
 ifneq ($(shell PKG_CONFIG_PATH="$(PKG_PATHS)" pkg-config --exists $(PKGS) && echo ok),ok)
 $(info Missing required pkg-config packages:)
@@ -62,8 +62,9 @@ TARGET = aurade
 
 SETTINGS = settings/aurade-settings
 SCREENSHOT = screenshot/aurade-screenshot
+POLKIT = polkit/aurade-polkit-agent
 
-all: $(TARGET) $(SETTINGS) $(SCREENSHOT)
+all: $(TARGET) $(SETTINGS) $(SCREENSHOT) $(POLKIT)
 
 deps:
 	./scripts/install-deps.sh
@@ -76,6 +77,9 @@ $(SETTINGS): src/config/config.o src/gestures/physics.o settings/main.c settings
 
 $(SCREENSHOT): screenshot/main.c screenshot/Makefile
 	$(MAKE) -C screenshot
+
+$(POLKIT): polkit/main.c polkit/Makefile
+	$(MAKE) -C polkit
 
 # Deterministic gesture-recogniser tests (no touchpad required).
 GESTURE_SIM = tools/gesture_sim
@@ -91,10 +95,13 @@ settings: $(SETTINGS)
 
 screenshot: $(SCREENSHOT)
 
+polkit: $(POLKIT)
+
 install: all
 	install -Dm755 $(TARGET) "$(DESTDIR)$(PREFIX)/bin/$(TARGET)"
 	install -Dm755 $(SETTINGS) "$(DESTDIR)$(PREFIX)/bin/aurade-settings"
 	install -Dm755 $(SCREENSHOT) "$(DESTDIR)$(PREFIX)/bin/aurade-screenshot"
+	install -Dm755 $(POLKIT) "$(DESTDIR)$(PREFIX)/bin/aurade-polkit-agent"
 	install -Dm755 session/aurade-session "$(DESTDIR)$(PREFIX)/bin/aurade-session"
 	install -Dm644 session/aurade.desktop "$(DESTDIR)$(DATADIR)/wayland-sessions/aurade.desktop"
 	install -Dm644 settings/aurade-settings.desktop "$(DESTDIR)$(PREFIX)/share/applications/aurade-settings.desktop"
@@ -125,6 +132,7 @@ uninstall:
 	rm -f "$(DESTDIR)$(PREFIX)/bin/$(TARGET)" \
 	      "$(DESTDIR)$(PREFIX)/bin/aurade-settings" \
 	      "$(DESTDIR)$(PREFIX)/bin/aurade-screenshot" \
+	      "$(DESTDIR)$(PREFIX)/bin/aurade-polkit-agent" \
 	      "$(DESTDIR)$(PREFIX)/bin/aurade-session" \
 	      "$(DESTDIR)$(DATADIR)/wayland-sessions/aurade.desktop" \
 	      "$(DESTDIR)$(PREFIX)/share/applications/aurade-settings.desktop" \
@@ -138,6 +146,7 @@ clean:
 	rm -f $(OBJS) $(DEPS) $(TARGET) $(GESTURE_SIM)
 	$(MAKE) -C settings clean
 	$(MAKE) -C screenshot clean
+	$(MAKE) -C polkit clean
 
 # Rebuild objects when any header they include changes (e.g. server.h layout).
 -include $(DEPS)

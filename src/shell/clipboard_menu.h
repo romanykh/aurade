@@ -21,6 +21,10 @@ typedef struct {
     char **paths;           // Decoded filesystem paths (CB_ITEM_FILES)
     int path_count;
     bool is_dir;            // True if single file item is a directory
+    bool is_image;          // True if captured image/screenshot or image file
+    char image_mime[32];    // e.g. "image/png", "image/jpeg", "image/webp"
+    int thumb_img;          // Cached NanoVG image handle (0 = unloaded)
+    bool thumb_tried;       // True once we attempted loading thumb_img
     char ext[8];            // Short uppercase extension badge (e.g. "PNG", "PDF")
     char title[160];        // Display title (first line of text or filename)
     char subtitle[160];     // Display subtitle (char count, second line, or directory/file count)
