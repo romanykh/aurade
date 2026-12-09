@@ -13,28 +13,25 @@
 ## 📸 Screenshots
 
 > *Default AuraDE (Liquid Glass)*
-<img width="1366" height="768" alt="image" src="https://github.com/user-attachments/assets/4841947e-0117-46b5-8bc6-b302d560c7d1" />
-
+<img width="1366" height="768" alt="image" src="https://github.com/user-attachments/assets/8a921578-817d-4fc6-b346-e21fb7364d52" />
 
 > *Custom CSS Layout Example (ChromeOS Material You Shelf — built purely with CSS)*
-<img width="1366" height="768" alt="image" src="https://github.com/user-attachments/assets/4a496521-a03d-4436-a489-0370d23f3f4e" />
-
+<img width="1366" height="768" alt="image" src="https://github.com/user-attachments/assets/85fe9342-e6d8-4753-901b-3aa5bdb8af82" />
 
 > *Control Center, Launchpad & System Settings*
-<img width="346" height="375" alt="image" src="https://github.com/user-attachments/assets/c2e4f486-2a94-4f83-b6ad-df0c50100cdc" />
 
-<img width="1366" height="768" alt="image" src="https://github.com/user-attachments/assets/cbdf5fd3-cc41-4ae5-820c-2f7900f20431" />
+<img width="349" height="377" alt="image" src="https://github.com/user-attachments/assets/88a64337-1f6b-4b82-ba5a-350b6e4462db" />
 
-<img width="1366" height="768" alt="image" src="https://github.com/user-attachments/assets/0d61af1f-d7fa-4e6a-8616-13d38ea65276" />
 
-<img width="1366" height="768" alt="image" src="https://github.com/user-attachments/assets/0d37435e-2257-4da1-992c-e7f26aedce98" />
+<img width="1366" height="768" alt="image" src="https://github.com/user-attachments/assets/8a5317b5-5968-4470-9018-402f9f405d93" />
+<img width="1366" height="768" alt="image" src="https://github.com/user-attachments/assets/7dffad7d-d6a3-4550-b678-4ee7cc5237b3" />
+
+<img width="1366" height="768" alt="image" src="https://github.com/user-attachments/assets/233ab8ca-1f87-48b3-bb97-48d13a2eeff1" />
 
 
 > *Dock and Liquid glass presentation*
  
-https://github.com/user-attachments/assets/b57abca4-82e2-4047-b07e-72837c414832
-
-
+https://github.com/user-attachments/assets/57cb04ce-66bb-43a1-a954-e325c4644ed8
 
 
 ---
