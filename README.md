@@ -256,7 +256,7 @@ aurade/
 - **[NanoVG](https://github.com/memononen/nanovg)** & **[stb](https://github.com/nothings/stb)** — Hardware-accelerated GLES2 vector UI rendering and image/font loading for the shell.
 - **[ryohsuke1231/liquid-glass](https://github.com/ryohsuke1231/liquid-glass)** — GNOME Shell extension that inspired AuraDE's optical Liquid Glass edge refraction shader.
 - **[vinceliuice/WhiteSur-gtk-theme](https://github.com/vinceliuice/WhiteSur-gtk-theme)** — Optional GTK3/GTK4 theme integrated via `sudo make install-whitesur`.
-
+* **Default Wallpaper:** *Cepheus B and C* from [NASA SVS — Cosmic Desktop & Phone Wallpapers (SVS 14866)](https://svs.gsfc.nasa.gov/14866/). Image credit: **NASA/JPL-Caltech** (Public Domain).
 ---
 
 ## ⚖️ Legal & License
