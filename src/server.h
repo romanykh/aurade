@@ -185,6 +185,7 @@ struct aurade_launchpad;
 struct aurade_control_center;
 struct aurade_osd;
 struct aurade_window_switcher;
+struct aurade_clipboard_menu;
 struct aurade_wallpaper;
 struct aurade_screenshot;
 struct aurade_notifications;
@@ -354,6 +355,7 @@ typedef struct aurade_server {
     struct aurade_control_center *control_center;
     struct aurade_osd *osd;
     struct aurade_window_switcher *window_switcher;
+    struct aurade_clipboard_menu *clipboard_menu;
     struct aurade_screenshot *screenshot;
     struct aurade_notifications *notifications;
     struct aurade_music_pill *music_pill;

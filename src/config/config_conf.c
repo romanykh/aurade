@@ -481,6 +481,26 @@ static bool write_fresh_conf(const aurade_config_t *cfg, const char *tmp_path) {
     fprintf(f, "    variant = %s\n", cfg->kb_variant);
     fprintf(f, "    model = %s\n", cfg->kb_model);
     fprintf(f, "    options = %s                      # наприклад: grp:alt_shift_toggle\n", cfg->kb_options);
+    fprintf(f, "    clipboard_shortcut = %s           # меню буфера обміну\n", cfg->clipboard_shortcut);
+    fprintf(f, "    sc_switch_layout = %s\n", cfg->sc_switch_layout);
+    fprintf(f, "    sc_lock_screen = %s\n", cfg->sc_lock_screen);
+    fprintf(f, "    sc_close_window = %s\n", cfg->sc_close_window);
+    fprintf(f, "    sc_minimize_window = %s\n", cfg->sc_minimize_window);
+    fprintf(f, "    sc_maximize_window = %s\n", cfg->sc_maximize_window);
+    fprintf(f, "    sc_toggle_floating = %s\n", cfg->sc_toggle_floating);
+    fprintf(f, "    sc_tile_left = %s\n", cfg->sc_tile_left);
+    fprintf(f, "    sc_tile_right = %s\n", cfg->sc_tile_right);
+    fprintf(f, "    sc_mission_control = %s\n", cfg->sc_mission_control);
+    fprintf(f, "    sc_launchpad = %s\n", cfg->sc_launchpad);
+    fprintf(f, "    sc_control_center = %s\n", cfg->sc_control_center);
+    fprintf(f, "    sc_screenshot = %s\n", cfg->sc_screenshot);
+    fprintf(f, "    sc_screenshot_region = %s\n", cfg->sc_screenshot_region);
+    fprintf(f, "    sc_screen_record = %s\n", cfg->sc_screen_record);
+    fprintf(f, "    sc_volume_up = %s\n", cfg->sc_volume_up);
+    fprintf(f, "    sc_volume_down = %s\n", cfg->sc_volume_down);
+    fprintf(f, "    sc_volume_mute = %s\n", cfg->sc_volume_mute);
+    fprintf(f, "    sc_brightness_up = %s\n", cfg->sc_brightness_up);
+    fprintf(f, "    sc_brightness_down = %s\n", cfg->sc_brightness_down);
     fprintf(f, "}\n\n");
 
     fprintf(f, "gesture {\n");

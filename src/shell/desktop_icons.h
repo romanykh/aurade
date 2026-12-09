@@ -17,7 +17,8 @@ void desktop_icons_render(aurade_desktop_icons_t *di);
 bool desktop_icons_handle_motion(aurade_desktop_icons_t *di, double lx, double ly);
 bool desktop_icons_handle_button(aurade_desktop_icons_t *di, double lx, double ly,
                                  uint32_t button, bool pressed);
-bool desktop_icons_handle_key(aurade_desktop_icons_t *di, uint32_t sym, bool pressed);
+bool desktop_icons_handle_key(aurade_desktop_icons_t *di, uint32_t sym,
+                              uint32_t latin_sym, bool ctrl, bool pressed);
 bool desktop_icons_is_dragging(const aurade_desktop_icons_t *di);
 void desktop_icons_update_dnd(aurade_desktop_icons_t *di, double lx, double ly,
                               struct wlr_surface *surface, double sx, double sy,

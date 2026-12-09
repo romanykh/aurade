@@ -4121,14 +4121,10 @@ static void on_options_changed(const char *text, gpointer user_data) {
     strncpy(g_config.kb_options, text, sizeof(g_config.kb_options) - 1);
 }
 
-static void on_key_repeat_delay_changed(double val, gpointer user_data) {
-    (void)user_data;
-    gsettings_set_int("org.gnome.desktop.peripherals.keyboard", "delay", (int)val);
-}
-
-static void on_key_repeat_interval_changed(double val, gpointer user_data) {
-    (void)user_data;
-    gsettings_set_int("org.gnome.desktop.peripherals.keyboard", "repeat-interval", (int)val);
+static void on_sys_shortcut_changed(const char *text, gpointer user_data) {
+    char *dst = (char *)user_data;
+    if (!dst) return;
+    snprintf(dst, 64, "%s", text ? text : "");
 }
 
 static GtkWidget *g_custom_shortcuts_card = NULL;
@@ -4151,6 +4147,33 @@ static void on_remove_custom_shortcut_clicked(GtkButton *btn, gpointer user_data
     rebuild_custom_shortcuts_list();
 }
 
+static void on_custom_shortcut_name_edited(GtkEditable *ed, gpointer user_data) {
+    int idx = GPOINTER_TO_INT(user_data);
+    if (idx < 0 || idx >= g_config.custom_shortcuts_count) return;
+    const char *txt = gtk_editable_get_text(ed);
+    snprintf(g_config.custom_shortcuts[idx].name, sizeof(g_config.custom_shortcuts[0].name),
+             "%s", txt ? txt : "");
+    settings_schedule_save();
+}
+
+static void on_custom_shortcut_combo_edited(GtkEditable *ed, gpointer user_data) {
+    int idx = GPOINTER_TO_INT(user_data);
+    if (idx < 0 || idx >= g_config.custom_shortcuts_count) return;
+    const char *txt = gtk_editable_get_text(ed);
+    snprintf(g_config.custom_shortcuts[idx].combo, sizeof(g_config.custom_shortcuts[0].combo),
+             "%s", txt ? txt : "");
+    settings_schedule_save();
+}
+
+static void on_custom_shortcut_cmd_edited(GtkEditable *ed, gpointer user_data) {
+    int idx = GPOINTER_TO_INT(user_data);
+    if (idx < 0 || idx >= g_config.custom_shortcuts_count) return;
+    const char *txt = gtk_editable_get_text(ed);
+    snprintf(g_config.custom_shortcuts[idx].command, sizeof(g_config.custom_shortcuts[0].command),
+             "%s", txt ? txt : "");
+    settings_schedule_save();
+}
+
 static void rebuild_custom_shortcuts_list(void) {
     if (!g_custom_shortcuts_card) return;
 
@@ -4167,21 +4190,40 @@ static void rebuild_custom_shortcuts_list(void) {
     }
 
     for (int i = 0; i < g_config.custom_shortcuts_count; i++) {
-        GtkWidget *ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        gtk_widget_set_valign(ctrl, GTK_ALIGN_CENTER);
+        GtkWidget *row_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_widget_add_css_class(row_box, "card-row");
+        gtk_widget_set_valign(row_box, GTK_ALIGN_CENTER);
 
-        GtkWidget *slbl = gtk_label_new(g_config.custom_shortcuts[i].combo);
-        gtk_widget_add_css_class(slbl, "mono");
-        gtk_box_append(GTK_BOX(ctrl), slbl);
+        GtkWidget *en_name = gtk_entry_new();
+        gtk_editable_set_text(GTK_EDITABLE(en_name), g_config.custom_shortcuts[i].name);
+        gtk_entry_set_placeholder_text(GTK_ENTRY(en_name), "Name");
+        gtk_widget_set_size_request(en_name, 110, -1);
+        gtk_widget_set_hexpand(en_name, TRUE);
+        g_signal_connect(en_name, "changed", G_CALLBACK(on_custom_shortcut_name_edited), GINT_TO_POINTER(i));
+        gtk_box_append(GTK_BOX(row_box), en_name);
+
+        GtkWidget *en_combo = gtk_entry_new();
+        gtk_editable_set_text(GTK_EDITABLE(en_combo), g_config.custom_shortcuts[i].combo);
+        gtk_entry_set_placeholder_text(GTK_ENTRY(en_combo), "Combo");
+        gtk_widget_add_css_class(en_combo, "mono");
+        gtk_widget_set_size_request(en_combo, 125, -1);
+        g_signal_connect(en_combo, "changed", G_CALLBACK(on_custom_shortcut_combo_edited), GINT_TO_POINTER(i));
+        gtk_box_append(GTK_BOX(row_box), en_combo);
+
+        GtkWidget *en_cmd = gtk_entry_new();
+        gtk_editable_set_text(GTK_EDITABLE(en_cmd), g_config.custom_shortcuts[i].command);
+        gtk_entry_set_placeholder_text(GTK_ENTRY(en_cmd), "Command");
+        gtk_widget_set_size_request(en_cmd, 130, -1);
+        gtk_widget_set_hexpand(en_cmd, TRUE);
+        g_signal_connect(en_cmd, "changed", G_CALLBACK(on_custom_shortcut_cmd_edited), GINT_TO_POINTER(i));
+        gtk_box_append(GTK_BOX(row_box), en_cmd);
 
         GtkWidget *btn_del = gtk_button_new_with_label("Delete");
         gtk_widget_add_css_class(btn_del, "btn-destructive");
         g_signal_connect(btn_del, "clicked", G_CALLBACK(on_remove_custom_shortcut_clicked), GINT_TO_POINTER(i));
-        gtk_box_append(GTK_BOX(ctrl), btn_del);
+        gtk_box_append(GTK_BOX(row_box), btn_del);
 
-        char sub[320];
-        snprintf(sub, sizeof(sub), "Command: %s", g_config.custom_shortcuts[i].command);
-        ui_add_row(g_custom_shortcuts_card, g_config.custom_shortcuts[i].name, sub, ctrl, "input-keyboard-symbolic", "badge-keyboard");
+        gtk_box_append(GTK_BOX(g_custom_shortcuts_card), row_box);
     }
 }
 
@@ -4221,7 +4263,7 @@ static void on_add_custom_shortcut_clicked(GtkButton *btn, gpointer user_data) {
 }
 
 GtkWidget *build_page_keyboard(void) {
-    GtkWidget *page = ui_page_container("Keyboard", "Configure layout, input sources, key repeat delays and system shortcuts.");
+    GtkWidget *page = ui_page_container("Keyboard", "Configure layout, input sources and keyboard shortcuts.");
 
     // Input Sources & Layout Card
     GtkWidget *c_layout = ui_card(page, "INPUT SOURCES & LAYOUT");
@@ -4237,17 +4279,42 @@ GtkWidget *build_page_keyboard(void) {
     GtkWidget *en_opt = ui_entry(g_config.kb_options, "e.g. grp:alt_shift_toggle", on_options_changed, NULL);
     ui_add_row(c_layout, "Options", "XKB options for layout switching", en_opt, "preferences-system-symbolic", "badge-keyboard");
 
-    // Key Repeat Card
-    GtkWidget *c_repeat = ui_card(page, "KEY REPEAT");
-    int cur_delay = gsettings_get_int("org.gnome.desktop.peripherals.keyboard", "delay", 500);
-    GtkWidget *sc_delay = ui_scale(cur_delay >= 150 && cur_delay <= 1000 ? cur_delay : 500, 150.0, 1000.0, 25.0, 0, on_key_repeat_delay_changed, NULL);
-    ui_add_row(c_repeat, "Repeat Delay", "Delay until repeated key strokes begin (ms)", sc_delay, "preferences-system-symbolic", "badge-keyboard");
+    // System Shortcuts Card (all remappable; leave empty to disable)
+    GtkWidget *c_sys_sc = ui_card(page, "SYSTEM SHORTCUTS");
+    struct {
+        const char *title;
+        const char *sub;
+        char *field;
+        const char *placeholder;
+    } sys_sc[] = {
+        { "Clipboard Menu",          "Toggle floating clipboard & drop-shelf",     g_config.clipboard_shortcut,    "e.g. Super+V" },
+        { "Switch Layout",           "Cycle keyboard input layouts",               g_config.sc_switch_layout,      "e.g. Super+Space" },
+        { "Lock Screen",             "Lock current session",                       g_config.sc_lock_screen,        "e.g. Super+L" },
+        { "Close Window",            "Close active window",                        g_config.sc_close_window,       "e.g. Super+Q" },
+        { "Minimize Window",         "Minimize active window to dock",             g_config.sc_minimize_window,    "e.g. Super+M" },
+        { "Maximize Window",         "Toggle maximize on active window",           g_config.sc_maximize_window,    "e.g. Super+F" },
+        { "Toggle Floating (Tiling)","Float or tile active window",                g_config.sc_toggle_floating,    "e.g. Super+Shift+V" },
+        { "Tile Window Left",        "Snap active window to left half",            g_config.sc_tile_left,          "e.g. Super+Left" },
+        { "Tile Window Right",       "Snap active window to right half",           g_config.sc_tile_right,         "e.g. Super+Right" },
+        { "Mission Control",         "Open workspace & window overview",           g_config.sc_mission_control,    "Disabled (set e.g. Super+Up)" },
+        { "Launchpad",               "Open application launcher",                  g_config.sc_launchpad,          "Disabled (set e.g. Super+A)" },
+        { "Control Center",          "Toggle quick settings panel",                g_config.sc_control_center,     "e.g. Super+C" },
+        { "Full Screenshot",         "Capture screen or stop recording",           g_config.sc_screenshot,         "e.g. Print" },
+        { "Area Screenshot",         "Capture selected screen region",             g_config.sc_screenshot_region,  "e.g. Shift+Print" },
+        { "Screen Recording",        "Start or stop screen recording",             g_config.sc_screen_record,      "e.g. Super+Shift+R" },
+        { "Volume Up",               "Increase audio volume",                      g_config.sc_volume_up,          "e.g. Super+equal" },
+        { "Volume Down",             "Decrease audio volume",                      g_config.sc_volume_down,        "e.g. Super+minus" },
+        { "Mute Audio",              "Toggle audio mute",                          g_config.sc_volume_mute,        "Disabled" },
+        { "Brightness Up",           "Increase screen brightness",                 g_config.sc_brightness_up,      "Disabled" },
+        { "Brightness Down",         "Decrease screen brightness",                 g_config.sc_brightness_down,    "Disabled" },
+    };
+    for (size_t i = 0; i < sizeof(sys_sc) / sizeof(sys_sc[0]); i++) {
+        GtkWidget *en = ui_entry(sys_sc[i].field, sys_sc[i].placeholder, on_sys_shortcut_changed, sys_sc[i].field);
+        gtk_widget_add_css_class(en, "mono");
+        ui_add_row(c_sys_sc, sys_sc[i].title, sys_sc[i].sub, en, "input-keyboard-symbolic", "badge-keyboard");
+    }
 
-    int cur_rep = gsettings_get_int("org.gnome.desktop.peripherals.keyboard", "repeat-interval", 30);
-    GtkWidget *sc_rep = ui_scale(cur_rep >= 10 && cur_rep <= 100 ? cur_rep : 30, 10.0, 100.0, 5.0, 0, on_key_repeat_interval_changed, NULL);
-    ui_add_row(c_repeat, "Repeat Interval", "Speed at which keys repeat while held down (ms)", sc_rep, "preferences-system-symbolic", "badge-keyboard");
-
-    // Custom Shortcuts Card
+    // Custom Shortcuts Card (editable inline)
     GtkWidget *c_custom = ui_card(page, "CUSTOM KEYBOARD SHORTCUTS");
     g_custom_shortcuts_card = c_custom;
     rebuild_custom_shortcuts_list();
@@ -4282,30 +4349,6 @@ GtkWidget *build_page_keyboard(void) {
     g_signal_connect(form->en_cmd, "activate", G_CALLBACK(on_add_custom_shortcut_clicked), form);
 
     ui_add_row(c_add, "Save Shortcut", "Register and activate this hotkey across AuraDE", btn_add, "emblem-default-symbolic", "badge-keyboard");
-
-    // System & Gesture Shortcuts Reference Card
-    GtkWidget *c_shortcuts = ui_card(page, "SYSTEM & GESTURE SHORTCUTS (BUILT-IN)");
-    static const struct { const char *name; const char *shortcut; } SHORTCUTS[] = {
-        { "Switch Layout", "Super + Space" },
-        { "Toggle Floating (Tiling)", "Super + V" },
-        { "Mission Control", "Swipe 3 fingers Up · F3" },
-        { "App Exposé", "Swipe 3 fingers Down" },
-        { "Switch Workspaces", "Swipe 3 fingers Left / Right" },
-        { "Launchpad", "Pinch 4 fingers In · F4" },
-        { "Show Desktop", "Spread 4 fingers Out" },
-        { "Control Center", "Super + C · Click Topbar Pill" },
-        { "Full Screenshot", "Print" },
-        { "Area Screenshot", "Shift + Print" },
-        { "Lock Screen", "Super + L" },
-    };
-    for (size_t i = 0; i < sizeof(SHORTCUTS) / sizeof(SHORTCUTS[0]); i++) {
-        GtkWidget *slbl = gtk_label_new(SHORTCUTS[i].shortcut);
-        gtk_widget_add_css_class(slbl, "mono");
-        gtk_label_set_wrap(GTK_LABEL(slbl), TRUE);
-        gtk_label_set_wrap_mode(GTK_LABEL(slbl), PANGO_WRAP_WORD_CHAR);
-        gtk_label_set_ellipsize(GTK_LABEL(slbl), PANGO_ELLIPSIZE_END);
-        ui_add_row(c_shortcuts, SHORTCUTS[i].name, NULL, slbl, "input-keyboard-symbolic", "badge-keyboard");
-    }
 
     return page;
 }

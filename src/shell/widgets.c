@@ -5,6 +5,8 @@
 #include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -13,6 +15,8 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <wlr/types/wlr_data_device.h>
+#include <wlr/types/wlr_primary_selection.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -76,6 +80,11 @@ struct aurade_widgets {
     char notes_text[2048];
     int notes_len;
     int notes_cursor;
+    int notes_sel_anchor;       // -1 = no selection, else selection anchor byte offset
+    bool notes_selecting;       // true while left-dragging inside Notes body
+    int notes_row_start[256];
+    int notes_row_end[256];
+    int notes_total_rows;
     int notes_scroll_line;
     bool notes_focused;
     int notes_widget_idx;
@@ -938,6 +947,13 @@ static void render_notes_widget(aurade_widgets_t *w, NVGcontext *vg, int ww, int
         }
     }
 
+    // Save visual row offsets for accurate mouse click/drag hit-testing
+    w->notes_total_rows = total_rows;
+    for (int r = 0; r < total_rows; r++) {
+        w->notes_row_start[r] = (int)(rows[r].start - w->notes_text);
+        w->notes_row_end[r]   = (int)(rows[r].end - w->notes_text);
+    }
+
     // Locate which visual row contains notes_cursor
     const char *cur_ptr = w->notes_text + w->notes_cursor;
     int cursor_row = total_rows - 1;
@@ -973,16 +989,51 @@ static void render_notes_widget(aurade_widgets_t *w, NVGcontext *vg, int ww, int
         nvgStroke(vg);
     }
 
-    // 7. Draw visible text lines (or placeholder) + crisp accent vertical caret
+    // 7. Draw visible text lines (or placeholder) + selection highlight + crisp accent vertical caret
     if (w->notes_len == 0 && !w->notes_focused) {
         float base_y = body_top + line_h - 4.0f;
         nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.38f));
         nvgText(vg, body_x, base_y, "Click to write a note…", NULL);
     } else {
+        int sel_a = -1, sel_b = -1;
+        if (w->notes_sel_anchor >= 0 && w->notes_sel_anchor != w->notes_cursor) {
+            sel_a = w->notes_sel_anchor < w->notes_cursor ? w->notes_sel_anchor : w->notes_cursor;
+            sel_b = w->notes_sel_anchor < w->notes_cursor ? w->notes_cursor : w->notes_sel_anchor;
+            if (sel_a < 0) sel_a = 0;
+            if (sel_b > w->notes_len) sel_b = w->notes_len;
+        }
+        const char *sel_start_p = (sel_a >= 0) ? (w->notes_text + sel_a) : NULL;
+        const char *sel_end_p   = (sel_b >= 0) ? (w->notes_text + sel_b) : NULL;
+
         for (int i = 0; i < visible_lines; i++) {
             int r = w->notes_scroll_line + i;
             if (r >= total_rows) break;
             float base_y = body_top + (float)(i + 1) * line_h - 4.0f;
+
+            // Selection highlight for this visual row
+            if (sel_start_p && sel_end_p && sel_end_p > sel_start_p) {
+                const char *ov_s = sel_start_p > rows[r].start ? sel_start_p : rows[r].start;
+                const char *ov_e = sel_end_p < rows[r].end ? sel_end_p : rows[r].end;
+                bool spans_newline = (sel_start_p <= rows[r].end && sel_end_p > rows[r].end);
+                if (ov_e > ov_s || spans_newline) {
+                    float sx0 = body_x;
+                    if (ov_s > rows[r].start) {
+                        sx0 += nvgTextBounds(vg, 0, 0, rows[r].start, ov_s, NULL);
+                    }
+                    float sx1 = body_x;
+                    if (ov_e > rows[r].start) {
+                        sx1 += nvgTextBounds(vg, 0, 0, rows[r].start, ov_e, NULL);
+                    }
+                    if (spans_newline) sx1 += 5.0f;
+                    if (sx1 > sx0 + 0.5f) {
+                        nvgBeginPath(vg);
+                        nvgRoundedRect(vg, sx0, base_y - 12.5f, sx1 - sx0, line_h - 1.5f, 3.0f);
+                        nvgFillColor(vg, nvgRGBAf(nar, nag, nab, 0.42f));
+                        nvgFill(vg);
+                    }
+                }
+            }
+
             if (rows[r].end > rows[r].start) {
                 nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.28f));
                 nvgText(vg, body_x, base_y + 1.0f, rows[r].start, rows[r].end);
@@ -1237,6 +1288,7 @@ aurade_widgets_t *widgets_create(aurade_server_t *server) {
     aurade_widgets_t *w = calloc(1, sizeof(*w));
     if (!w) return NULL;
     w->server = server;
+    w->notes_sel_anchor = -1;
     w->hovered_idx = -1;
     w->drag_idx = -1;
     w->notes_widget_idx = -1;
@@ -1529,8 +1581,72 @@ static void hide_snap_preview(aurade_widgets_t *w) {
     }
 }
 
+static int notes_utf8_prev(const char *s, int pos);
+static int notes_utf8_next(const char *s, int len, int pos);
+static void notes_set_primary_from_selection(aurade_widgets_t *w);
+static void notes_request_paste(aurade_widgets_t *w, bool primary);
+
+static int notes_offset_from_xy(aurade_widgets_t *w, int idx, double lx, double ly) {
+    if (!w || !w->server || idx < 0 || idx >= w->server->config.widgets_count) return w->notes_len;
+    if (w->notes_total_rows <= 0 || w->notes_len <= 0) return 0;
+
+    double rx = lx - w->server->config.widgets[idx].x;
+    double ry = ly - w->server->config.widgets[idx].y;
+    double body_x = 16.0;
+    double body_top = 44.0 + 6.0;
+    double line_h = 18.0;
+
+    int vis_row = (int)floor((ry - body_top) / line_h);
+    if (vis_row < 0) vis_row = 0;
+    int r = w->notes_scroll_line + vis_row;
+    if (r < 0) r = 0;
+    if (r >= w->notes_total_rows) r = w->notes_total_rows - 1;
+
+    int r_start = w->notes_row_start[r];
+    int r_end = w->notes_row_end[r];
+    if (r_start < 0) r_start = 0;
+    if (r_end > w->notes_len) r_end = w->notes_len;
+    if (r_end <= r_start) return r_start;
+
+    double target_x = rx - body_x;
+    if (target_x <= 0.0) return r_start;
+
+    NVGcontext *vg = nvg_get_context();
+    if (!vg) return r_end;
+
+    nvgFontFace(vg, "sans");
+    nvgFontSize(vg, 12.0f);
+
+    int best = r_start;
+    double prev_x = 0.0;
+    for (int p = r_start; p < r_end; ) {
+        int nxt = notes_utf8_next(w->notes_text, r_end, p);
+        double cur_x = (double)nvgTextBounds(vg, 0, 0, w->notes_text + r_start,
+                                             w->notes_text + nxt, NULL);
+        double mid = (prev_x + cur_x) * 0.5;
+        if (target_x < mid) {
+            return p;
+        }
+        best = nxt;
+        prev_x = cur_x;
+        p = nxt;
+    }
+    return best;
+}
+
 bool widgets_handle_motion(aurade_widgets_t *w, double lx, double ly) {
     if (!w || !w->server || !w->server->config.widgets_enabled) return false;
+
+    if (w->notes_selecting && w->notes_widget_idx >= 0 &&
+        w->notes_widget_idx < w->server->config.widgets_count) {
+        int pos = notes_offset_from_xy(w, w->notes_widget_idx, lx, ly);
+        if (pos != w->notes_cursor) {
+            w->notes_cursor = pos;
+            render_slot(w, w->notes_widget_idx);
+            schedule_all_outputs(w->server);
+        }
+        return true;
+    }
 
     if (w->drag_pending || w->dragging) {
         double dist = hypot(lx - w->drag_start_x, ly - w->drag_start_y);
@@ -1565,6 +1681,20 @@ bool widgets_handle_motion(aurade_widgets_t *w, double lx, double ly) {
 bool widgets_handle_button(aurade_widgets_t *w, double lx, double ly,
                            uint32_t button, bool pressed) {
     if (!w || !w->server || !w->server->config.widgets_enabled) return false;
+
+    if (!pressed && w->notes_selecting) {
+        w->notes_selecting = false;
+        if (w->notes_sel_anchor == w->notes_cursor) {
+            w->notes_sel_anchor = -1;
+        } else {
+            notes_set_primary_from_selection(w);
+        }
+        if (w->notes_widget_idx >= 0) {
+            render_slot(w, w->notes_widget_idx);
+            schedule_all_outputs(w->server);
+        }
+        return true;
+    }
 
     if (!pressed && (w->drag_pending || w->dragging)) {
         bool was_dragging = w->dragging;
@@ -1608,14 +1738,41 @@ bool widgets_handle_button(aurade_widgets_t *w, double lx, double ly,
         return false;
     }
 
+    if (pressed && button == BTN_MIDDLE) {
+        if (strcmp(w->server->config.widgets[hit].type, "notes") == 0) {
+            w->notes_focused = true;
+            w->notes_widget_idx = hit;
+            double ry = ly - w->server->config.widgets[hit].y;
+            if (ry > 44.0) {
+                w->notes_cursor = notes_offset_from_xy(w, hit, lx, ly);
+                w->notes_sel_anchor = -1;
+            }
+            notes_request_paste(w, true);
+            render_slot(w, hit);
+            schedule_all_outputs(w->server);
+            return true;
+        }
+    }
+
     if (pressed && button == BTN_LEFT) {
-        // Check "Save .txt" button on Notes widget
+        // Check "Save .txt" button and text body on Notes widget
         if (strcmp(w->server->config.widgets[hit].type, "notes") == 0) {
             int ww = widget_width_for_cfg(&w->server->config, hit);
             double rx = lx - w->server->config.widgets[hit].x;
             double ry = ly - w->server->config.widgets[hit].y;
             if (rx >= ww - 84.0 && rx <= ww - 14.0 && ry >= 10.0 && ry <= 34.0) {
                 notes_export_desktop_txt(w);
+                render_slot(w, hit);
+                schedule_all_outputs(w->server);
+                return true;
+            }
+            if (ry > 44.0) {
+                w->notes_focused = true;
+                w->notes_widget_idx = hit;
+                int pos = notes_offset_from_xy(w, hit, lx, ly);
+                w->notes_cursor = pos;
+                w->notes_sel_anchor = pos;
+                w->notes_selecting = true;
                 render_slot(w, hit);
                 schedule_all_outputs(w->server);
                 return true;
@@ -1662,8 +1819,233 @@ static int notes_line_end(const char *s, int len, int pos) {
     return p;
 }
 
+static bool notes_get_sel_range(const aurade_widgets_t *w, int *out_a, int *out_b) {
+    if (!w || w->notes_sel_anchor < 0 || w->notes_sel_anchor == w->notes_cursor) return false;
+    int a = w->notes_sel_anchor < w->notes_cursor ? w->notes_sel_anchor : w->notes_cursor;
+    int b = w->notes_sel_anchor < w->notes_cursor ? w->notes_cursor : w->notes_sel_anchor;
+    if (a < 0) a = 0;
+    if (b > w->notes_len) b = w->notes_len;
+    if (b <= a) return false;
+    *out_a = a;
+    *out_b = b;
+    return true;
+}
+
+static bool notes_delete_selection(aurade_widgets_t *w) {
+    int a = 0, b = 0;
+    if (!notes_get_sel_range(w, &a, &b)) return false;
+    memmove(w->notes_text + a, w->notes_text + b, (size_t)(w->notes_len - b + 1));
+    w->notes_len -= (b - a);
+    w->notes_cursor = a;
+    w->notes_sel_anchor = -1;
+    return true;
+}
+
+static void notes_write_all(int fd, const char *data, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n > 0) off += (size_t)n;
+        else if (n < 0 && errno == EINTR) continue;
+        else break;
+    }
+}
+
+/* Clipboard source (Ctrl+C / Ctrl+X) */
+typedef struct {
+    struct wlr_data_source base;
+    char *text;
+} notes_clip_src_t;
+
+static void notes_clip_send(struct wlr_data_source *src, const char *mime, int32_t fd) {
+    (void)mime;
+    notes_clip_src_t *ns = wl_container_of(src, ns, base);
+    if (ns->text && ns->text[0]) notes_write_all(fd, ns->text, strlen(ns->text));
+    close(fd);
+}
+
+static void notes_clip_destroy(struct wlr_data_source *src) {
+    notes_clip_src_t *ns = wl_container_of(src, ns, base);
+    free(ns->text);
+    free(ns);
+}
+
+static const struct wlr_data_source_impl notes_clip_impl = {
+    .send = notes_clip_send,
+    .destroy = notes_clip_destroy,
+};
+
+/* Primary selection source (mouse drag select -> middle-click paste elsewhere) */
+typedef struct {
+    struct wlr_primary_selection_source base;
+    char *text;
+} notes_prim_src_t;
+
+static void notes_prim_send(struct wlr_primary_selection_source *src, const char *mime, int fd) {
+    (void)mime;
+    notes_prim_src_t *ps = wl_container_of(src, ps, base);
+    if (ps->text && ps->text[0]) notes_write_all(fd, ps->text, strlen(ps->text));
+    close(fd);
+}
+
+static void notes_prim_destroy(struct wlr_primary_selection_source *src) {
+    notes_prim_src_t *ps = wl_container_of(src, ps, base);
+    free(ps->text);
+    free(ps);
+}
+
+static const struct wlr_primary_selection_source_impl notes_prim_impl = {
+    .send = notes_prim_send,
+    .destroy = notes_prim_destroy,
+};
+
+static void notes_copy_selection(aurade_widgets_t *w, bool primary) {
+    if (!w || !w->server || !w->server->seat) return;
+    int a = 0, b = 0;
+    if (!notes_get_sel_range(w, &a, &b)) return;
+    size_t len = (size_t)(b - a);
+    char *copy = malloc(len + 1);
+    if (!copy) return;
+    memcpy(copy, w->notes_text + a, len);
+    copy[len] = '\0';
+
+    uint32_t serial = wl_display_next_serial(w->server->wl_display);
+    static const char *const mimes[] = { "text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", NULL };
+    if (primary) {
+        notes_prim_src_t *ps = calloc(1, sizeof(*ps));
+        if (!ps) { free(copy); return; }
+        wlr_primary_selection_source_init(&ps->base, &notes_prim_impl);
+        ps->text = copy;
+        for (int i = 0; mimes[i]; i++) {
+            char **p = wl_array_add(&ps->base.mime_types, sizeof(char *));
+            if (p) *p = strdup(mimes[i]);
+        }
+        wlr_seat_set_primary_selection(w->server->seat, &ps->base, serial);
+    } else {
+        notes_clip_src_t *ns = calloc(1, sizeof(*ns));
+        if (!ns) { free(copy); return; }
+        wlr_data_source_init(&ns->base, &notes_clip_impl);
+        ns->text = copy;
+        for (int i = 0; mimes[i]; i++) {
+            char **p = wl_array_add(&ns->base.mime_types, sizeof(char *));
+            if (p) *p = strdup(mimes[i]);
+        }
+        wlr_seat_set_selection(w->server->seat, &ns->base, serial);
+    }
+}
+
+static void notes_set_primary_from_selection(aurade_widgets_t *w) {
+    notes_copy_selection(w, true);
+}
+
+/* Async paste from Wayland clipboard (Ctrl+V) or primary selection (BTN_MIDDLE) */
+typedef struct {
+    aurade_widgets_t *w;
+    int fd;
+    struct wl_event_source *src;
+    char buf[2048];
+    size_t len;
+} notes_paste_read_t;
+
+static int notes_on_paste_readable(int fd, uint32_t mask, void *data) {
+    (void)mask;
+    notes_paste_read_t *pr = data;
+    while (pr->len + 1 < sizeof(pr->buf)) {
+        ssize_t n = read(fd, pr->buf + pr->len, sizeof(pr->buf) - 1 - pr->len);
+        if (n > 0) { pr->len += (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+        break;
+    }
+    pr->buf[pr->len] = '\0';
+
+    aurade_widgets_t *w = pr->w;
+    if (w && w->server && pr->len > 0) {
+        int idx = w->notes_widget_idx;
+        if (idx >= 0 && idx < w->server->config.widgets_count) {
+            notes_delete_selection(w);
+            // Normalize \r\n -> \n and clamp to buffer space
+            char clean[2048];
+            size_t clen = 0;
+            for (size_t i = 0; i < pr->len && clen + 1 < sizeof(clean); i++) {
+                if (pr->buf[i] == '\r') continue;
+                clean[clen++] = pr->buf[i];
+            }
+            clean[clen] = '\0';
+            int avail = (int)sizeof(w->notes_text) - 1 - w->notes_len;
+            if ((int)clen > avail) {
+                clen = (size_t)(avail > 0 ? avail : 0);
+                while (clen > 0 && (((unsigned char)clean[clen] & 0xC0) == 0x80)) clen--;
+            }
+            if (clen > 0) {
+                memmove(w->notes_text + w->notes_cursor + clen,
+                        w->notes_text + w->notes_cursor,
+                        (size_t)(w->notes_len - w->notes_cursor + 1));
+                memcpy(w->notes_text + w->notes_cursor, clean, clen);
+                w->notes_cursor += (int)clen;
+                w->notes_len += (int)clen;
+                notes_save_internal(w, w->server->config.widgets[idx].command);
+                render_slot(w, idx);
+                schedule_all_outputs(w->server);
+            }
+        }
+    }
+
+    wl_event_source_remove(pr->src);
+    close(fd);
+    free(pr);
+    return 0;
+}
+
+static const char *notes_pick_text_mime(struct wl_array *mimes) {
+    if (!mimes) return NULL;
+    static const char *const pref[] = {
+        "text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", NULL
+    };
+    for (int i = 0; pref[i]; i++) {
+        char **p;
+        wl_array_for_each(p, mimes) {
+            if (*p && strcmp(*p, pref[i]) == 0) return pref[i];
+        }
+    }
+    return NULL;
+}
+
+static void notes_request_paste(aurade_widgets_t *w, bool primary) {
+    if (!w || !w->server || !w->server->seat) return;
+    const char *mime = NULL;
+    if (primary) {
+        if (!w->server->seat->primary_selection_source) return;
+        mime = notes_pick_text_mime(&w->server->seat->primary_selection_source->mime_types);
+    } else {
+        if (!w->server->seat->selection_source) return;
+        mime = notes_pick_text_mime(&w->server->seat->selection_source->mime_types);
+    }
+    if (!mime) return;
+
+    int fds[2];
+    if (pipe(fds) != 0) return;
+    fcntl(fds[0], F_SETFL, O_NONBLOCK);
+    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+
+    notes_paste_read_t *pr = calloc(1, sizeof(*pr));
+    if (!pr) { close(fds[0]); close(fds[1]); return; }
+    pr->w = w;
+    pr->fd = fds[0];
+    struct wl_event_loop *loop = wl_display_get_event_loop(w->server->wl_display);
+    pr->src = wl_event_loop_add_fd(loop, fds[0], WL_EVENT_READABLE | WL_EVENT_HANGUP,
+                                   notes_on_paste_readable, pr);
+
+    if (primary) {
+        wlr_primary_selection_source_send(w->server->seat->primary_selection_source, mime, fds[1]);
+    } else {
+        wlr_data_source_send(w->server->seat->selection_source, mime, fds[1]);
+    }
+}
+
 bool widgets_handle_key(aurade_widgets_t *w, xkb_keysym_t sym,
-                        struct xkb_state *xkb_state, bool pressed) {
+                        xkb_keysym_t latin_sym, struct xkb_state *xkb_state,
+                        bool pressed) {
     if (!w || !w->notes_focused || !pressed) return false;
     int idx = w->notes_widget_idx;
     if (idx < 0 || idx >= w->server->config.widgets_count) {
@@ -1674,12 +2056,57 @@ bool widgets_handle_key(aurade_widgets_t *w, xkb_keysym_t sym,
     if (w->notes_cursor < 0) w->notes_cursor = 0;
     if (w->notes_cursor > w->notes_len) w->notes_cursor = w->notes_len;
 
+    bool ctrl = xkb_state && xkb_state_mod_name_is_active(xkb_state, XKB_MOD_NAME_CTRL,
+                                                          XKB_STATE_MODS_EFFECTIVE) > 0;
+    bool shift = xkb_state && xkb_state_mod_name_is_active(xkb_state, XKB_MOD_NAME_SHIFT,
+                                                           XKB_STATE_MODS_EFFECTIVE) > 0;
+
+    if (ctrl) {
+        if (sym == XKB_KEY_a || sym == XKB_KEY_A || latin_sym == XKB_KEY_a || latin_sym == XKB_KEY_A) {
+            w->notes_sel_anchor = 0;
+            w->notes_cursor = w->notes_len;
+            render_slot(w, idx);
+            schedule_all_outputs(w->server);
+            return true;
+        }
+        if (sym == XKB_KEY_c || sym == XKB_KEY_C || latin_sym == XKB_KEY_c || latin_sym == XKB_KEY_C) {
+            notes_copy_selection(w, false);
+            return true;
+        }
+        if (sym == XKB_KEY_x || sym == XKB_KEY_X || latin_sym == XKB_KEY_x || latin_sym == XKB_KEY_X) {
+            notes_copy_selection(w, false);
+            if (notes_delete_selection(w)) {
+                notes_save_internal(w, w->server->config.widgets[idx].command);
+                render_slot(w, idx);
+                schedule_all_outputs(w->server);
+            }
+            return true;
+        }
+        if (sym == XKB_KEY_v || sym == XKB_KEY_V || latin_sym == XKB_KEY_v || latin_sym == XKB_KEY_V) {
+            notes_request_paste(w, false);
+            return true;
+        }
+        return true;
+    }
+
     if (sym == XKB_KEY_Escape) {
         w->notes_focused = false;
+        w->notes_sel_anchor = -1;
         render_slot(w, idx);
         schedule_all_outputs(w->server);
         return true;
     }
+
+    if (sym == XKB_KEY_Left || sym == XKB_KEY_Right ||
+        sym == XKB_KEY_Home || sym == XKB_KEY_End ||
+        sym == XKB_KEY_Up || sym == XKB_KEY_Down) {
+        if (shift) {
+            if (w->notes_sel_anchor < 0) w->notes_sel_anchor = w->notes_cursor;
+        } else {
+            w->notes_sel_anchor = -1;
+        }
+    }
+
     if (sym == XKB_KEY_Left) {
         w->notes_cursor = notes_utf8_prev(w->notes_text, w->notes_cursor);
         render_slot(w, idx);
@@ -1740,7 +2167,11 @@ bool widgets_handle_key(aurade_widgets_t *w, xkb_keysym_t sym,
         return true;
     }
     if (sym == XKB_KEY_BackSpace) {
-        if (w->notes_cursor > 0) {
+        if (notes_delete_selection(w)) {
+            notes_save_internal(w, w->server->config.widgets[idx].command);
+            render_slot(w, idx);
+            schedule_all_outputs(w->server);
+        } else if (w->notes_cursor > 0) {
             int prev = notes_utf8_prev(w->notes_text, w->notes_cursor);
             int del = w->notes_cursor - prev;
             memmove(w->notes_text + prev, w->notes_text + w->notes_cursor,
@@ -1754,7 +2185,11 @@ bool widgets_handle_key(aurade_widgets_t *w, xkb_keysym_t sym,
         return true;
     }
     if (sym == XKB_KEY_Delete) {
-        if (w->notes_cursor < w->notes_len) {
+        if (notes_delete_selection(w)) {
+            notes_save_internal(w, w->server->config.widgets[idx].command);
+            render_slot(w, idx);
+            schedule_all_outputs(w->server);
+        } else if (w->notes_cursor < w->notes_len) {
             int nxt = notes_utf8_next(w->notes_text, w->notes_len, w->notes_cursor);
             int del = nxt - w->notes_cursor;
             memmove(w->notes_text + w->notes_cursor, w->notes_text + nxt,
@@ -1767,6 +2202,7 @@ bool widgets_handle_key(aurade_widgets_t *w, xkb_keysym_t sym,
         return true;
     }
     if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
+        notes_delete_selection(w);
         if (w->notes_len < (int)sizeof(w->notes_text) - 2) {
             memmove(w->notes_text + w->notes_cursor + 1, w->notes_text + w->notes_cursor,
                     (size_t)(w->notes_len - w->notes_cursor + 1));
@@ -1782,6 +2218,7 @@ bool widgets_handle_key(aurade_widgets_t *w, xkb_keysym_t sym,
     if (xkb_state) {
         uint32_t cp = xkb_keysym_to_utf32(sym);
         if (cp >= 32) {
+            notes_delete_selection(w);
             gchar gbuf[8];
             int gl = g_unichar_to_utf8((gunichar)cp, gbuf);
             if (gl > 0 && w->notes_len + gl < (int)sizeof(w->notes_text) - 1) {
@@ -1815,5 +2252,5 @@ void widgets_unfocus(aurade_widgets_t *w) {
 }
 
 bool widgets_is_dragging(const aurade_widgets_t *w) {
-    return w && (w->drag_pending || w->dragging);
+    return w && (w->drag_pending || w->dragging || w->notes_selecting);
 }

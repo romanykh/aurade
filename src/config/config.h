@@ -78,6 +78,28 @@ typedef struct {
     char kb_variant[128];           // e.g. ",winkeysenhanced"
     char kb_model[64];              // e.g. "pc105"
     char kb_options[256];           // e.g. "grp:alt_shift_toggle"
+    char clipboard_shortcut[64];    // e.g. "Super+V" (configurable clipboard menu toggle)
+
+    // Configurable System Shortcuts (empty string = disabled; no F-keys by default)
+    char sc_switch_layout[64];
+    char sc_lock_screen[64];
+    char sc_close_window[64];
+    char sc_minimize_window[64];
+    char sc_maximize_window[64];
+    char sc_toggle_floating[64];
+    char sc_tile_left[64];
+    char sc_tile_right[64];
+    char sc_mission_control[64];
+    char sc_launchpad[64];
+    char sc_control_center[64];
+    char sc_screenshot[64];
+    char sc_screenshot_region[64];
+    char sc_screen_record[64];
+    char sc_volume_up[64];
+    char sc_volume_down[64];
+    char sc_volume_mute[64];
+    char sc_brightness_up[64];
+    char sc_brightness_down[64];
 
 #define DOCK_THEME_MODERN "modern"
 #define DOCK_THEME_TABLE_3D "table_3d"

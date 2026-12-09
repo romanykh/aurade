@@ -12,6 +12,7 @@
 #include "shell/control_center.h"
 #include "shell/osd.h"
 #include "shell/window_switcher.h"
+#include "shell/clipboard_menu.h"
 #include "ext/extension.h"
 #include "shell/screenshot.h"
 #include "shell/notifications.h"
@@ -661,12 +662,13 @@ static void output_frame(struct wl_listener *listener, void *data) {
     bool cc_animating = server->control_center && server->control_center->active &&
         (control_center_is_animating(server->control_center) || server->control_center->needs_render);
     bool osd_animating = server->osd && osd_is_animating(server->osd);
+    bool cb_animating = server->clipboard_menu && clipboard_menu_is_animating(server->clipboard_menu);
     bool notif_animating = server->notifications && notifications_is_animating(server->notifications);
     bool close_animating = !wl_list_empty(&server->close_anims);
 
     if (view_animating || close_animating || dock_animating || topbar_animating || launchpad_animating || lockscreen_animating ||
         mc_animating || cc_animating || server->gesture_animating || server->workspace_animating || server->gesture_in_progress ||
-        osd_animating || notif_animating ||
+        osd_animating || cb_animating || notif_animating ||
         wlr_scene_output_needs_frame(output->scene_output)) {
         wlr_output_schedule_frame(output->wlr_output);
     }
@@ -701,6 +703,7 @@ static void server_resize_shell_for_output(aurade_server_t *server, int w, int h
     if (server->screenshot) screenshot_resize(server->screenshot, w, h);
     if (server->osd) osd_resize(server->osd, w, h);
     if (server->window_switcher) window_switcher_resize(server->window_switcher, w, h);
+    if (server->clipboard_menu) clipboard_menu_resize(server->clipboard_menu, w, h);
     if (server->notifications) notifications_resize(server->notifications, w, h);
     if (server->lockscreen) lockscreen_resize(server->lockscreen, w, h);
 }
@@ -1647,7 +1650,8 @@ static void cursor_motion(struct wl_listener *listener, void *data) {
     }
     if (server->launchpad && server->launchpad->active) {
         if (!server->launchpad->is_dragging && server->dock &&
-            (dock_pointer_owns(server->dock, lx, ly) || server->dock->mouse_over_dock)) {
+            (dock_pointer_owns(server->dock, lx, ly) || server->dock->mouse_over_dock ||
+             dock_context_menu_is_open(server->dock))) {
             dock_handle_motion(server->dock, lx, ly);
         }
         launchpad_handle_motion(server->launchpad, lx, ly);
@@ -1698,6 +1702,31 @@ static void cursor_motion(struct wl_listener *listener, void *data) {
         }
     }
 
+    // Dragging an item OUT of the floating clipboard menu into a window or desktop
+    if (server->clipboard_menu && clipboard_menu_is_dragging(server->clipboard_menu)) {
+        clipboard_menu_handle_motion(server->clipboard_menu, lx, ly);
+        struct wlr_surface *dnd_surf = NULL;
+        double dnd_sx = 0.0, dnd_sy = 0.0;
+        server_view_at(server, lx, ly, &dnd_surf, &dnd_sx, &dnd_sy);
+        clipboard_menu_update_dnd(server->clipboard_menu, lx, ly,
+                                  dnd_surf, dnd_sx, dnd_sy, event->time_msec);
+        wlr_seat_pointer_clear_focus(server->seat);
+        server_set_pointer_constraint(server, NULL);
+        wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "grabbing");
+        return;
+    }
+
+    // Non-modal floating clipboard menu hover capture when cursor is inside panel (not during DnD)
+    if (!server->seat->drag && server->clipboard_menu &&
+        clipboard_menu_is_open(server->clipboard_menu) &&
+        clipboard_menu_contains(server->clipboard_menu, lx, ly)) {
+        clipboard_menu_handle_motion(server->clipboard_menu, lx, ly);
+        wlr_seat_pointer_clear_focus(server->seat);
+        server_set_pointer_constraint(server, NULL);
+        wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
+        return;
+    }
+
     // Normal client surface focus & hit testing
     struct wlr_surface *surface = NULL;
     double sx, sy;
@@ -1706,10 +1735,28 @@ static void cursor_motion(struct wl_listener *listener, void *data) {
     // If a Wayland Drag-and-Drop session is active, route motion and enter/leave
     // across whichever surface is under the cursor, and update drag icon position.
     if (server->seat->drag) {
+        if (server->clipboard_menu && clipboard_menu_is_open(server->clipboard_menu)) {
+            if (clipboard_menu_contains(server->clipboard_menu, lx, ly)) {
+                wlr_seat_pointer_clear_focus(server->seat);
+                server_set_pointer_constraint(server, NULL);
+                if (server->seat->drag->source) {
+                    const char *mime = clipboard_menu_pick_drag_mime(server->seat->drag->source);
+                    wlr_data_source_dnd_action(server->seat->drag->source,
+                                               WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+                    wlr_data_source_accept(server->seat->drag->source, 0, mime);
+                }
+                clipboard_menu_set_drag_hover(server->clipboard_menu, true);
+                drag_icons_update_position(server);
+                return;
+            }
+            clipboard_menu_set_drag_hover(server->clipboard_menu, false);
+        }
         if (!surface) {
             wlr_seat_pointer_clear_focus(server->seat);
             server_set_pointer_constraint(server, NULL);
             if (server->seat->drag->source) {
+                wlr_data_source_dnd_action(server->seat->drag->source,
+                                           WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
                 wlr_data_source_accept(server->seat->drag->source, 0, "text/uri-list");
             }
         } else {
@@ -1867,6 +1914,34 @@ static void close_overlay(aurade_server_t *server) {
     gesture_spring_close(server);
 }
 
+static void server_toggle_overlay_mode(aurade_server_t *server, gesture_mode_t mode) {
+    if (!server) return;
+    if (server->gesture_mode == mode ||
+        (mode == GESTURE_MODE_MISSION_CONTROL && server->mission_control && server->mission_control->active) ||
+        (mode == GESTURE_MODE_LAUNCHPAD && server->launchpad && server->launchpad->active) ||
+        (mode == GESTURE_MODE_CONTROL_CENTER && server->control_center && server->control_center->active)) {
+        close_overlay(server);
+        return;
+    }
+    if (server->gesture_mode != GESTURE_MODE_IDLE) {
+        close_overlay(server);
+    }
+    server->gesture_mode = mode;
+    server->gesture_progress = 0.0;
+    server->gesture_is_closing = false;
+    server->gesture_in_progress = false;
+    if (mode == GESTURE_MODE_MISSION_CONTROL && server->mission_control) {
+        mission_control_begin(server->mission_control);
+    } else if (mode == GESTURE_MODE_LAUNCHPAD && server->launchpad) {
+        launchpad_begin(server->launchpad);
+    } else if (mode == GESTURE_MODE_CONTROL_CENTER && server->control_center) {
+        control_center_begin(server->control_center);
+    }
+    spring_simulation_start(&server->gesture_spring, &server->config.spring, 0.0, 1.0, 0.0);
+    server->gesture_animating = true;
+    schedule_all_outputs(server);
+}
+
 void server_close_overlay(aurade_server_t *server) {
     if (!server) return;
     close_overlay(server);
@@ -1878,6 +1953,7 @@ static void server_lock_screen_internal(aurade_server_t *server, bool immediate)
 
     server_dismiss_popups(server);
     if (server->topbar) topbar_close_power_menu(server->topbar);
+    if (server->clipboard_menu) clipboard_menu_close(server->clipboard_menu);
     if (server->dock && dock_context_menu_is_open(server->dock)) {
         dock_close_context_menu(server->dock);
     }
@@ -1956,6 +2032,14 @@ static void cursor_button(struct wl_listener *listener, void *data) {
         if (widgets_handle_button(server->widgets, lx, ly, event->button, pressed)) {
             return;
         }
+    }
+
+    if (!pressed && server->clipboard_menu && clipboard_menu_is_dragging(server->clipboard_menu)) {
+        struct wlr_surface *drop_surf = NULL;
+        double sx = 0.0, sy = 0.0;
+        server_view_at(server, lx, ly, &drop_surf, &sx, &sy);
+        clipboard_menu_handle_release(server->clipboard_menu, lx, ly, drop_surf, sx, sy);
+        return;
     }
 
     if (!pressed && server->desktop_icons && desktop_icons_is_dragging(server->desktop_icons)) {
@@ -2126,13 +2210,25 @@ static void cursor_button(struct wl_listener *listener, void *data) {
         }
 
         if (forwarded || server->seat->drag) {
-            if (server->seat->drag && server->seat->drag->source && server->desktop_icons) {
-                struct wlr_surface *drop_surf = NULL;
-                double sx = 0.0, sy = 0.0;
-                server_view_at(server, lx, ly, &drop_surf, &sx, &sy);
-                if (!drop_surf) {
-                    desktop_icons_receive_external_drop(server->desktop_icons,
-                                                        server->seat->drag->source, lx, ly);
+            if (server->seat->drag && server->seat->drag->source) {
+                if (server->clipboard_menu &&
+                    clipboard_menu_is_open(server->clipboard_menu) &&
+                    clipboard_menu_contains(server->clipboard_menu, lx, ly)) {
+                    wlr_data_source_dnd_action(server->seat->drag->source,
+                                               WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+                    clipboard_menu_receive_data_source(server->clipboard_menu,
+                                                       server->seat->drag->source);
+                    clipboard_menu_set_drag_hover(server->clipboard_menu, false);
+                } else if (server->desktop_icons) {
+                    struct wlr_surface *drop_surf = NULL;
+                    double sx = 0.0, sy = 0.0;
+                    server_view_at(server, lx, ly, &drop_surf, &sx, &sy);
+                    if (!drop_surf) {
+                        wlr_data_source_dnd_action(server->seat->drag->source,
+                                                   WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+                        desktop_icons_receive_external_drop(server->desktop_icons,
+                                                            server->seat->drag->source, lx, ly);
+                    }
                 }
             }
             wlr_seat_pointer_notify_button(server->seat, event->time_msec,
@@ -2286,6 +2382,21 @@ static void cursor_button(struct wl_listener *listener, void *data) {
         server_dismiss_popups(server);
         wlr_seat_pointer_clear_focus(server->seat);
         return;
+    }
+
+    // Floating clipboard / drop-shelf menu: clicks inside operate it;
+    // clicks outside drop its keyboard focus but keep it open so users can
+    // drag files/text from windows or desktop directly into it.
+    if (server->clipboard_menu && clipboard_menu_is_open(server->clipboard_menu)) {
+        if (clipboard_menu_contains(server->clipboard_menu, lx, ly)) {
+            if (left) {
+                clipboard_menu_handle_press(server->clipboard_menu, lx, ly);
+            }
+            server_dismiss_popups(server);
+            wlr_seat_pointer_clear_focus(server->seat);
+            return;
+        }
+        clipboard_menu_set_kb_focused(server->clipboard_menu, false);
     }
 
     // The menu bar only responds to primary clicks. Never let a secondary
@@ -2556,6 +2667,14 @@ static void cursor_axis(struct wl_listener *listener, void *data) {
     if (server->launchpad && server->launchpad->active) {
         launchpad_handle_axis(server->launchpad, event->orientation, delta, delta_discrete);
         schedule_all_outputs(server);
+        return;
+    }
+
+    if (server->clipboard_menu && clipboard_menu_is_open(server->clipboard_menu) &&
+        clipboard_menu_contains(server->clipboard_menu, server->cursor->x, server->cursor->y)) {
+        if (event->orientation == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+            clipboard_menu_handle_scroll(server->clipboard_menu, delta);
+        }
         return;
     }
 
@@ -3065,7 +3184,7 @@ static int de_key_repeat_cb(void *data) {
         lockscreen_handle_key(server->lockscreen, syms[0], keyboard->xkb_state, true);
         handled = true;
     } else if (server->widgets && widgets_is_notes_focused(server->widgets)) {
-        handled = widgets_handle_key(server->widgets, syms[0], keyboard->xkb_state, true);
+        handled = widgets_handle_key(server->widgets, syms[0], syms[0], keyboard->xkb_state, true);
     } else if (!server_has_exclusive_layer_surface(server)) {
         if (server->control_center && control_center_is_open(server->control_center)) {
             handled = control_center_handle_key(server->control_center, syms[0], true);
@@ -3190,17 +3309,16 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
         // Launchpad / Control Center and receive all remaining keys including Escape.
         bool exclusive_layer = server_has_exclusive_layer_surface(server);
 
-        // Input-source switch (Super+Space) must work inside Notes, Launchpad, and Control Center
-        // instead of typing a literal space into their text fields.
-        if (pressed && super && !exclusive_layer &&
-            (sym == XKB_KEY_space || (n_base_syms > 0 && base_syms[0] == XKB_KEY_space) ||
-             latin_sym == XKB_KEY_space)) {
+        // Input-source switch (configurable, default Super+Space) must work inside
+        // Notes, Launchpad, and Control Center instead of typing into their text fields.
+        if (pressed && !exclusive_layer &&
+            shortcut_matches_event(server->config.sc_switch_layout, super, ctrl, alt, shift, sym, latin_sym)) {
             keyboard_cycle_layout(server, keyboard);
             return;
         }
 
         if (server->widgets && widgets_is_notes_focused(server->widgets) &&
-            widgets_handle_key(server->widgets, sym, keyboard->xkb_state, pressed)) {
+            widgets_handle_key(server->widgets, sym, latin_sym, keyboard->xkb_state, pressed)) {
             if (pressed && sym != XKB_KEY_Escape) {
                 de_key_repeat_start(server, keyboard, keycode);
             }
@@ -3208,7 +3326,7 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
         }
 
         if (server->desktop_icons &&
-            desktop_icons_handle_key(server->desktop_icons, sym, pressed)) {
+            desktop_icons_handle_key(server->desktop_icons, sym, latin_sym, ctrl, pressed)) {
             return;
         }
 
@@ -3220,28 +3338,30 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
             return;
         }
 
-        // Global screenshot / screen recording shortcuts must work even when
-        // Launchpad (fullscreen or windowed) or Control Center is active.
-        if (pressed && (sym == XKB_KEY_Print || sym == XKB_KEY_Sys_Req)) {
-            if (server->screenshot) {
+        // Global screenshot / screen recording shortcuts (configurable; work over overlays too).
+        if (pressed && !exclusive_layer && server->screenshot) {
+            if (shortcut_matches_event(server->config.sc_screenshot_region, super, ctrl, alt, shift, sym, latin_sym)) {
                 if (screenshot_is_recording(server->screenshot)) {
                     screenshot_stop_recording(server->screenshot);
-                } else if (shift) {
+                } else {
                     screenshot_begin_region(server->screenshot);
+                }
+                return;
+            }
+            if (shortcut_matches_event(server->config.sc_screenshot, super, ctrl, alt, shift, sym, latin_sym)) {
+                if (screenshot_is_recording(server->screenshot)) {
+                    screenshot_stop_recording(server->screenshot);
                 } else {
                     screenshot_begin(server->screenshot);
                 }
-            }
-            return;
-        }
-        if (pressed && super && shift) {
-            if (sym == XKB_KEY_s || sym == XKB_KEY_S || latin_sym == XKB_KEY_s || latin_sym == XKB_KEY_S ||
-                sym == XKB_KEY_5 || (n_base_syms > 0 && base_syms[0] == XKB_KEY_5)) {
-                if (server->screenshot) screenshot_begin(server->screenshot);
                 return;
             }
-            if (sym == XKB_KEY_r || sym == XKB_KEY_R || latin_sym == XKB_KEY_r || latin_sym == XKB_KEY_R) {
-                if (server->screenshot) screenshot_begin_video(server->screenshot);
+            if (shortcut_matches_event(server->config.sc_screen_record, super, ctrl, alt, shift, sym, latin_sym)) {
+                if (screenshot_is_recording(server->screenshot)) {
+                    screenshot_stop_recording(server->screenshot);
+                } else {
+                    screenshot_begin_video(server->screenshot);
+                }
                 return;
             }
         }
@@ -3307,6 +3427,21 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
                                      (shift || sym == XKB_KEY_ISO_Left_Tab) ? -1 : 1);
             }
             return;
+        }
+
+        // Configurable Clipboard / Drop-Shelf menu shortcut (default: Super+V).
+        if (pressed && !exclusive_layer && server->clipboard_menu &&
+            shortcut_matches_event(server->config.clipboard_shortcut, super, ctrl, alt, shift, sym, latin_sym)) {
+            clipboard_menu_toggle(server->clipboard_menu);
+            return;
+        }
+
+        // Clipboard menu keyboard navigation when open and keyboard-focused.
+        if (!exclusive_layer && server->clipboard_menu &&
+            clipboard_menu_is_kb_focused(server->clipboard_menu)) {
+            if (clipboard_menu_handle_key(server->clipboard_menu, sym, pressed)) {
+                return;
+            }
         }
 
         // Control Center gets text input and keys (Esc, Enter, Wi-Fi password) first.
@@ -3395,23 +3530,6 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
             return;
         }
 
-        // Print / Sys_Req key handling:
-        // If recording is active, pressing Print stops recording gracefully.
-        // Otherwise, opens the interactive Screenshot & Screen Recording suite
-        // (or direct region selection if Shift is held).
-        if (sym == XKB_KEY_Print || sym == XKB_KEY_Sys_Req) {
-            if (server->screenshot) {
-                if (screenshot_is_recording(server->screenshot)) {
-                    screenshot_stop_recording(server->screenshot);
-                } else if (shift) {
-                    screenshot_begin_region(server->screenshot);
-                } else {
-                    screenshot_begin(server->screenshot);
-                }
-            }
-            return;
-        }
-
         // Escape dismisses the power menu before anything else.
         if (sym == XKB_KEY_Escape && topbar_power_menu_is_open(server->topbar)) {
             topbar_close_power_menu(server->topbar);
@@ -3458,19 +3576,66 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
             return;
         }
 
-        // Lock screen activation shortcuts: Super+L, Ctrl+Alt+L, or Ctrl+Super+Q (desktop standard)
-        if ((super && (sym == XKB_KEY_l || sym == XKB_KEY_L || latin_sym == XKB_KEY_l || latin_sym == XKB_KEY_L)) ||
-            (ctrl && alt && (sym == XKB_KEY_l || sym == XKB_KEY_L || latin_sym == XKB_KEY_l || latin_sym == XKB_KEY_L)) ||
-            (ctrl && super && (sym == XKB_KEY_q || sym == XKB_KEY_Q || latin_sym == XKB_KEY_q || latin_sym == XKB_KEY_Q))) {
+        // Configurable System Shortcuts (zero F-keys bound by default).
+        if (shortcut_matches_event(server->config.sc_lock_screen, super, ctrl, alt, shift, sym, latin_sym)) {
             server_lock_screen(server);
             return;
         }
-
-        if (alt && sym == XKB_KEY_F4) {
-            if (server->focused_view) {
-                view_close(server->focused_view);
-                return;
-            }
+        if (shortcut_matches_event(server->config.sc_close_window, super, ctrl, alt, shift, sym, latin_sym)) {
+            if (server->focused_view) view_close(server->focused_view);
+            return;
+        }
+        if (shortcut_matches_event(server->config.sc_minimize_window, super, ctrl, alt, shift, sym, latin_sym)) {
+            if (server->focused_view) view_minimize(server->focused_view);
+            return;
+        }
+        if (shortcut_matches_event(server->config.sc_maximize_window, super, ctrl, alt, shift, sym, latin_sym)) {
+            if (server->focused_view) view_toggle_maximize(server->focused_view);
+            return;
+        }
+        if (shortcut_matches_event(server->config.sc_toggle_floating, super, ctrl, alt, shift, sym, latin_sym)) {
+            if (server->focused_view) view_toggle_floating(server->focused_view);
+            return;
+        }
+        if (shortcut_matches_event(server->config.sc_tile_left, super, ctrl, alt, shift, sym, latin_sym)) {
+            if (server->focused_view) view_tile(server->focused_view, true);
+            return;
+        }
+        if (shortcut_matches_event(server->config.sc_tile_right, super, ctrl, alt, shift, sym, latin_sym)) {
+            if (server->focused_view) view_tile(server->focused_view, false);
+            return;
+        }
+        if (shortcut_matches_event(server->config.sc_mission_control, super, ctrl, alt, shift, sym, latin_sym)) {
+            server_toggle_overlay_mode(server, GESTURE_MODE_MISSION_CONTROL);
+            return;
+        }
+        if (shortcut_matches_event(server->config.sc_launchpad, super, ctrl, alt, shift, sym, latin_sym)) {
+            server_toggle_overlay_mode(server, GESTURE_MODE_LAUNCHPAD);
+            return;
+        }
+        if (shortcut_matches_event(server->config.sc_control_center, super, ctrl, alt, shift, sym, latin_sym)) {
+            server_toggle_overlay_mode(server, GESTURE_MODE_CONTROL_CENTER);
+            return;
+        }
+        if (shortcut_matches_event(server->config.sc_volume_up, super, ctrl, alt, shift, sym, latin_sym)) {
+            server_adjust_volume(server, 0.05);
+            return;
+        }
+        if (shortcut_matches_event(server->config.sc_volume_down, super, ctrl, alt, shift, sym, latin_sym)) {
+            server_adjust_volume(server, -0.05);
+            return;
+        }
+        if (shortcut_matches_event(server->config.sc_volume_mute, super, ctrl, alt, shift, sym, latin_sym)) {
+            server_toggle_mute(server);
+            return;
+        }
+        if (shortcut_matches_event(server->config.sc_brightness_up, super, ctrl, alt, shift, sym, latin_sym)) {
+            server_adjust_brightness(server, 0.05);
+            return;
+        }
+        if (shortcut_matches_event(server->config.sc_brightness_down, super, ctrl, alt, shift, sym, latin_sym)) {
+            server_adjust_brightness(server, -0.05);
+            return;
         }
 
         // Custom user-defined shortcuts
@@ -3484,31 +3649,8 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
             }
         }
 
-        // Global glass-style shortcuts.
+        // Remaining built-in Super workspace & focus-cycle shortcuts.
         if (super) {
-            if (shift && (sym == XKB_KEY_s || sym == XKB_KEY_S || latin_sym == XKB_KEY_s || latin_sym == XKB_KEY_S)) {
-                if (server->screenshot) screenshot_begin(server->screenshot);
-                return;
-            }
-            if (shift && (sym == XKB_KEY_r || sym == XKB_KEY_R || latin_sym == XKB_KEY_r || latin_sym == XKB_KEY_R)) {
-                if (server->screenshot) screenshot_begin_video(server->screenshot);
-                return;
-            }
-            if (shift && (sym == XKB_KEY_5 || (n_base_syms > 0 && base_syms[0] == XKB_KEY_5))) {
-                if (server->screenshot) screenshot_begin(server->screenshot);
-                return;
-            }
-            if (sym == XKB_KEY_q || sym == XKB_KEY_Q || latin_sym == XKB_KEY_q || latin_sym == XKB_KEY_Q ||
-                sym == XKB_KEY_w || sym == XKB_KEY_W || latin_sym == XKB_KEY_w || latin_sym == XKB_KEY_W) {
-                if (server->focused_view) view_close(server->focused_view);
-                return;
-            }
-            if (sym == XKB_KEY_space) {
-                // System input-source switch. Cycles the XKB groups
-                // loaded from the system layout, e.g. us -> ua -> us.
-                keyboard_cycle_layout(server, keyboard);
-                return;
-            }
             if (n_base_syms > 0 && base_syms[0] >= XKB_KEY_1 && base_syms[0] <= XKB_KEY_4) {
                 int ws = base_syms[0] - XKB_KEY_1;
                 if (shift) {
@@ -3531,80 +3673,19 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
                 }
                 return;
             }
-            if (latin_sym == XKB_KEY_q || latin_sym == XKB_KEY_Q ||
-                latin_sym == XKB_KEY_w || latin_sym == XKB_KEY_W) {
-                if (server->focused_view) { view_close(server->focused_view); return; }
-            }
-            if (latin_sym == XKB_KEY_m || latin_sym == XKB_KEY_M) {
-                if (server->focused_view) { view_minimize(server->focused_view); return; }
-            }
-            if (latin_sym == XKB_KEY_f || latin_sym == XKB_KEY_F) {
-                if (server->focused_view) { view_toggle_maximize(server->focused_view); return; }
-            }
-            if (latin_sym == XKB_KEY_v || latin_sym == XKB_KEY_V) {
-                if (server->focused_view) { view_toggle_floating(server->focused_view); return; }
-            }
-            switch (sym) {
-                case XKB_KEY_Return:
-                case XKB_KEY_KP_Enter:
-                    app_launch_command("foot");
-                    return;
-                case XKB_KEY_q:
-                case XKB_KEY_Q:
-                case XKB_KEY_w:
-                case XKB_KEY_W:
-                    if (server->focused_view) { view_close(server->focused_view); return; }
-                    break;
-                case XKB_KEY_v:
-                case XKB_KEY_V:
-                    if (server->focused_view) { view_toggle_floating(server->focused_view); return; }
-                    break;
-                case XKB_KEY_m:
-                    if (server->focused_view) { view_minimize(server->focused_view); return; }
-                    break;
-                case XKB_KEY_f:
-                case XKB_KEY_Up:
-                    if (server->focused_view) { view_toggle_maximize(server->focused_view); return; }
-                    break;
-                case XKB_KEY_Left:
-                    if (server->focused_view) { view_tile(server->focused_view, true); return; }
-                    break;
-                case XKB_KEY_Right:
-                    if (server->focused_view) { view_tile(server->focused_view, false); return; }
-                    break;
-                case XKB_KEY_F1:
-                    server_adjust_brightness(server, -0.05);
-                    return;
-                case XKB_KEY_F2:
-                    server_adjust_brightness(server, 0.05);
-                    return;
-                case XKB_KEY_F10:
-                    server_toggle_mute(server);
-                    return;
-                case XKB_KEY_F11:
-                case XKB_KEY_minus:
-                    server_adjust_volume(server, -0.05);
-                    return;
-                case XKB_KEY_F12:
-                case XKB_KEY_equal:
-                case XKB_KEY_plus:
-                    server_adjust_volume(server, 0.05);
-                    return;
-                case XKB_KEY_Tab:
-                    // Cycle focus through the visible windows.
-                    if (!wl_list_empty(&server->views)) {
-                        aurade_view_t *first = wl_container_of(server->views.next, first, link);
-                        aurade_view_t *next = first;
-                        if (server->focused_view) {
-                            aurade_view_t *cur = server->focused_view;
-                            next = wl_container_of(cur->link.next, next, link);
-                            if (&next->link == &server->views) next = first;
-                        }
-                        if (!next->minimized) view_focus(next);
+            if (sym == XKB_KEY_Tab) {
+                // Cycle focus through the visible windows.
+                if (!wl_list_empty(&server->views)) {
+                    aurade_view_t *first = wl_container_of(server->views.next, first, link);
+                    aurade_view_t *next = first;
+                    if (server->focused_view) {
+                        aurade_view_t *cur = server->focused_view;
+                        next = wl_container_of(cur->link.next, next, link);
+                        if (&next->link == &server->views) next = first;
                     }
-                    return;
-                default:
-                    break;
+                    if (!next->minimized) view_focus(next);
+                }
+                return;
             }
         }
     }
@@ -5051,6 +5132,11 @@ void server_tick_animations(aurade_server_t *server, double dt) {
         osd_tick(server->osd, dt);
     }
 
+    // 4.5 Clipboard menu open/close animation
+    if (server->clipboard_menu && clipboard_menu_is_animating(server->clipboard_menu)) {
+        clipboard_menu_tick(server->clipboard_menu, dt);
+    }
+
     // 5. Notifications slide & fade animation
     if (server->notifications) {
         notifications_tick(server->notifications, dt);
@@ -5303,6 +5389,7 @@ int main(int argc, char *argv[]) {
     server.screenshot = screenshot_create(&server);
     server.osd = osd_create(&server);
     server.window_switcher = window_switcher_create(&server);
+    server.clipboard_menu = clipboard_menu_create(&server);
     server.notifications = notifications_create(&server);
     server.music_pill = music_pill_create(&server);
     server.lockscreen = lockscreen_create(&server);
@@ -5401,9 +5488,10 @@ if (server.apps_inotify_fd >= 0) {
     setenv("XDG_CURRENT_DESKTOP", "AuraDE", 1);
     if (!getenv("QT_QPA_PLATFORMTHEME")) setenv("QT_QPA_PLATFORMTHEME", "xdgdesktopportal", 1);
     if (!getenv("GTK_USE_PORTAL")) setenv("GTK_USE_PORTAL", "1", 1);
+    if (!getenv("GSK_DEBUG")) setenv("GSK_DEBUG", "full-redraw", 1);
     // Sync session environment with D-Bus (portable for all init systems: OpenRC, runit, systemd, s6)
     system("dbus-update-activation-environment --all 2>/dev/null &");
-    system("if command -v systemctl >/dev/null 2>&1; then systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP QT_QPA_PLATFORMTHEME GTK_USE_PORTAL 2>/dev/null & fi");
+    system("if command -v systemctl >/dev/null 2>&1; then systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP QT_QPA_PLATFORMTHEME GTK_USE_PORTAL GSK_DEBUG 2>/dev/null & fi");
     printf("[AuraDE] Running on WAYLAND_DISPLAY=%s\n", socket_name);
     printf("[AuraDE] Gestures Active: Swipe Up (Mission Control), Down (Exposé), Horizontal (Spaces), Pinch In (Launchpad), Spread (Show Desktop)\n");
     fflush(stdout);
@@ -5434,6 +5522,7 @@ if (server.apps_inotify_fd >= 0) {
     if (server.lockscreen) lockscreen_destroy(server.lockscreen);
     if (server.osd) osd_destroy(server.osd);
     if (server.window_switcher) window_switcher_destroy(server.window_switcher);
+    if (server.clipboard_menu) clipboard_menu_destroy(server.clipboard_menu);
     screenshot_destroy(server.screenshot);
     gesture_engine_destroy(server.gesture_engine);
     if (server.apps_inotify_source) wl_event_source_remove(server.apps_inotify_source);

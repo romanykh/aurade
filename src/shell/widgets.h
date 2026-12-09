@@ -17,7 +17,8 @@ bool widgets_handle_motion(aurade_widgets_t *w, double lx, double ly);
 bool widgets_handle_button(aurade_widgets_t *w, double lx, double ly,
                            uint32_t button, bool pressed);
 bool widgets_handle_key(aurade_widgets_t *w, xkb_keysym_t sym,
-                        struct xkb_state *xkb_state, bool pressed);
+                        xkb_keysym_t latin_sym, struct xkb_state *xkb_state,
+                        bool pressed);
 bool widgets_is_notes_focused(const aurade_widgets_t *w);
 void widgets_unfocus(aurade_widgets_t *w);
 bool widgets_is_dragging(const aurade_widgets_t *w);

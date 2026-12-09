@@ -13,7 +13,7 @@
 bool shortcut_matches_event(const char *combo,
                             bool super, bool ctrl, bool alt, bool shift,
                             xkb_keysym_t sym, xkb_keysym_t latin_sym) {
-    if (!combo || !*combo) return false;
+    if (!combo || !*combo || strcasecmp(combo, "none") == 0) return false;
 
     char buf[128];
     strncpy(buf, combo, sizeof(buf) - 1);
@@ -97,6 +97,15 @@ bool shortcut_matches_event(const char *combo,
         (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter)) {
         return true;
     }
+    if ((target_sym == XKB_KEY_Print || target_sym == XKB_KEY_Sys_Req) &&
+        (sym == XKB_KEY_Print || sym == XKB_KEY_Sys_Req)) {
+        return true;
+    }
+    if ((target_sym == XKB_KEY_equal || target_sym == XKB_KEY_plus) &&
+        (sym == XKB_KEY_equal || sym == XKB_KEY_plus ||
+         latin_sym == XKB_KEY_equal || latin_sym == XKB_KEY_plus)) {
+        return true;
+    }
 
     return false;
 }
@@ -176,6 +185,26 @@ aurade_config_t config_get_defaults(void) {
         .kb_variant = "",
         .kb_model = "",
         .kb_options = "",
+        .clipboard_shortcut = "Super+V",
+        .sc_switch_layout = "Super+Space",
+        .sc_lock_screen = "Super+L",
+        .sc_close_window = "Super+Q",
+        .sc_minimize_window = "Super+M",
+        .sc_maximize_window = "Super+F",
+        .sc_toggle_floating = "Super+Shift+V",
+        .sc_tile_left = "Super+Left",
+        .sc_tile_right = "Super+Right",
+        .sc_mission_control = "",
+        .sc_launchpad = "",
+        .sc_control_center = "Super+C",
+        .sc_screenshot = "Print",
+        .sc_screenshot_region = "Shift+Print",
+        .sc_screen_record = "Super+Shift+R",
+        .sc_volume_up = "Super+equal",
+        .sc_volume_down = "Super+minus",
+        .sc_volume_mute = "",
+        .sc_brightness_up = "",
+        .sc_brightness_down = "",
 
         // Dock
         .dock_enabled = true,
@@ -421,6 +450,26 @@ bool config_load(aurade_config_t *cfg, const char *path) {
         read_string(keyboard, "variant", cfg->kb_variant, sizeof(cfg->kb_variant));
         read_string(keyboard, "model", cfg->kb_model, sizeof(cfg->kb_model));
         read_string(keyboard, "options", cfg->kb_options, sizeof(cfg->kb_options));
+        read_string(keyboard, "clipboard_shortcut", cfg->clipboard_shortcut, sizeof(cfg->clipboard_shortcut));
+        read_string(keyboard, "sc_switch_layout", cfg->sc_switch_layout, sizeof(cfg->sc_switch_layout));
+        read_string(keyboard, "sc_lock_screen", cfg->sc_lock_screen, sizeof(cfg->sc_lock_screen));
+        read_string(keyboard, "sc_close_window", cfg->sc_close_window, sizeof(cfg->sc_close_window));
+        read_string(keyboard, "sc_minimize_window", cfg->sc_minimize_window, sizeof(cfg->sc_minimize_window));
+        read_string(keyboard, "sc_maximize_window", cfg->sc_maximize_window, sizeof(cfg->sc_maximize_window));
+        read_string(keyboard, "sc_toggle_floating", cfg->sc_toggle_floating, sizeof(cfg->sc_toggle_floating));
+        read_string(keyboard, "sc_tile_left", cfg->sc_tile_left, sizeof(cfg->sc_tile_left));
+        read_string(keyboard, "sc_tile_right", cfg->sc_tile_right, sizeof(cfg->sc_tile_right));
+        read_string(keyboard, "sc_mission_control", cfg->sc_mission_control, sizeof(cfg->sc_mission_control));
+        read_string(keyboard, "sc_launchpad", cfg->sc_launchpad, sizeof(cfg->sc_launchpad));
+        read_string(keyboard, "sc_control_center", cfg->sc_control_center, sizeof(cfg->sc_control_center));
+        read_string(keyboard, "sc_screenshot", cfg->sc_screenshot, sizeof(cfg->sc_screenshot));
+        read_string(keyboard, "sc_screenshot_region", cfg->sc_screenshot_region, sizeof(cfg->sc_screenshot_region));
+        read_string(keyboard, "sc_screen_record", cfg->sc_screen_record, sizeof(cfg->sc_screen_record));
+        read_string(keyboard, "sc_volume_up", cfg->sc_volume_up, sizeof(cfg->sc_volume_up));
+        read_string(keyboard, "sc_volume_down", cfg->sc_volume_down, sizeof(cfg->sc_volume_down));
+        read_string(keyboard, "sc_volume_mute", cfg->sc_volume_mute, sizeof(cfg->sc_volume_mute));
+        read_string(keyboard, "sc_brightness_up", cfg->sc_brightness_up, sizeof(cfg->sc_brightness_up));
+        read_string(keyboard, "sc_brightness_down", cfg->sc_brightness_down, sizeof(cfg->sc_brightness_down));
     }
 
     struct json_object *dock = NULL;
@@ -897,6 +946,26 @@ bool config_save(const aurade_config_t *cfg, const char *path) {
     json_object_object_add(keyboard, "variant", json_object_new_string(cfg->kb_variant));
     json_object_object_add(keyboard, "model", json_object_new_string(cfg->kb_model));
     json_object_object_add(keyboard, "options", json_object_new_string(cfg->kb_options));
+    json_object_object_add(keyboard, "clipboard_shortcut", json_object_new_string(cfg->clipboard_shortcut));
+    json_object_object_add(keyboard, "sc_switch_layout", json_object_new_string(cfg->sc_switch_layout));
+    json_object_object_add(keyboard, "sc_lock_screen", json_object_new_string(cfg->sc_lock_screen));
+    json_object_object_add(keyboard, "sc_close_window", json_object_new_string(cfg->sc_close_window));
+    json_object_object_add(keyboard, "sc_minimize_window", json_object_new_string(cfg->sc_minimize_window));
+    json_object_object_add(keyboard, "sc_maximize_window", json_object_new_string(cfg->sc_maximize_window));
+    json_object_object_add(keyboard, "sc_toggle_floating", json_object_new_string(cfg->sc_toggle_floating));
+    json_object_object_add(keyboard, "sc_tile_left", json_object_new_string(cfg->sc_tile_left));
+    json_object_object_add(keyboard, "sc_tile_right", json_object_new_string(cfg->sc_tile_right));
+    json_object_object_add(keyboard, "sc_mission_control", json_object_new_string(cfg->sc_mission_control));
+    json_object_object_add(keyboard, "sc_launchpad", json_object_new_string(cfg->sc_launchpad));
+    json_object_object_add(keyboard, "sc_control_center", json_object_new_string(cfg->sc_control_center));
+    json_object_object_add(keyboard, "sc_screenshot", json_object_new_string(cfg->sc_screenshot));
+    json_object_object_add(keyboard, "sc_screenshot_region", json_object_new_string(cfg->sc_screenshot_region));
+    json_object_object_add(keyboard, "sc_screen_record", json_object_new_string(cfg->sc_screen_record));
+    json_object_object_add(keyboard, "sc_volume_up", json_object_new_string(cfg->sc_volume_up));
+    json_object_object_add(keyboard, "sc_volume_down", json_object_new_string(cfg->sc_volume_down));
+    json_object_object_add(keyboard, "sc_volume_mute", json_object_new_string(cfg->sc_volume_mute));
+    json_object_object_add(keyboard, "sc_brightness_up", json_object_new_string(cfg->sc_brightness_up));
+    json_object_object_add(keyboard, "sc_brightness_down", json_object_new_string(cfg->sc_brightness_down));
     json_object_object_add(root, "keyboard", keyboard);
 
     struct json_object *dock = json_object_new_object();

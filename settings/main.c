@@ -241,7 +241,7 @@ static void on_sidebar_row_selected(GtkListBox *box, GtkListBoxRow *row, gpointe
 static GtkWidget *build_sidebar(void) {
     GtkWidget *sidebar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(sidebar, "sidebar");
-    gtk_widget_set_size_request(sidebar, 175, -1);
+    gtk_widget_set_size_request(sidebar, 228, -1);
     gtk_widget_set_hexpand(sidebar, FALSE);
 
     // Profile Card at top

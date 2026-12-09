@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "desktop_icons.h"
+#include "clipboard_menu.h"
 #include "widgets.h"
 #include "topbar.h"
 #include "../util/apps.h"
@@ -54,6 +55,7 @@ typedef struct {
     di_kind_t kind;
     int col, row;
     bool has_pos;
+    bool selected;
     aura_image_t *icon;
 } di_item_t;
 
@@ -83,6 +85,12 @@ struct aurade_desktop_icons {
 
     int hovered;
     int selected;
+
+    // Rubber-band (marquee) multi-selection
+    bool marquee_pending;
+    bool marquee_active;
+    double marquee_start_x, marquee_start_y;
+    double marquee_cur_x, marquee_cur_y;
 
     // Double-click tracking
     uint64_t last_click_ms;
@@ -555,7 +563,24 @@ void desktop_icons_render(aurade_desktop_icons_t *di) {
         bool is_drop = (di->dragging && i == di->drop_target_idx);
         draw_item_at(vg, di, &di->items[i], bx, by,
                      i == di->hovered || is_drop,
-                     i == di->selected || is_drop, 1.0);
+                     di->items[i].selected || i == di->selected || is_drop, 1.0);
+    }
+
+    if (di->marquee_active) {
+        double x0 = fmin(di->marquee_start_x, di->marquee_cur_x);
+        double y0 = fmin(di->marquee_start_y, di->marquee_cur_y);
+        double mw = fabs(di->marquee_cur_x - di->marquee_start_x);
+        double mh = fabs(di->marquee_cur_y - di->marquee_start_y);
+        if (mw > 1.0 && mh > 1.0) {
+            float ar = 0.28f, ag = 0.58f, ab = 1.0f;
+            nvg_get_accent_color(&ar, &ag, &ab);
+            di_rrect(vg, x0, y0, mw, mh, 6.0);
+            nvgFillColor(vg, nvgRGBAf(ar, ag, ab, 0.20f));
+            nvgFill(vg);
+            nvgStrokeColor(vg, nvgRGBAf(ar, ag, ab, 0.85f));
+            nvgStrokeWidth(vg, 1.5f);
+            nvgStroke(vg);
+        }
     }
 
     nvg_buffer_end(di->buffer, di->scene_buffer);
@@ -569,12 +594,14 @@ void desktop_icons_render(aurade_desktop_icons_t *di) {
 
 static const char *CTX_ITEM_LABELS[] = {
     "Open",
+    "Copy",
     "Open Desktop Folder",
     "Move to Trash",
 };
-#define CTX_ITEM_COUNT 3
+#define CTX_ITEM_COUNT 4
 
 static const char *CTX_BG_LABELS[] = {
+    "Paste",
     "New Folder",
     "New Text File",
     "Open Desktop in Files",
@@ -582,7 +609,9 @@ static const char *CTX_BG_LABELS[] = {
     "Clean Up Icons",
     "Change Wallpaper...",
 };
-#define CTX_BG_COUNT 6
+#define CTX_BG_COUNT 7
+
+static bool di_clipboard_has_files(const aurade_desktop_icons_t *di);
 
 static int ctx_row_count(const aurade_desktop_icons_t *di) {
     return (di->ctx_target >= 0) ? CTX_ITEM_COUNT : CTX_BG_COUNT;
@@ -613,17 +642,20 @@ static void di_ctx_render(aurade_desktop_icons_t *di) {
     nvgStroke(vg);
 
     const char **labels = (di->ctx_target >= 0) ? CTX_ITEM_LABELS : CTX_BG_LABELS;
+    bool can_paste = (di->ctx_target < 0) ? di_clipboard_has_files(di) : false;
     for (int i = 0; i < rows; i++) {
         double ry = 6.0 + i * DI_MENU_ROW;
-        if (i == di->ctx_hover) {
+        bool disabled = (di->ctx_target < 0 && i == 0 && !can_paste);
+        if (i == di->ctx_hover && !disabled) {
             di_rrect(vg, 10.0, ry + 2.0, w - 20.0, DI_MENU_ROW - 4.0, 7.0);
             nvgFillColor(vg, nvgRGBAf(1, 1, 1, 0.16f));
             nvgFill(vg);
         }
-        bool danger = (di->ctx_target >= 0 && i == 2);
+        bool danger = (di->ctx_target >= 0 && i == 3);
+        float alpha = disabled ? 0.38f : (i == di->ctx_hover ? 1.0f : 0.90f);
         nvg_draw_text(vg, labels[i], 12.5f, false,
                       1.0f, danger ? 0.45f : 1.0f, danger ? 0.42f : 1.0f,
-                      i == di->ctx_hover ? 1.0f : 0.90f,
+                      alpha,
                       20.0f, (float)(ry + DI_MENU_ROW / 2.0), false, true);
     }
 
@@ -644,11 +676,244 @@ static void di_open_item(aurade_desktop_icons_t *di, int idx) {
     }
 }
 
-static void di_trash_item(aurade_desktop_icons_t *di, int idx) {
-    if (idx < 0 || idx >= di->count) return;
-    const char *argv[] = { "gio", "trash", "--", di->items[idx].full_path, NULL };
-    app_launch_argv(argv);
+static void di_clear_selection(aurade_desktop_icons_t *di) {
+    if (!di) return;
+    for (int i = 0; i < di->count; i++) di->items[i].selected = false;
+    di->selected = -1;
 }
+
+static void di_select_only(aurade_desktop_icons_t *di, int idx) {
+    di_clear_selection(di);
+    if (di && idx >= 0 && idx < di->count) {
+        di->items[idx].selected = true;
+        di->selected = idx;
+    }
+}
+
+static bool di_ctrl_held(const aurade_desktop_icons_t *di) {
+    if (!di || !di->server || !di->server->seat) return false;
+    struct wlr_keyboard *kbd = wlr_seat_get_keyboard(di->server->seat);
+    if (!kbd || !kbd->xkb_state) return false;
+    return xkb_state_mod_name_is_active(kbd->xkb_state, XKB_MOD_NAME_CTRL,
+                                        XKB_STATE_MODS_EFFECTIVE) > 0;
+}
+
+static void di_trash_item(aurade_desktop_icons_t *di, int idx) {
+    if (!di || idx < 0 || idx >= di->count) return;
+    if (di->items[idx].selected) {
+        const char *argv[DI_MAX_ITEMS + 4];
+        int argc = 0;
+        argv[argc++] = "gio";
+        argv[argc++] = "trash";
+        argv[argc++] = "--";
+        for (int i = 0; i < di->count && argc < DI_MAX_ITEMS + 3; i++) {
+            if (di->items[i].selected) argv[argc++] = di->items[i].full_path;
+        }
+        argv[argc] = NULL;
+        if (argc > 3) app_launch_argv(argv);
+    } else {
+        const char *argv[] = { "gio", "trash", "--", di->items[idx].full_path, NULL };
+        app_launch_argv(argv);
+    }
+}
+
+/* ---- Desktop Clipboard Copy & Paste -------------------------------- */
+
+typedef struct {
+    struct wlr_data_source base;
+    char *path;
+    char *uri_list;
+    char *gnome_files;
+} di_clip_source_t;
+
+static void di_clip_write_all(int fd, const char *data, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n > 0) off += (size_t)n;
+        else if (n < 0 && errno == EINTR) continue;
+        else break;
+    }
+}
+
+static void di_clip_send(struct wlr_data_source *source, const char *mime_type, int32_t fd) {
+    di_clip_source_t *ds = wl_container_of(source, ds, base);
+    const char *payload = ds->path;
+    if (mime_type) {
+        if (strcmp(mime_type, "text/uri-list") == 0) payload = ds->uri_list;
+        else if (strcmp(mime_type, "x-special/gnome-copied-files") == 0) payload = ds->gnome_files;
+    }
+    if (payload && payload[0]) {
+        di_clip_write_all(fd, payload, strlen(payload));
+    }
+    close(fd);
+}
+
+static void di_clip_destroy(struct wlr_data_source *source) {
+    di_clip_source_t *ds = wl_container_of(source, ds, base);
+    free(ds->path);
+    free(ds->uri_list);
+    free(ds->gnome_files);
+    free(ds);
+}
+
+static const struct wlr_data_source_impl di_clip_source_impl = {
+    .send = di_clip_send,
+    .destroy = di_clip_destroy,
+};
+
+static void di_clip_add_mime(struct wlr_data_source *source, const char *mime) {
+    char **p = wl_array_add(&source->mime_types, sizeof(char *));
+    if (p) *p = strdup(mime);
+}
+
+static void di_uri_encode_path(char *out, size_t cap, const char *path) {
+    size_t o = 0;
+    if (cap < 10) { if (cap > 0) out[0] = '\0'; return; }
+    memcpy(out, "file://", 7);
+    o = 7;
+    for (size_t i = 0; path[i] && o + 4 < cap; i++) {
+        unsigned char c = (unsigned char)path[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '/' || c == '-' ||
+            c == '_' || c == '.' || c == '~') {
+            out[o++] = (char)c;
+        } else {
+            static const char hex[] = "0123456789ABCDEF";
+            out[o++] = '%';
+            out[o++] = hex[(c >> 4) & 0xF];
+            out[o++] = hex[c & 0xF];
+        }
+    }
+    out[o] = '\0';
+}
+
+static void di_copy_item(aurade_desktop_icons_t *di, int idx) {
+    if (!di || !di->server || !di->server->seat) return;
+    if (idx < 0 || idx >= di->count) return;
+
+    const char *paths[DI_MAX_ITEMS];
+    int pcount = 0;
+    if (di->items[idx].selected) {
+        for (int i = 0; i < di->count && pcount < DI_MAX_ITEMS; i++) {
+            if (di->items[i].selected && di->items[i].full_path[0]) {
+                paths[pcount++] = di->items[i].full_path;
+            }
+        }
+    }
+    if (pcount == 0 && di->items[idx].full_path[0]) {
+        paths[pcount++] = di->items[idx].full_path;
+    }
+    if (pcount == 0) return;
+
+    size_t text_cap = 16, uri_cap = 32, gnome_cap = 32;
+    for (int i = 0; i < pcount; i++) {
+        size_t l = strlen(paths[i]);
+        text_cap += l + 2;
+        uri_cap += l * 3 + 16;
+        gnome_cap += l * 3 + 16;
+    }
+
+    di_clip_source_t *ds = calloc(1, sizeof(*ds));
+    if (!ds) return;
+    wlr_data_source_init(&ds->base, &di_clip_source_impl);
+    ds->path = malloc(text_cap);
+    ds->uri_list = malloc(uri_cap);
+    ds->gnome_files = malloc(gnome_cap);
+    if (!ds->path || !ds->uri_list || !ds->gnome_files) {
+        free(ds->path); free(ds->uri_list); free(ds->gnome_files); free(ds);
+        return;
+    }
+
+    size_t toff = 0, uoff = 0, goff = 0;
+    memcpy(ds->gnome_files, "copy\n", 5);
+    goff = 5;
+
+    for (int i = 0; i < pcount; i++) {
+        size_t pl = strlen(paths[i]);
+        if (toff + pl + 2 < text_cap) {
+            memcpy(ds->path + toff, paths[i], pl);
+            toff += pl;
+            if (i + 1 < pcount) ds->path[toff++] = '\n';
+        }
+        char uri[1600];
+        di_uri_encode_path(uri, sizeof(uri), paths[i]);
+        size_t ul = strlen(uri);
+        if (uoff + ul + 3 < uri_cap) {
+            memcpy(ds->uri_list + uoff, uri, ul);
+            uoff += ul;
+            ds->uri_list[uoff++] = '\r';
+            ds->uri_list[uoff++] = '\n';
+        }
+        if (goff + ul + 2 < gnome_cap) {
+            memcpy(ds->gnome_files + goff, uri, ul);
+            goff += ul;
+            if (i + 1 < pcount) ds->gnome_files[goff++] = '\n';
+        }
+    }
+    ds->path[toff] = '\0';
+    ds->uri_list[uoff] = '\0';
+    ds->gnome_files[goff] = '\0';
+
+    di_clip_add_mime(&ds->base, "text/uri-list");
+    di_clip_add_mime(&ds->base, "x-special/gnome-copied-files");
+    di_clip_add_mime(&ds->base, "text/plain;charset=utf-8");
+    di_clip_add_mime(&ds->base, "text/plain");
+
+    uint32_t serial = wl_display_next_serial(di->server->wl_display);
+    wlr_seat_set_selection(di->server->seat, &ds->base, serial);
+}
+
+static const char *di_pick_clipboard_uri_mime(struct wlr_data_source *source) {
+    if (!source) return NULL;
+    char **mime_ptr;
+    wl_array_for_each(mime_ptr, &source->mime_types) {
+        if (*mime_ptr && strcmp(*mime_ptr, "text/uri-list") == 0) return "text/uri-list";
+    }
+    wl_array_for_each(mime_ptr, &source->mime_types) {
+        if (*mime_ptr && strcmp(*mime_ptr, "x-special/gnome-copied-files") == 0) {
+            return "x-special/gnome-copied-files";
+        }
+    }
+    return NULL;
+}
+
+static bool di_clipboard_has_files(const aurade_desktop_icons_t *di) {
+    if (!di || !di->server || !di->server->seat || !di->server->seat->selection_source) {
+        return false;
+    }
+    return di_pick_clipboard_uri_mime(di->server->seat->selection_source) != NULL;
+}
+
+static void di_make_unique_dst(const char *dir, const char *base, bool is_dir,
+                               char *dst, size_t cap) {
+    snprintf(dst, cap, "%s/%s", dir, base);
+    if (access(dst, F_OK) != 0) return;
+
+    const char *dot = (!is_dir) ? strrchr(base, '.') : NULL;
+    char stem[256] = "";
+    const char *ext = "";
+    if (dot && dot != base) {
+        size_t slen = (size_t)(dot - base);
+        if (slen >= sizeof(stem)) slen = sizeof(stem) - 1;
+        memcpy(stem, base, slen);
+        stem[slen] = '\0';
+        ext = dot;
+    } else {
+        snprintf(stem, sizeof(stem), "%s", base);
+    }
+
+    for (int n = 1; n < 1000; n++) {
+        if (n == 1) {
+            snprintf(dst, cap, "%s/%s (copy)%s", dir, stem, ext);
+        } else {
+            snprintf(dst, cap, "%s/%s (copy %d)%s", dir, stem, n, ext);
+        }
+        if (access(dst, F_OK) != 0) return;
+    }
+}
+
+static void di_paste_from_clipboard(aurade_desktop_icons_t *di);
 
 static void di_create_unique(aurade_desktop_icons_t *di, bool is_dir) {
     char path[600];
@@ -690,7 +955,7 @@ bool desktop_icons_context_menu_open(const aurade_desktop_icons_t *di) {
 }
 
 bool desktop_icons_is_dragging(const aurade_desktop_icons_t *di) {
-    return di && (di->dragging || di->drag_pending);
+    return di && (di->dragging || di->drag_pending || di->marquee_pending || di->marquee_active);
 }
 
 /* ---- Input Handling ------------------------------------------------ */
@@ -861,7 +1126,15 @@ void desktop_icons_update_dnd(aurade_desktop_icons_t *di, double lx, double ly,
 
 void desktop_icons_drop_on_surface(aurade_desktop_icons_t *di,
                                    struct wlr_surface *surface, double sx, double sy) {
-    if (!di || !di->dragging || di->drag_idx < 0 || di->drag_idx >= di->count) {
+    if (!di) return;
+    if (di->marquee_pending || di->marquee_active) {
+        di->marquee_pending = false;
+        di->marquee_active = false;
+        desktop_icons_render(di);
+        if (di->server) schedule_all_outputs(di->server);
+        return;
+    }
+    if (!di->dragging || di->drag_idx < 0 || di->drag_idx >= di->count) {
         desktop_icons_cancel_drag(di);
         return;
     }
@@ -921,15 +1194,22 @@ static int on_ext_drop_readable(int fd, uint32_t mask, void *data) {
         char *nl = strpbrk(p, "\r\n");
         size_t l = nl ? (size_t)(nl - p) : strlen(p);
         if (l > 7 && strncmp(p, "file://", 7) == 0) {
+            const char *uri_path = p + 7;
+            size_t uri_len = l - 7;
+            if (uri_len > 9 && strncmp(uri_path, "localhost/", 10) == 0) {
+                uri_path += 9;
+                uri_len -= 9;
+            }
             char src_path[512];
-            di_uri_decode(src_path, sizeof(src_path), p + 7, l - 7);
+            di_uri_decode(src_path, sizeof(src_path), uri_path, uri_len);
             const char *base = strrchr(src_path, '/');
             if (base && base[1] &&
                 strcmp(base + 1, ".") != 0 && strcmp(base + 1, "..") != 0) {
+                struct stat st;
+                bool is_dir = (stat(src_path, &st) == 0 && S_ISDIR(st.st_mode));
                 char dst_path[1024];
-                snprintf(dst_path, sizeof(dst_path), "%s/%s",
-                         ed->di->desktop_dir, base + 1);
-                const char *argv[] = { "cp", "-rn", "--", src_path, dst_path, NULL };
+                di_make_unique_dst(ed->di->desktop_dir, base + 1, is_dir, dst_path, sizeof(dst_path));
+                const char *argv[] = { "cp", "-r", "--", src_path, dst_path, NULL };
                 app_launch_argv(argv);
             }
         }
@@ -942,6 +1222,27 @@ static int on_ext_drop_readable(int fd, uint32_t mask, void *data) {
     close(fd);
     free(ed);
     return 0;
+}
+
+static void di_paste_from_clipboard(aurade_desktop_icons_t *di) {
+    if (!di || !di->server || !di->server->seat) return;
+    struct wlr_data_source *source = di->server->seat->selection_source;
+    const char *mime = di_pick_clipboard_uri_mime(source);
+    if (!source || !mime) return;
+
+    int fds[2];
+    if (pipe(fds) != 0) return;
+    fcntl(fds[0], F_SETFL, O_NONBLOCK);
+    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+
+    di_ext_drop_t *ed = calloc(1, sizeof(*ed));
+    if (!ed) { close(fds[0]); close(fds[1]); return; }
+    ed->di = di;
+    ed->fd = fds[0];
+    struct wl_event_loop *loop = wl_display_get_event_loop(di->server->wl_display);
+    ed->src = wl_event_loop_add_fd(loop, fds[0], WL_EVENT_READABLE | WL_EVENT_HANGUP,
+                                   on_ext_drop_readable, ed);
+    wlr_data_source_send(source, mime, fds[1]);
 }
 
 void desktop_icons_receive_external_drop(aurade_desktop_icons_t *di,
@@ -1011,6 +1312,34 @@ bool desktop_icons_handle_motion(aurade_desktop_icons_t *di, double lx, double l
         return true;
     }
 
+    if (di->marquee_pending || di->marquee_active) {
+        di->marquee_cur_x = lx;
+        di->marquee_cur_y = ly;
+        if (di->marquee_pending && hypot(lx - di->marquee_start_x, ly - di->marquee_start_y) >= 4.0) {
+            di->marquee_pending = false;
+            di->marquee_active = true;
+        }
+        if (di->marquee_active) {
+            double x0 = fmin(di->marquee_start_x, di->marquee_cur_x);
+            double y0 = fmin(di->marquee_start_y, di->marquee_cur_y);
+            double x1 = fmax(di->marquee_start_x, di->marquee_cur_x);
+            double y1 = fmax(di->marquee_start_y, di->marquee_cur_y);
+            double cw = di_cell_w(di), ch = di_cell_h(di);
+            int first_sel = -1;
+            for (int i = 0; i < di->count; i++) {
+                double bx, by;
+                di_cell_rect(di, di->items[i].col, di->items[i].row, &bx, &by);
+                bool hits = (bx + cw >= x0 && bx <= x1 && by + ch >= y0 && by <= y1);
+                di->items[i].selected = hits;
+                if (hits && first_sel < 0) first_sel = i;
+            }
+            di->selected = first_sel;
+            desktop_icons_render(di);
+            if (di->server) schedule_all_outputs(di->server);
+        }
+        return true;
+    }
+
     if (di->drag_pending || di->dragging) {
         di->drag_cur_x = lx;
         di->drag_cur_y = ly;
@@ -1026,6 +1355,11 @@ bool desktop_icons_handle_motion(aurade_desktop_icons_t *di, double lx, double l
                 wlr_scene_node_set_position(&di->drag_scene->node,
                                             (int)(lx - di->drag_off_x),
                                             (int)(ly - di->drag_off_y));
+            }
+            if (di->server && di->server->clipboard_menu &&
+                clipboard_menu_is_open(di->server->clipboard_menu)) {
+                bool over_cb = clipboard_menu_contains(di->server->clipboard_menu, lx, ly);
+                clipboard_menu_set_drag_hover(di->server->clipboard_menu, over_cb);
             }
             int hit = di_hit_item(di, lx, ly);
             int new_drop = (hit >= 0 && hit != di->drag_idx && di->items[hit].kind == DI_KIND_DIR) ? hit : -1;
@@ -1062,21 +1396,24 @@ bool desktop_icons_handle_button(aurade_desktop_icons_t *di, double lx, double l
             desktop_icons_close_context_menu(di);
             if (tgt >= 0) {
                 if (r == 0) di_open_item(di, tgt);
-                else if (r == 1) {
-                    const char *argv[] = { "xdg-open", di->desktop_dir, NULL };
-                    app_launch_argv(argv);
-                } else if (r == 2) di_trash_item(di, tgt);
-            } else {
-                if (r == 0) di_create_unique(di, true);
-                else if (r == 1) di_create_unique(di, false);
+                else if (r == 1) di_copy_item(di, tgt);
                 else if (r == 2) {
                     const char *argv[] = { "xdg-open", di->desktop_dir, NULL };
                     app_launch_argv(argv);
-                } else if (r == 3) {
+                } else if (r == 3) di_trash_item(di, tgt);
+            } else {
+                if (r == 0) {
+                    if (di_clipboard_has_files(di)) di_paste_from_clipboard(di);
+                } else if (r == 1) di_create_unique(di, true);
+                else if (r == 2) di_create_unique(di, false);
+                else if (r == 3) {
+                    const char *argv[] = { "xdg-open", di->desktop_dir, NULL };
+                    app_launch_argv(argv);
+                } else if (r == 4) {
                     const char *argv[] = { "sh", "-c", "kitty || foot || alacritty || gnome-terminal || x-terminal-emulator", NULL };
                     app_launch_argv_in_dir(argv, di->desktop_dir);
-                } else if (r == 4) di_cleanup_arrange(di);
-                else if (r == 5) app_launch_settings("appearance");
+                } else if (r == 5) di_cleanup_arrange(di);
+                else if (r == 6) app_launch_settings("appearance");
             }
             return true;
         }
@@ -1085,9 +1422,41 @@ bool desktop_icons_handle_button(aurade_desktop_icons_t *di, double lx, double l
     }
 
     if (!pressed) {
+        if (di->marquee_pending || di->marquee_active) {
+            di->marquee_pending = false;
+            di->marquee_active = false;
+            desktop_icons_render(di);
+            if (di->server) schedule_all_outputs(di->server);
+            return true;
+        }
         if (di->drag_scene) wlr_scene_node_set_enabled(&di->drag_scene->node, false);
         di_dnd_leave(di);
         if (di->dragging && di->drag_idx >= 0 && di->drag_idx < di->count) {
+            if (di->server && di->server->clipboard_menu &&
+                clipboard_menu_is_open(di->server->clipboard_menu) &&
+                clipboard_menu_contains(di->server->clipboard_menu, lx, ly)) {
+                if (di->items[di->drag_idx].selected) {
+                    for (int i = 0; i < di->count; i++) {
+                        if (di->items[i].selected) {
+                            clipboard_menu_add_file(di->server->clipboard_menu, di->items[i].full_path);
+                        }
+                    }
+                } else {
+                    clipboard_menu_add_file(di->server->clipboard_menu, di->items[di->drag_idx].full_path);
+                }
+                clipboard_menu_set_drag_hover(di->server->clipboard_menu, false);
+                di->dragging = false;
+                di->drag_pending = false;
+                di->drag_idx = -1;
+                di->drop_target_idx = -1;
+                desktop_icons_render(di);
+                schedule_all_outputs(di->server);
+                return true;
+            }
+            if (di->server && di->server->clipboard_menu &&
+                clipboard_menu_is_open(di->server->clipboard_menu)) {
+                clipboard_menu_set_drag_hover(di->server->clipboard_menu, false);
+            }
             int hit = di_hit_item(di, lx, ly);
             if (hit >= 0 && hit != di->drag_idx && di->items[hit].kind == DI_KIND_DIR) {
                 di_move_into_folder(di, di->drag_idx, hit);
@@ -1125,7 +1494,11 @@ bool desktop_icons_handle_button(aurade_desktop_icons_t *di, double lx, double l
     int hit = di_hit_item(di, lx, ly);
 
     if (button == BTN_RIGHT) {
-        di->selected = hit;
+        if (hit >= 0) {
+            if (!di->items[hit].selected) di_select_only(di, hit);
+        } else {
+            di_clear_selection(di);
+        }
         di->ctx_target = hit;
         di->ctx_open = true;
         di->ctx_hover = -1;
@@ -1152,7 +1525,19 @@ bool desktop_icons_handle_button(aurade_desktop_icons_t *di, double lx, double l
             }
             di->last_click_ms = now;
             di->last_click_idx = hit;
-            di->selected = hit;
+            if (di_ctrl_held(di)) {
+                di->items[hit].selected = !di->items[hit].selected;
+                di->selected = di->items[hit].selected ? hit : -1;
+                if (di->selected < 0) {
+                    for (int i = 0; i < di->count; i++) {
+                        if (di->items[i].selected) { di->selected = i; break; }
+                    }
+                }
+            } else if (!di->items[hit].selected) {
+                di_select_only(di, hit);
+            } else {
+                di->selected = hit;
+            }
 
             double bx, by;
             di_cell_rect(di, di->items[hit].col, di->items[hit].row, &bx, &by);
@@ -1169,31 +1554,58 @@ bool desktop_icons_handle_button(aurade_desktop_icons_t *di, double lx, double l
             if (di->server) schedule_all_outputs(di->server);
             return true;
         } else {
-            if (di->selected != -1) {
-                di->selected = -1;
-                desktop_icons_render(di);
-                if (di->server) schedule_all_outputs(di->server);
-            }
+            di_clear_selection(di);
+            di->marquee_pending = true;
+            di->marquee_active = false;
+            di->marquee_start_x = lx;
+            di->marquee_start_y = ly;
+            di->marquee_cur_x = lx;
+            di->marquee_cur_y = ly;
+            desktop_icons_render(di);
+            if (di->server) schedule_all_outputs(di->server);
+            return true;
         }
     }
     return false;
 }
 
-bool desktop_icons_handle_key(aurade_desktop_icons_t *di, uint32_t sym, bool pressed) {
+bool desktop_icons_handle_key(aurade_desktop_icons_t *di, uint32_t sym,
+                              uint32_t latin_sym, bool ctrl, bool pressed) {
     if (!di || !pressed || (di->server && !di->server->config.desktop_icons_enabled)) return false;
     if (di->ctx_open && sym == XKB_KEY_Escape) {
         desktop_icons_close_context_menu(di);
         return true;
     }
-    if (di->selected >= 0 && di->selected < di->count &&
-        (!di->server || !di->server->focused_view)) {
-        if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
-            di_open_item(di, di->selected);
+    if (!di->server || !di->server->focused_view) {
+        if (ctrl && (sym == XKB_KEY_a || sym == XKB_KEY_A ||
+                     latin_sym == XKB_KEY_a || latin_sym == XKB_KEY_A)) {
+            for (int i = 0; i < di->count; i++) di->items[i].selected = true;
+            di->selected = di->count > 0 ? 0 : -1;
+            desktop_icons_render(di);
+            if (di->server) schedule_all_outputs(di->server);
             return true;
         }
-        if (sym == XKB_KEY_Delete) {
-            di_trash_item(di, di->selected);
-            return true;
+        if (ctrl && (sym == XKB_KEY_v || sym == XKB_KEY_V ||
+                     latin_sym == XKB_KEY_v || latin_sym == XKB_KEY_V)) {
+            if (di_clipboard_has_files(di)) {
+                di_paste_from_clipboard(di);
+                return true;
+            }
+        }
+        if (di->selected >= 0 && di->selected < di->count) {
+            if (ctrl && (sym == XKB_KEY_c || sym == XKB_KEY_C ||
+                         latin_sym == XKB_KEY_c || latin_sym == XKB_KEY_C)) {
+                di_copy_item(di, di->selected);
+                return true;
+            }
+            if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
+                di_open_item(di, di->selected);
+                return true;
+            }
+            if (sym == XKB_KEY_Delete) {
+                di_trash_item(di, di->selected);
+                return true;
+            }
         }
     }
     return false;

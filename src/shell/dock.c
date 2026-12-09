@@ -725,8 +725,7 @@ aurade_dock_t *dock_create(aurade_server_t *server) {
     if (nvg_renderer_available()) {
         dock->menu_nvg_buf = nvg_buffer_create(240, 220);
     }
-    dock->menu_scene_buffer = wlr_scene_buffer_create(server->popup_tree ? server->popup_tree :
-                                                      (server->dock_tree ? server->dock_tree : server->shell_tree),
+    dock->menu_scene_buffer = wlr_scene_buffer_create(server->dock_tree ? server->dock_tree : server->shell_tree,
                                                       NULL);
     wlr_scene_node_set_enabled(&dock->menu_scene_buffer->node, false);
     dock->menu_open = false;
@@ -1829,6 +1828,7 @@ void dock_close_context_menu(aurade_dock_t *dock) {
     if (dock->menu_scene_buffer) {
         wlr_scene_node_set_enabled(&dock->menu_scene_buffer->node, false);
     }
+    if (dock->server) schedule_all_outputs(dock->server);
 }
 
 void dock_open_context_menu(aurade_dock_t *dock, int item_index) {
@@ -1923,9 +1923,11 @@ void dock_open_context_menu(aurade_dock_t *dock, int item_index) {
 
     wlr_scene_node_set_position(&dock->menu_scene_buffer->node, (int)(mx - off), (int)(my - off));
     wlr_scene_node_set_enabled(&dock->menu_scene_buffer->node, true);
+    wlr_scene_node_raise_to_top(&dock->menu_scene_buffer->node);
     dock->menu_open = true;
 
     dock_render_context_menu(dock);
+    if (dock->server) schedule_all_outputs(dock->server);
 }
 
 bool dock_handle_context_click(aurade_dock_t *dock, double x, double y) {
