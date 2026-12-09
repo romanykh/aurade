@@ -247,6 +247,13 @@ aurade/
 
 ---
 
+## 🤝 Credits & Contributors
+
+- **Romanykh** — Creator, product direction, design vision, and testing.
+- **Antigravity (Google DeepMind)** — AI engineering & development collaborator.
+
+---
+
 ## ⚖️ Legal & License
 
 - **Source Code**: Released under the [MIT License](LICENSE).
