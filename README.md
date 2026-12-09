@@ -27,6 +27,9 @@
 
 <img width="1366" height="768" alt="image" src="https://github.com/user-attachments/assets/0d61af1f-d7fa-4e6a-8616-13d38ea65276" />
 
+<img width="1366" height="768" alt="image" src="https://github.com/user-attachments/assets/0d37435e-2257-4da1-992c-e7f26aedce98" />
+
+
 > *Dock and Liquid glass presentation*
  
 https://github.com/user-attachments/assets/b57abca4-82e2-4047-b07e-72837c414832
