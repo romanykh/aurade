@@ -22,9 +22,12 @@
 
 > *Control Center, Launchpad & System Settings*
 <img width="346" height="375" alt="image" src="https://github.com/user-attachments/assets/c2e4f486-2a94-4f83-b6ad-df0c50100cdc" />
+
 <img width="1366" height="768" alt="image" src="https://github.com/user-attachments/assets/cbdf5fd3-cc41-4ae5-820c-2f7900f20431" />
+
 <img width="1366" height="768" alt="image" src="https://github.com/user-attachments/assets/0d61af1f-d7fa-4e6a-8616-13d38ea65276" />
-*Dock and Liquid glass presentation*
+
+> *Dock and Liquid glass presentation*
  
 https://github.com/user-attachments/assets/b57abca4-82e2-4047-b07e-72837c414832
 
