@@ -23,15 +23,19 @@
 #define POWER_MENU_PANEL_Y 10.0
 #define POWER_MENU_PANEL_W 268.0
 #define POWER_MENU_PANEL_H 228.0
+#define POWER_MENU_CONFIRM_H 138.0
 #define POWER_MENU_SCENE_X 4
 #define POWER_MENU_SCENE_Y TOPBAR_HEIGHT
 #define POWER_MENU_ROW_H 32.0
 #define POWER_MENU_ITEM_COUNT 6
-#define POWER_BUTTON_Y 160.0
-#define POWER_BUTTON_W 96.0
+#define POWER_MENU_PAD 16.0
+#define POWER_BUTTON_GAP 10.0
 #define POWER_BUTTON_H 34.0
+#define POWER_BUTTON_W ((POWER_MENU_PANEL_W - POWER_MENU_PAD * 2.0 - POWER_BUTTON_GAP) * 0.5)
+#define POWER_BUTTON_X0 (POWER_MENU_PANEL_X + POWER_MENU_PAD)
+#define POWER_BUTTON_X1 (POWER_BUTTON_X0 + POWER_BUTTON_W + POWER_BUTTON_GAP)
 
-static const double power_row_y[POWER_MENU_ITEM_COUNT] = { 18.0, 56.0, 88.0, 120.0, 152.0, 190.0 };
+static const double power_row_y[POWER_MENU_ITEM_COUNT] = { 22.0, 60.0, 92.0, 124.0, 156.0, 194.0 };
 static const power_action_t power_row_action[POWER_MENU_ITEM_COUNT] = {
     POWER_ACTION_SETTINGS, POWER_ACTION_LOCK, POWER_ACTION_SLEEP, POWER_ACTION_RESTART,
     POWER_ACTION_SHUTDOWN, POWER_ACTION_LOGOUT
@@ -1196,12 +1200,29 @@ static int power_menu_row_at(const aurade_topbar_t *bar, double x, double y) {
     return -1;
 }
 
+static double power_menu_current_panel_h(const aurade_topbar_t *bar) {
+    double t = bar ? bar->pm_view_anim : 0.0;
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    return POWER_MENU_PANEL_H + (POWER_MENU_CONFIRM_H - POWER_MENU_PANEL_H) * t;
+}
+
+static double power_menu_current_panel_y(const aurade_topbar_t *bar) {
+    if (bar && topbar_is_bottom(bar)) {
+        return POWER_MENU_PANEL_Y + (POWER_MENU_PANEL_H - power_menu_current_panel_h(bar));
+    }
+    return POWER_MENU_PANEL_Y;
+}
+
 static int power_menu_confirm_button_at(const aurade_topbar_t *bar, double x, double y) {
     double mx = x - power_menu_scene_x(bar);
     double my = y - power_menu_scene_y(bar);
-    if (my < POWER_BUTTON_Y || my > POWER_BUTTON_Y + POWER_BUTTON_H) return 0;
-    if (mx >= 30.0 && mx <= 30.0 + POWER_BUTTON_W) return 1;
-    if (mx >= 162.0 && mx <= 162.0 + POWER_BUTTON_W) return 2;
+    double py = power_menu_current_panel_y(bar);
+    double ph = power_menu_current_panel_h(bar);
+    double btn_y = py + ph - POWER_MENU_PAD - POWER_BUTTON_H;
+    if (my < btn_y || my > btn_y + POWER_BUTTON_H) return 0;
+    if (mx >= POWER_BUTTON_X0 && mx <= POWER_BUTTON_X0 + POWER_BUTTON_W) return 1;
+    if (mx >= POWER_BUTTON_X1 && mx <= POWER_BUTTON_X1 + POWER_BUTTON_W) return 2;
     return 0;
 }
 
@@ -1239,8 +1260,10 @@ static void power_menu_render(aurade_topbar_t *bar) {
         NVGcontext *vg = nvg_buffer_begin(bar->power_menu_nvg_buf);
         if (vg) {
             if (bar->power_menu_state != POWER_MENU_CLOSED) {
-                float px = (float)POWER_MENU_PANEL_X, py = (float)POWER_MENU_PANEL_Y;
-                float pw = (float)POWER_MENU_PANEL_W, ph = (float)POWER_MENU_PANEL_H;
+                float px = (float)POWER_MENU_PANEL_X;
+                float py = (float)power_menu_current_panel_y(bar);
+                float pw = (float)POWER_MENU_PANEL_W;
+                float ph = (float)power_menu_current_panel_h(bar);
                 nvg_draw_drop_shadow(vg, px, py, pw, ph, 12.0f, 10.0f, 0.55f);
                 nvgBeginPath(vg);
                 nvgRoundedRect(vg, px, py, pw, ph, 12.0f);
@@ -1250,53 +1273,72 @@ static void power_menu_render(aurade_topbar_t *bar) {
                 nvgFill(vg);
                 nvg_draw_refractive_glass_rim(vg, px, py, pw, ph, 12.0f, 0.70f);
 
-                if (bar->power_menu_state == POWER_MENU_OPEN) {
+                float t = (float)bar->pm_view_anim;
+                if (t < 0.0f) t = 0.0f;
+                if (t > 1.0f) t = 1.0f;
+                float list_alpha = 1.0f - t;
+                float conf_alpha = t;
+                float list_dx = -28.0f * t;
+                float conf_dx = 28.0f * (1.0f - t);
+
+                nvgSave(vg);
+                nvgScissor(vg, px, py, pw, ph);
+
+                if (list_alpha > 0.01f) {
+                    float y_off = py - (float)POWER_MENU_PANEL_Y;
                     for (int i = 0; i < POWER_MENU_ITEM_COUNT; i++) {
-                        float ry = (float)power_row_y[i];
-                        if (i == bar->power_menu_hover_row) {
+                        float ry = (float)power_row_y[i] + y_off;
+                        if (i == bar->power_menu_hover_row && bar->power_menu_state == POWER_MENU_OPEN) {
                             nvgBeginPath(vg);
-                            nvgRoundedRect(vg, px + 6.0f, ry + 1.0f, pw - 12.0f, (float)POWER_MENU_ROW_H - 2.0f, 8.0f);
-                            nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.16f));
+                            nvgRoundedRect(vg, px + 10.0f + list_dx, ry + 1.0f, pw - 20.0f, (float)POWER_MENU_ROW_H - 2.0f, 8.0f);
+                            nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.16f * list_alpha));
                             nvgFill(vg);
-                            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f));
+                            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f * list_alpha));
                             nvgStrokeWidth(vg, 1.0f);
                             nvgStroke(vg);
                         }
                         nvg_draw_text(vg, power_row_label[i], 13.0f, false, 1.0f, 1.0f, 1.0f,
-                                      i == bar->power_menu_hover_row ? 1.0f : 0.90f,
-                                      px + 16.0f, ry + (float)POWER_MENU_ROW_H * 0.5f, false, true);
+                                      (i == bar->power_menu_hover_row ? 1.0f : 0.90f) * list_alpha,
+                                      px + 18.0f + list_dx, ry + (float)POWER_MENU_ROW_H * 0.5f, false, true);
                     }
-                    float sep_ys[2] = { 52.0f, 186.0f };
+                    float sep_ys[2] = { 57.0f + y_off, 191.0f + y_off };
                     for (int s = 0; s < 2; s++) {
                         nvgBeginPath(vg);
-                        nvgRect(vg, px + 10.0f, sep_ys[s], pw - 20.0f, 1.0f);
-                        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f));
+                        nvgRect(vg, px + 12.0f + list_dx, sep_ys[s], pw - 24.0f, 1.0f);
+                        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f * list_alpha));
                         nvgFill(vg);
-                    }
-                } else {
-                    power_action_t action = bar->power_menu_confirm;
-                    nvg_draw_text(vg, power_confirm_title(action), 14.0f, true, 1.0f, 1.0f, 1.0f, 0.96f,
-                                  px + pw * 0.5f, 44.0f, true, true);
-                    nvg_draw_text(vg, power_confirm_subtitle(action), 11.5f, false, 1.0f, 1.0f, 1.0f, 0.62f,
-                                  px + pw * 0.5f, 72.0f, true, true);
-                    nvgBeginPath(vg);
-                    nvgRect(vg, px + 8.0f, 116.0f, pw - 16.0f, 1.0f);
-                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.10f));
-                    nvgFill(vg);
-                    // Cancel & Confirm buttons
-                    float bx[2] = { 30.0f, 162.0f };
-                    const char *blbl[2] = { "Cancel", power_confirm_label(action) };
-                    for (int b = 0; b < 2; b++) {
-                        bool hov = (bar->power_menu_confirm_hover == b + 1);
-                        nvgBeginPath(vg);
-                        nvgRoundedRect(vg, bx[b], (float)POWER_BUTTON_Y, (float)POWER_BUTTON_W, (float)POWER_BUTTON_H, 8.0f);
-                        nvgFillColor(vg, b == 1 ? nvgRGBAf(0.92f, 0.25f, 0.22f, hov ? 0.95f : 0.80f)
-                                                : nvgRGBAf(1.0f, 1.0f, 1.0f, hov ? 0.22f : 0.12f));
-                        nvgFill(vg);
-                        nvg_draw_text(vg, blbl[b], 12.5f, b == 1, 1.0f, 1.0f, 1.0f, 0.96f,
-                                      bx[b] + (float)POWER_BUTTON_W * 0.5f, (float)POWER_BUTTON_Y + (float)POWER_BUTTON_H * 0.5f, true, true);
                     }
                 }
+
+                if (conf_alpha > 0.01f) {
+                    power_action_t action = (bar->power_menu_confirm != POWER_ACTION_NONE)
+                                            ? bar->power_menu_confirm : bar->pm_last_confirm;
+                    float btn_y = py + ph - (float)POWER_MENU_PAD - (float)POWER_BUTTON_H;
+                    float sep_y = btn_y - 14.0f;
+                    float upper_cy = (py + sep_y) * 0.5f;
+                    nvg_draw_text(vg, power_confirm_title(action), 14.5f, true, 1.0f, 1.0f, 1.0f, 0.96f * conf_alpha,
+                                  px + pw * 0.5f + conf_dx, upper_cy - 11.0f, true, true);
+                    nvg_draw_text(vg, power_confirm_subtitle(action), 12.0f, false, 1.0f, 1.0f, 1.0f, 0.64f * conf_alpha,
+                                  px + pw * 0.5f + conf_dx, upper_cy + 12.0f, true, true);
+                    nvgBeginPath(vg);
+                    nvgRect(vg, px + (float)POWER_MENU_PAD + conf_dx, sep_y, pw - (float)POWER_MENU_PAD * 2.0f, 1.0f);
+                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.12f * conf_alpha));
+                    nvgFill(vg);
+                    // Cancel & Confirm buttons (exact symmetrical padding from all edges)
+                    float bx[2] = { (float)POWER_BUTTON_X0 + conf_dx, (float)POWER_BUTTON_X1 + conf_dx };
+                    const char *blbl[2] = { "Cancel", power_confirm_label(action) };
+                    for (int b = 0; b < 2; b++) {
+                        bool hov = (bar->power_menu_confirm_hover == b + 1 && bar->power_menu_state == POWER_MENU_CONFIRM);
+                        nvgBeginPath(vg);
+                        nvgRoundedRect(vg, bx[b], btn_y, (float)POWER_BUTTON_W, (float)POWER_BUTTON_H, 9.0f);
+                        nvgFillColor(vg, b == 1 ? nvgRGBAf(0.92f, 0.25f, 0.22f, (hov ? 0.95f : 0.82f) * conf_alpha)
+                                                : nvgRGBAf(1.0f, 1.0f, 1.0f, (hov ? 0.22f : 0.12f) * conf_alpha));
+                        nvgFill(vg);
+                        nvg_draw_text(vg, blbl[b], 12.5f, b == 1, 1.0f, 1.0f, 1.0f, 0.96f * conf_alpha,
+                                      bx[b] + (float)POWER_BUTTON_W * 0.5f, btn_y + (float)POWER_BUTTON_H * 0.5f, true, true);
+                    }
+                }
+                nvgRestore(vg);
             }
             nvg_buffer_end(bar->power_menu_nvg_buf, bar->power_menu_scene);
             return;
@@ -1450,8 +1492,8 @@ static void pm_anim_apply(aurade_topbar_t *bar) {
                               bar->pm_anim, bar->pm_target,
                               POWER_MENU_BUFFER_W, POWER_MENU_BUFFER_H,
                               power_menu_scene_x(bar), power_menu_scene_y(bar),
-                              POWER_MENU_PANEL_X, POWER_MENU_PANEL_Y,
-                              POWER_MENU_PANEL_W, POWER_MENU_PANEL_H,
+                              POWER_MENU_PANEL_X, power_menu_current_panel_y(bar),
+                              POWER_MENU_PANEL_W, power_menu_current_panel_h(bar),
                               12.0, anchor_x);
 }
 
@@ -1470,8 +1512,23 @@ static int pm_anim_tick(void *data) {
     bar->pm_anim = bar->pm_spring.current_pos;
     if (!active) bar->pm_anim = bar->pm_target ? 1.0 : 0.0;
     pm_anim_apply(bar);
+
+    bool view_active = false;
+    if (fabs(bar->pm_view_target - bar->pm_view_anim) > 0.004) {
+        double alpha = 1.0 - exp(-18.0 * dt);
+        if (alpha > 1.0) alpha = 1.0;
+        bar->pm_view_anim += (bar->pm_view_target - bar->pm_view_anim) * alpha;
+        if (fabs(bar->pm_view_target - bar->pm_view_anim) <= 0.004) {
+            bar->pm_view_anim = bar->pm_view_target;
+        } else {
+            view_active = true;
+        }
+        pm_anim_apply(bar);
+        power_menu_render(bar);
+    }
+
     if (bar->server) schedule_all_outputs(bar->server);
-    if (!active) {
+    if (!active && !view_active) {
         bar->pm_last_ms = 0;
         if (!bar->pm_target) {
             if (bar->power_menu_scene) wlr_scene_node_set_enabled(&bar->power_menu_scene->node, false);
@@ -1481,6 +1538,22 @@ static int pm_anim_tick(void *data) {
         wl_event_source_timer_update(bar->pm_timer, 8);
     }
     return 0;
+}
+
+static void pm_view_anim_to(aurade_topbar_t *bar, double target) {
+    bar->pm_view_target = target;
+    if (!bar->server || !bar->server->wl_display) {
+        bar->pm_view_anim = target;
+        power_menu_render(bar);
+        return;
+    }
+    if (!bar->pm_timer) {
+        struct wl_event_loop *loop = wl_display_get_event_loop(bar->server->wl_display);
+        bar->pm_timer = wl_event_loop_add_timer(loop, pm_anim_tick, bar);
+    }
+    bar->pm_last_ms = 0;
+    wl_event_source_timer_update(bar->pm_timer, 1);
+    power_menu_render(bar);
 }
 
 static void pm_anim_to(aurade_topbar_t *bar, bool open) {
@@ -2139,6 +2212,8 @@ void topbar_open_power_menu(aurade_topbar_t *bar) {
     if (bar->res_menu_open) topbar_close_res_menu(bar);
     bar->power_menu_state = POWER_MENU_OPEN;
     bar->power_menu_confirm = POWER_ACTION_NONE;
+    bar->pm_view_anim = 0.0;
+    bar->pm_view_target = 0.0;
     bar->power_menu_hover_row = -1;
     bar->power_menu_confirm_hover = 0;
     bar->hover_sysmenu = true;
@@ -2221,12 +2296,12 @@ bool topbar_handle_power_menu_click(aurade_topbar_t *bar, double x, double y) {
     if (bar->power_menu_state == POWER_MENU_CONFIRM) {
         int button = power_menu_confirm_button_at(bar, x, y);
         if (button == 1) {
-            // Back to the menu instead of closing everything.
+            // Back to the menu with smooth slide+fade transition.
             bar->power_menu_state = POWER_MENU_OPEN;
             bar->power_menu_confirm = POWER_ACTION_NONE;
             bar->power_menu_confirm_hover = 0;
             bar->power_menu_hover_row = -1;
-            power_menu_render(bar);
+            pm_view_anim_to(bar, 0.0);
         } else if (button == 2) {
             power_action_t action = bar->power_menu_confirm;
             topbar_close_power_menu(bar);
@@ -2248,8 +2323,9 @@ bool topbar_handle_power_menu_click(aurade_topbar_t *bar, double x, double y) {
         action == POWER_ACTION_LOGOUT) {
         bar->power_menu_state = POWER_MENU_CONFIRM;
         bar->power_menu_confirm = action;
+        bar->pm_last_confirm = action;
         bar->power_menu_confirm_hover = 0;
-        power_menu_render(bar);
+        pm_view_anim_to(bar, 1.0);
     } else {
         topbar_close_power_menu(bar);
         power_menu_perform(bar, action);

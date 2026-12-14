@@ -721,7 +721,6 @@ static void render_batteries_widget(aurade_widgets_t *w, NVGcontext *vg, int ww,
 }
 
 static void render_calendar_widget(NVGcontext *vg, int ww, int wh, bool dark) {
-    (void)wh;
     time_t now = time(NULL);
     struct tm tmv;
     localtime_r(&now, &tmv);
@@ -732,16 +731,21 @@ static void render_calendar_widget(NVGcontext *vg, int ww, int wh, bool dark) {
     };
     float car, cag, cab;
     nvg_get_accent_color(&car, &cag, &cab);
-    draw_text_nvg(vg, MONTHS[tmv.tm_mon % 12], 11.5f, true,
+
+    float pad = 16.0f;
+    float inner_w = (float)ww - pad * 2.0f;
+
+    // Month header aligned to exact left/top padding
+    nvg_draw_text(vg, MONTHS[tmv.tm_mon % 12], 11.5f, true,
                   car, cag, cab, 0.98f,
-                  16.0f, 14.0f, (float)ww - 32.0f, W_ALIGN_LEFT, 1, !dark);
+                  pad, pad + 6.0f, false, true);
 
     static const char *DOW[] = { "S", "M", "T", "W", "T", "F", "S" };
-    float gx = 14.0f;
-    float cw = ((float)ww - 28.0f) / 7.0f;
+    float cw = inner_w / 7.0f;
+    float dow_cy = pad + 24.0f;
     for (int c = 0; c < 7; c++) {
-        draw_text_nvg(vg, DOW[c], 9.5f, true, 1.0f, 1.0f, 1.0f, 0.65f,
-                      gx + (float)c * cw, 34.0f, cw, W_ALIGN_CENTER, 1, false);
+        nvg_draw_text(vg, DOW[c], 9.5f, true, 1.0f, 1.0f, 1.0f, 0.65f,
+                      pad + ((float)c + 0.5f) * cw, dow_cy, true, true);
     }
 
     // First day of month
@@ -757,19 +761,25 @@ static void render_calendar_widget(NVGcontext *vg, int ww, int wh, bool dark) {
     mktime(&next_m);
     int dim = next_m.tm_mday;
 
-    float gy = 52.0f;
-    float rh = 19.0f;
+    int total_rows = (start_wd + dim + 6) / 7;
+    if (total_rows < 5) total_rows = 5;
+
+    float grid_top = dow_cy + 12.0f;
+    float grid_h = (float)wh - pad - grid_top;
+    float rh = grid_h / (float)total_rows;
+    float circle_r = fminf(9.2f, fminf(cw * 0.46f, rh * 0.46f));
+
     for (int d = 1; d <= dim; d++) {
         int slot = start_wd + (d - 1);
         int col = slot % 7;
         int row = slot / 7;
-        float dx = gx + (float)col * cw;
-        float dy = gy + (float)row * rh;
+        float cx = pad + ((float)col + 0.5f) * cw;
+        float cy = grid_top + ((float)row + 0.5f) * rh;
         bool today = (d == tmv.tm_mday);
 
         if (today) {
             nvgBeginPath(vg);
-            nvgCircle(vg, dx + cw * 0.5f, dy + 6.5f, 9.0f);
+            nvgCircle(vg, cx, cy, circle_r);
             nvgFillColor(vg, nvgRGBAf(car, cag, cab, 0.96f));
             nvgFill(vg);
         }
@@ -777,11 +787,11 @@ static void render_calendar_widget(NVGcontext *vg, int ww, int wh, bool dark) {
         char ds[16];
         snprintf(ds, sizeof(ds), "%d", d);
         if (today && !dark) {
-            draw_text_nvg(vg, ds, 10.5f, true, 0.15f, 0.15f, 0.20f, 0.98f,
-                          dx, dy, cw, W_ALIGN_CENTER, 1, false);
+            nvg_draw_text(vg, ds, 10.5f, true, 0.15f, 0.15f, 0.20f, 0.98f,
+                          cx, cy, true, true);
         } else {
-            draw_text_nvg(vg, ds, 10.5f, today, 1.0f, 1.0f, 1.0f, today ? 1.0f : 0.92f,
-                          dx, dy, cw, W_ALIGN_CENTER, 1, !today);
+            nvg_draw_text(vg, ds, 10.5f, today, 1.0f, 1.0f, 1.0f, today ? 1.0f : 0.92f,
+                          cx, cy, true, true);
         }
     }
 }

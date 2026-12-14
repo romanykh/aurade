@@ -4824,11 +4824,14 @@ void server_restore_hardware_state(aurade_server_t *server) {
 static int audio_subscribe_handler(int fd, uint32_t mask, void *data) {
     (void)mask;
     aurade_server_t *server = data;
-    char buf[512];
+    char buf[1024];
     ssize_t n = read(fd, buf, sizeof(buf) - 1);
     if (n > 0) {
         buf[n] = '\0';
-        if (strstr(buf, "sink") || strstr(buf, "server") || strstr(buf, "card")) {
+        // Ignore high-frequency "Event 'change' on sink" volume ticks (e.g. while dragging
+        // the volume slider) which would otherwise synchronously fork pactl/wpctl on every tick!
+        if (strstr(buf, "on server") || strstr(buf, "'new' on sink") ||
+            strstr(buf, "'remove' on sink") || strstr(buf, "on card")) {
             server_check_audio_sink(server);
         }
     }

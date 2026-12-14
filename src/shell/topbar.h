@@ -56,10 +56,13 @@ typedef struct aurade_topbar {
     // system menu (system power menu)
     power_menu_state_t power_menu_state;
     power_action_t power_menu_confirm;
+    power_action_t pm_last_confirm;
     int power_menu_hover_row;      // -1 = no row hovered
     int power_menu_confirm_hover;  // 0 = none, 1 = cancel, 2 = confirm
     double pm_anim;
     bool pm_target;
+    double pm_view_anim;           // 0.0 = main menu list, 1.0 = confirm screen
+    double pm_view_target;
     uint64_t pm_last_ms;
     spring_simulation_t pm_spring;
     struct wl_event_source *pm_timer;

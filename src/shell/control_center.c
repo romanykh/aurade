@@ -275,7 +275,7 @@ static cc_layout_t cc_layout_for_page(const aurade_control_center_t *cc, cc_page
             y += 44.0;
         }
         y += CC_PAD;
-        if (y < 360.0) y = 360.0;
+        if (y < 120.0) y = 120.0;
         if (y > CC_MAX_PANEL_H) y = CC_MAX_PANEL_H;
         L.panel_h = y;
         return L;
@@ -292,10 +292,10 @@ static cc_layout_t cc_layout_for_page(const aurade_control_center_t *cc, cc_page
                 int rows = (cc->bt_codec_count + 2) / 3;
                 y += 24.0 + rows * 28.0 + 6.0;
             }
-            y += 52.0;
+            y += 44.0;
         }
         y += CC_PAD;
-        if (y < 360.0) y = 360.0;
+        if (y < 120.0) y = 120.0;
         if (y > CC_MAX_PANEL_H) y = CC_MAX_PANEL_H;
         L.panel_h = y;
         return L;
@@ -310,7 +310,7 @@ static cc_layout_t cc_layout_for_page(const aurade_control_center_t *cc, cc_page
         y += 22.0 + (cc->audio_input_count > 0 ? (cc->audio_input_count > 3 ? 3 : cc->audio_input_count) * 32.0 : 32.0);
         y += 42.0;
         y += CC_PAD;
-        if (y < 380.0) y = 380.0;
+        if (y < 140.0) y = 140.0;
         if (y > CC_MAX_PANEL_H) y = CC_MAX_PANEL_H;
         L.panel_h = y;
         return L;
@@ -1774,6 +1774,9 @@ static void apply_volume_live(aurade_control_center_t *cc) {
     int pct = (int)lround(cc->volume * 100.0);
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
+    static int s_last_live_vol_pct = -1;
+    if (pct == s_last_live_vol_pct) return;
+    s_last_live_vol_pct = pct;
     char pct_arg[16];
     snprintf(pct_arg, sizeof(pct_arg), "%d%%", pct);
 
@@ -2656,16 +2659,16 @@ static void nvg_cc_draw_slider_card(NVGcontext *vg, cc_rect_t r, cc_rect_t tr, c
 
     float knob_cx = tx + cap_r + (tw - th) * (float)value;
     float knob_cy = ty + cap_r;
-    float knob_r = cap_r - 1.5f;
+    float knob_r = cap_r - 2.0f;
 
     if (available && value > 0.001) {
-        nvgSave(vg);
-        nvgScissor(vg, tx, ty, knob_cx - tx, th);
+        float fill_w = (knob_cx + cap_r) - tx;
+        if (fill_w < th) fill_w = th;
+        if (fill_w > tw) fill_w = tw;
         nvgBeginPath(vg);
-        nvgRoundedRect(vg, tx, ty, tw, th, cap_r);
-        nvgFillColor(vg, nvg_cc_col(muted ? t->fill_muted : t->fill));
+        nvgRoundedRect(vg, tx, ty, fill_w, th, cap_r);
+        nvgFillColor(vg, nvg_cc_col(muted ? t->fill_muted : t->accent));
         nvgFill(vg);
-        nvgRestore(vg);
     }
 
     nvg_draw_refractive_glass_rim(vg, tx, ty, tw, th, cap_r, t->dark ? 0.38f : 0.50f);
@@ -2673,7 +2676,7 @@ static void nvg_cc_draw_slider_card(NVGcontext *vg, cc_rect_t r, cc_rect_t tr, c
     if (available) {
         nvgBeginPath(vg);
         nvgCircle(vg, knob_cx, knob_cy + 1.0f, knob_r);
-        nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.16f));
+        nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.18f));
         nvgFill(vg);
 
         nvgBeginPath(vg);
@@ -2687,9 +2690,11 @@ static void nvg_cc_draw_slider_card(NVGcontext *vg, cc_rect_t r, cc_rect_t tr, c
 
     float icon_cx = tx + 14.0f;
     bool over_fill = available && (knob_cx > icon_cx + 9.0f) && !muted;
+    double accent_lum = 0.299 * t->accent.r + 0.587 * t->accent.g + 0.114 * t->accent.b;
+    cc_color_t on_accent = (accent_lum > 0.68) ? cc_rgba(0.10, 0.10, 0.13, 0.92) : cc_rgba(1.0, 1.0, 1.0, 0.96);
     cc_color_t ic = !available ? cc_fade(t->text_faint, 0.8)
                     : (muted ? cc_fade(t->text_dim, 0.6)
-                             : (over_fill ? t->fill_text : t->badge_off_glyph));
+                             : (over_fill ? on_accent : t->badge_off_glyph));
     nvg_cc_icon(vg, slider_icon, icon_cx, knob_cy, 16.0f, ic);
 
     nvgBeginPath(vg);
@@ -3200,10 +3205,13 @@ static void nvg_cc_draw_sound_page(NVGcontext *vg, const cc_theme_t *t, aurade_c
     if (fill_p < 0.0) fill_p = 0.0;
     if (fill_p > 1.0) fill_p = 1.0;
     if (fill_p > 0.01) {
+        float fw = (float)(cc->sound_sub_slider_rect.w * fill_p);
+        if (fw < (float)cc->sound_sub_slider_rect.h) fw = (float)cc->sound_sub_slider_rect.h;
+        if (fw > (float)cc->sound_sub_slider_rect.w) fw = (float)cc->sound_sub_slider_rect.w;
         nvgBeginPath(vg);
         nvgRoundedRect(vg, (float)cc->sound_sub_slider_rect.x, (float)cc->sound_sub_slider_rect.y,
-                       (float)(cc->sound_sub_slider_rect.w * fill_p), (float)cc->sound_sub_slider_rect.h, 9.0f);
-        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.90f));
+                       fw, (float)cc->sound_sub_slider_rect.h, 9.0f);
+        nvgFillColor(vg, nvg_cc_col(t->accent));
         nvgFill(vg);
     }
     char vol_str[16];
@@ -3693,7 +3701,7 @@ static void cc_handle_subpage_motion(aurade_control_center_t *cc, double px, dou
         if (fabs(cc->volume - p) < 0.002) return;
         cc->volume = p;
         uint64_t now = cc_now_ms();
-        if (now - cc->last_drag_apply_ms >= 45) {
+        if (now - cc->last_drag_apply_ms >= 65) {
             cc->last_drag_apply_ms = now;
             apply_volume_live(cc);
         }
@@ -3971,7 +3979,7 @@ void control_center_handle_motion(aurade_control_center_t *cc, double x, double 
             }
         } else {
             cc->volume_muted = false;
-            if (now - cc->last_drag_apply_ms >= 45) {
+            if (now - cc->last_drag_apply_ms >= 65) {
                 cc->last_drag_apply_ms = now;
                 apply_volume_live(cc);
             }

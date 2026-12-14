@@ -451,17 +451,23 @@ static void mc_apply_slots_scene_state(aurade_mission_control_t *mc, double ep) 
         double cur_scale = 1.0;
         mc_slot_current_rect(mc, i, ep, &local_rx, NULL, &ry, &rw, &rh, &cur_scale);
 
-        wlr_scene_node_set_position(&view->scene_tree->node, local_rx, ry);
-        view_set_scale(view, cur_scale, cur_scale);
+        if (view->scene_tree->node.x != local_rx || view->scene_tree->node.y != ry) {
+            wlr_scene_node_set_position(&view->scene_tree->node, local_rx, ry);
+        }
+        if (fabs(view->current_scale - cur_scale) > 0.0005) {
+            view_set_scale(view, cur_scale, cur_scale);
+        }
 
+        float want_alpha = 1.0f;
         if (mc->slots[i].is_closing) {
             double ct = mc_ease_out_cubic(fmin(1.0, mc->slots[i].close_progress));
-            view_set_opacity(view, (float)fmax(0.0, 1.0 - ct));
+            want_alpha = (float)fmax(0.0, 1.0 - ct);
         } else if (mc->slots[i].is_appearing) {
             double at = mc_ease_out_cubic(fmin(1.0, mc->slots[i].appear_progress));
-            view_set_opacity(view, (float)at);
-        } else {
-            view_set_opacity(view, 1.0f);
+            want_alpha = (float)at;
+        }
+        if (fabsf(view->anim_alpha - want_alpha) > 0.002f) {
+            view_set_opacity(view, want_alpha);
         }
     }
 }

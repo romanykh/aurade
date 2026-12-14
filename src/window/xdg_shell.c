@@ -552,6 +552,11 @@ static bool view_is_transparent_or_glass(aurade_view_t *view, bool is_settings) 
             geo = view->xdg_toplevel->base->geometry;
         }
     } else if (view->xwayland_surface) {
+        // Override-redirect X11 windows (menus, tooltips, drop-shadow/glow
+        // helper windows such as Office's 8px layered shadow strips) are not
+        // glass windows: blurring behind them renders black blocks where
+        // several of them overlap (e.g. dialog corners).
+        if (view->xwayland_surface->override_redirect) return false;
         root_surf = view->xwayland_surface->surface;
     }
     if (root_surf && geo.width > 0 && geo.height > 0 &&
@@ -1172,7 +1177,7 @@ void view_focus(aurade_view_t *view) {
         }
 
         wlr_xwayland_surface_activate(xsurface, true);
-        if (xsurface->surface) {
+        if (xsurface->surface && !xsurface->override_redirect) {
             wlr_xwayland_surface_restack(xsurface, NULL, XCB_STACK_MODE_ABOVE);
         }
 

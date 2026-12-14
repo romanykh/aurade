@@ -112,10 +112,38 @@ static void strip_markup(const char *src, char *dst, size_t dst_size) {
     if (!src) { dst[0] = '\0'; return; }
     size_t di = 0;
     for (size_t si = 0; src[si] != '\0' && di + 1 < dst_size; ) {
+        unsigned char uc = (unsigned char)src[si];
+        // Convert UTF-8 Line Separator (U+2028) and Paragraph Separator (U+2029) to '\n'
+        if (uc == 0xE2 && (unsigned char)src[si + 1] == 0x80 &&
+            ((unsigned char)src[si + 2] == 0xA8 || (unsigned char)src[si + 2] == 0xA9)) {
+            if (di > 0 && dst[di - 1] != '\n') dst[di++] = '\n';
+            si += 3;
+            continue;
+        }
         if (src[si] == '<') {
             const char *close = strchr(src + si + 1, '>');
             if (close) {
+                size_t tlen = (size_t)(close - (src + si + 1));
+                bool is_break =
+                    (tlen >= 2 && strncasecmp(src + si + 1, "br", 2) == 0 &&
+                     (tlen == 2 || src[si + 3] == '/' || src[si + 3] == ' ')) ||
+                    (tlen == 2 && strncasecmp(src + si + 1, "/p", 2) == 0) ||
+                    (tlen == 4 && strncasecmp(src + si + 1, "/div", 4) == 0);
+                bool is_close_inline = (tlen >= 2 && src[si + 1] == '/');
                 si = (size_t)(close - src) + 1;
+                if (is_break) {
+                    if (di > 0 && dst[di - 1] != '\n' && di + 1 < dst_size) {
+                        dst[di++] = '\n';
+                    }
+                } else if (is_close_inline && di > 0 && dst[di - 1] != ' ' && dst[di - 1] != '\n' &&
+                           src[si] != '\0' && src[si] != ' ' && src[si] != '\n' && src[si] != '\r' &&
+                           src[si] != '<' && src[si] != ':' && src[si] != ',' && src[si] != '.') {
+                    // Prevent glued text like "<b>Егор</b>Куда?" -> "Егор: Куда?"
+                    if (di + 2 < dst_size) {
+                        dst[di++] = ':';
+                        dst[di++] = ' ';
+                    }
+                }
                 continue;
             }
         } else if (src[si] == '&') {
@@ -125,9 +153,14 @@ static void strip_markup(const char *src, char *dst, size_t dst_size) {
             if (strncmp(src + si, "&quot;", 6) == 0) { dst[di++] = '"'; si += 6; continue; }
             if (strncmp(src + si, "&apos;", 6) == 0) { dst[di++] = '\''; si += 6; continue; }
             if (strncmp(src + si, "&#39;", 5) == 0) { dst[di++] = '\''; si += 5; continue; }
+            if (strncmp(src + si, "&nbsp;", 6) == 0) { dst[di++] = ' '; si += 6; continue; }
+        } else if (src[si] == '\r') {
+            si++;
+            continue;
         }
         dst[di++] = src[si++];
     }
+    while (di > 0 && (dst[di - 1] == '\n' || dst[di - 1] == ' ')) di--;
     dst[di] = '\0';
 }
 
@@ -217,7 +250,6 @@ static void on_method_call(GDBusConnection *connection,
         GVariantBuilder builder;
         g_variant_builder_init(&builder, G_VARIANT_TYPE("as"));
         g_variant_builder_add(&builder, "s", "body");
-        g_variant_builder_add(&builder, "s", "body-markup");
         g_variant_builder_add(&builder, "s", "actions");
         g_variant_builder_add(&builder, "s", "icon-static");
         g_variant_builder_add(&builder, "s", "persistence");
@@ -448,6 +480,17 @@ static int cal_days_in_month(int year, int month) {
     return d;
 }
 
+static int nvg_count_wrapped_lines(NVGcontext *vg, const char *text, float size,
+                                   float max_w, int max_lines) {
+    if (!text || !*text || max_lines <= 0) return 0;
+    nvgFontFace(vg, "sans");
+    nvgFontSize(vg, size * 1.04f);
+    NVGtextRow rows[4];
+    int cap = max_lines > 4 ? 4 : max_lines;
+    int nrows = nvgTextBreakLines(vg, text, NULL, max_w, rows, cap);
+    return nrows > 0 ? nrows : 1;
+}
+
 static void nvg_draw_wrapped_text(NVGcontext *vg, const char *text, float size,
                                   float r, float g, float b, float a,
                                   float x, float y, float max_w, int max_lines) {
@@ -456,7 +499,7 @@ static void nvg_draw_wrapped_text(NVGcontext *vg, const char *text, float size,
     nvgFontSize(vg, size * 1.04f);
     nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
     nvgFillColor(vg, nvgRGBAf(r, g, b, a));
-    float lineh = size * 1.32f;
+    float lineh = size * 1.38f;
     NVGtextRow rows[4];
     int cap = max_lines > 4 ? 4 : max_lines;
     int nrows = nvgTextBreakLines(vg, text, NULL, max_w, rows, cap);
@@ -1445,10 +1488,15 @@ void notifications_render(aurade_notifications_t *notif) {
                 float cx = (float)(NOTIF_PAD_X + slide_off);
                 float cy = (float)cur_y;
                 float cw = (float)NOTIF_CARD_W;
-                double ch_d = 76.0;
-                if (item->body[0] != '\0') {
-                    ch_d = strlen(item->body) > 60 ? 94.0 : 82.0;
-                }
+                float pad = 14.0f;
+                float avatar_sz = 38.0f;
+                float text_x_rel = pad + avatar_sz + 12.0f; // 64px
+                float text_w = cw - text_x_rel - pad;
+                int body_lines = item->body[0] ? nvg_count_wrapped_lines(vg, item->body, 11.8f, text_w, 3) : 0;
+                double ch_d = (body_lines > 0)
+                    ? (47.0 + (double)body_lines * (11.8 * 1.38) + (double)pad)
+                    : (43.0 + (double)pad);
+                if (ch_d < 66.0) ch_d = 66.0;
                 float ch = (float)ch_d;
                 item->card_y = cur_y;
                 item->card_h = ch_d;
@@ -1496,42 +1544,48 @@ void notifications_render(aurade_notifications_t *notif) {
                     nvg_draw_glass_panel(vg, cx, cy, cw, ch, nr, 0.12f, 0.13f, 0.17f, (float)gn.opacity * a);
                 }
 
-                float header_icon_cx = cx + 22.0f;
-                float header_icon_cy = cy + 17.0f;
-                float header_icon_size = 18.0f;
-
                 bool is_telegram = strcasestr(item->app_name, "telegram") != NULL ||
                                    strcasestr(item->app_icon, "telegram") != NULL;
                 int img = item->icon_surface ? nvg_icon_image_from_aura(vg, item->icon_surface) : 0;
 
-                if (is_telegram) {
-                    nvg_draw_telegram_paper_plane(vg, header_icon_cx, header_icon_cy, header_icon_size, a);
-                } else if (img > 0) {
-                    NVGpaint ip = nvgImagePattern(vg, header_icon_cx - header_icon_size * 0.5f,
-                                                  header_icon_cy - header_icon_size * 0.5f,
-                                                  header_icon_size, header_icon_size, 0.0f, img, a);
+                // Single clean app/avatar icon centered vertically on the left (14px from left edge)
+                float avatar_cx = cx + pad + avatar_sz * 0.5f;
+                float avatar_cy = cy + ch * 0.5f;
+
+                if (img > 0) {
+                    NVGpaint ip = nvgImagePattern(vg, avatar_cx - avatar_sz * 0.5f,
+                                                  avatar_cy - avatar_sz * 0.5f,
+                                                  avatar_sz, avatar_sz, 0.0f, img, a);
                     nvgBeginPath(vg);
-                    nvgRoundedRect(vg, header_icon_cx - header_icon_size * 0.5f,
-                                   header_icon_cy - header_icon_size * 0.5f,
-                                   header_icon_size, header_icon_size, 4.0f);
+                    nvgRoundedRect(vg, avatar_cx - avatar_sz * 0.5f,
+                                   avatar_cy - avatar_sz * 0.5f,
+                                   avatar_sz, avatar_sz, 10.0f);
                     nvgFillPaint(vg, ip);
                     nvgFill(vg);
+                } else if (is_telegram) {
+                    nvg_draw_telegram_paper_plane(vg, avatar_cx, avatar_cy, avatar_sz, a);
                 } else {
                     nvgBeginPath(vg);
-                    nvgRoundedRect(vg, header_icon_cx - header_icon_size * 0.5f,
-                                   header_icon_cy - header_icon_size * 0.5f,
-                                   header_icon_size, header_icon_size, 4.5f);
-                    nvgFillColor(vg, nvgRGBAf(0.32f, 0.48f, 0.86f, 0.90f * a));
+                    nvgRoundedRect(vg, avatar_cx - avatar_sz * 0.5f,
+                                   avatar_cy - avatar_sz * 0.5f,
+                                   avatar_sz, avatar_sz, 10.0f);
+                    nvgFillColor(vg, nvgRGBAf(0.22f, 0.24f, 0.32f, 0.95f * a));
                     nvgFill(vg);
+                    char initial[2] = { item->summary[0] ? item->summary[0] : (item->app_name[0] ? item->app_name[0] : 'N'), '\0' };
+                    nvg_draw_text(vg, initial, 16.0f, true, 1.0f, 1.0f, 1.0f, 0.95f * a, avatar_cx, avatar_cy, true, true);
                 }
 
-                nvg_draw_text_clamped(vg, item->app_name, 11.5f, true, 0.88f, 0.90f, 0.95f, 0.92f * a,
-                                      cx + 38.0f, cy + 17.0f, cw - 102.0f);
-                nvg_draw_text(vg, "now", 10.5f, false, 0.65f, 0.68f, 0.75f, 0.75f * a,
-                              cx + cw - 36.0f, cy + 17.0f, true, true);
+                // Clean 3-tier hierarchy with symmetrical 14px padding on all 4 sides:
+                // 1) App name (muted, top) + close button on the right
+                // 2) Title / Summary (bold)
+                // 3) Message body (up to 3 wrapped lines with preserved line breaks)
+                float text_x = cx + text_x_rel;
+                float top_row_cy = cy + pad + 5.5f;
+                nvg_draw_text_clamped(vg, item->app_name, 11.0f, false, 0.72f, 0.76f, 0.84f, 0.85f * a,
+                                      text_x, top_row_cy, text_w - 22.0f);
 
-                float close_x = cx + cw - 18.0f;
-                float close_y = cy + 17.0f;
+                float close_x = cx + cw - pad - 4.0f;
+                float close_y = top_row_cy;
                 if (item->close_hover) {
                     nvgBeginPath(vg);
                     nvgCircle(vg, close_x, close_y, 9.0f);
@@ -1548,40 +1602,12 @@ void notifications_render(aurade_notifications_t *notif) {
                 nvgLineCap(vg, NVG_ROUND);
                 nvgStroke(vg);
 
-                float avatar_cx = cx + 32.0f;
-                float avatar_cy = cy + 48.0f;
-                float avatar_sz = 34.0f;
-
-                if (img > 0) {
-                    NVGpaint ip = nvgImagePattern(vg, avatar_cx - avatar_sz * 0.5f,
-                                                  avatar_cy - avatar_sz * 0.5f,
-                                                  avatar_sz, avatar_sz, 0.0f, img, a);
-                    nvgBeginPath(vg);
-                    nvgRoundedRect(vg, avatar_cx - avatar_sz * 0.5f,
-                                   avatar_cy - avatar_sz * 0.5f,
-                                   avatar_sz, avatar_sz, 8.0f);
-                    nvgFillPaint(vg, ip);
-                    nvgFill(vg);
-                } else if (is_telegram) {
-                    nvg_draw_telegram_paper_plane(vg, avatar_cx, avatar_cy, avatar_sz, a);
-                } else {
-                    nvgBeginPath(vg);
-                    nvgRoundedRect(vg, avatar_cx - avatar_sz * 0.5f,
-                                   avatar_cy - avatar_sz * 0.5f,
-                                   avatar_sz, avatar_sz, 8.0f);
-                    nvgFillColor(vg, nvgRGBAf(0.22f, 0.24f, 0.32f, 0.95f * a));
-                    nvgFill(vg);
-                    char initial[2] = { item->summary[0] ? item->summary[0] : (item->app_name[0] ? item->app_name[0] : 'N'), '\0' };
-                    nvg_draw_text(vg, initial, 15.0f, true, 1.0f, 1.0f, 1.0f, 0.95f * a, avatar_cx, avatar_cy, true, true);
-                }
-
-                float text_x = cx + 58.0f;
                 nvg_draw_text_clamped(vg, item->summary[0] ? item->summary : item->app_name,
-                                      13.0f, true, 1.0f, 1.0f, 1.0f, 0.98f * a,
-                                      text_x, cy + 39.0f, cw - 72.0f);
+                                      13.2f, true, 1.0f, 1.0f, 1.0f, 0.98f * a,
+                                      text_x, cy + 36.0f, text_w);
                 if (item->body[0] != '\0') {
-                    nvg_draw_wrapped_text(vg, item->body, 11.5f, 0.88f, 0.90f, 0.94f, 0.88f * a,
-                                          text_x, cy + 49.0f, cw - 72.0f, 2);
+                    nvg_draw_wrapped_text(vg, item->body, 11.8f, 0.88f, 0.90f, 0.94f, 0.90f * a,
+                                          text_x, cy + 47.0f, text_w, 3);
                 }
 
                 cur_y += ch_d + NOTIF_GAP;
