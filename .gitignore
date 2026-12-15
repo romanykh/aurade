@@ -2,9 +2,9 @@
 *.o
 *.d
 /aurade
-settings//aurade-settings
-screenshot//aurade-screenshot
-polkit//aurade-polkit-agent
+settings/aurade-settings
+screenshot/aurade-screenshot
+polkit/aurade-polkit-agent
 aura-connect/linux/aura_connect
 aura-connect/AuraConnect.apk.idsig
 aura-connect/android/debug.keystore
