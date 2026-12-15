@@ -490,8 +490,10 @@ bool app_launch_aura_connect(void) {
 
     if (bin_path[0]) {
         snprintf(cmd, sizeof(cmd), "\"%s\" >/dev/null 2>&1 &", bin_path);
+    } else if (access("/usr/local/bin/aura_connect", X_OK) == 0) {
+        snprintf(cmd, sizeof(cmd), "/usr/local/bin/aura_connect >/dev/null 2>&1 &");
     } else {
-        snprintf(cmd, sizeof(cmd), "aura-connect >/dev/null 2>&1 &");
+        snprintf(cmd, sizeof(cmd), "(aura_connect || aura-connect) >/dev/null 2>&1 &");
     }
     return app_launch_command(cmd);
 }

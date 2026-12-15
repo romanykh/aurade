@@ -6,7 +6,7 @@ CFLAGS ?= -Wall -Wextra -O2 -pipe -g -D_GNU_SOURCE -DWLR_USE_UNSTABLE -MMD -MP
 PKG_PATHS := $(CURDIR)/deps/local/lib/pkgconfig:$(CURDIR)/deps/local/lib64/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:$(HOME)/.local/lib/pkgconfig:$(PKG_CONFIG_PATH)
 PKGS := scenefx-0.5 wlroots-0.20 wayland-server xkbcommon json-c libinput libdrm gdk-pixbuf-2.0 gio-2.0 gio-unix-2.0 xcb xcb-icccm xcb-ewmh pixman-1
 
-SKIP_DEP_CHECK_GOALS := clean deps uninstall settings screenshot polkit install-whitesur
+SKIP_DEP_CHECK_GOALS := clean deps uninstall settings screenshot polkit aura-connect install-whitesur
 ifeq ($(filter $(SKIP_DEP_CHECK_GOALS),$(MAKECMDGOALS)),)
 ifneq ($(shell PKG_CONFIG_PATH="$(PKG_PATHS)" pkg-config --exists $(PKGS) && echo ok),ok)
 $(info Missing required pkg-config packages:)
@@ -63,8 +63,9 @@ TARGET = aurade
 SETTINGS = settings/aurade-settings
 SCREENSHOT = screenshot/aurade-screenshot
 POLKIT = polkit/aurade-polkit-agent
+AURA_CONNECT = aura-connect/linux/aura_connect
 
-all: $(TARGET) $(SETTINGS) $(SCREENSHOT) $(POLKIT)
+all: $(TARGET) $(SETTINGS) $(SCREENSHOT) $(POLKIT) $(AURA_CONNECT)
 
 deps:
 	./scripts/install-deps.sh
@@ -80,6 +81,9 @@ $(SCREENSHOT): screenshot/main.c screenshot/Makefile
 
 $(POLKIT): polkit/main.c polkit/Makefile
 	$(MAKE) -C polkit
+
+$(AURA_CONNECT): aura-connect/linux/aura_connect_main.c aura-connect/linux/aura_connect_daemon.c aura-connect/linux/aura_connect_ui.c aura-connect/linux/pw_camera.c aura-connect/linux/pw_camera.h aura-connect/linux/Makefile
+	$(MAKE) -C aura-connect/linux
 
 # Deterministic gesture-recogniser tests (no touchpad required).
 GESTURE_SIM = tools/gesture_sim
@@ -97,18 +101,38 @@ screenshot: $(SCREENSHOT)
 
 polkit: $(POLKIT)
 
+aura-connect: $(AURA_CONNECT)
+
 install: all
 	install -Dm755 $(TARGET) "$(DESTDIR)$(PREFIX)/bin/$(TARGET)"
 	install -Dm755 $(SETTINGS) "$(DESTDIR)$(PREFIX)/bin/aurade-settings"
 	install -Dm755 $(SCREENSHOT) "$(DESTDIR)$(PREFIX)/bin/aurade-screenshot"
 	install -Dm755 $(POLKIT) "$(DESTDIR)$(PREFIX)/bin/aurade-polkit-agent"
+	install -Dm755 $(AURA_CONNECT) "$(DESTDIR)$(PREFIX)/bin/aura_connect"
+	ln -sf aura_connect "$(DESTDIR)$(PREFIX)/bin/aura-connect"
 	install -Dm755 session/aurade-session "$(DESTDIR)$(PREFIX)/bin/aurade-session"
 	install -Dm644 session/aurade.desktop "$(DESTDIR)$(DATADIR)/wayland-sessions/aurade.desktop"
 	install -Dm644 settings/aurade-settings.desktop "$(DESTDIR)$(PREFIX)/share/applications/aurade-settings.desktop"
+	install -Dm644 aura-connect/linux/aura-connect.desktop "$(DESTDIR)$(PREFIX)/share/applications/aura-connect.desktop"
 	install -Dm644 assets/icons/aurade-settings.svg "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/aurade-settings.svg"
 	install -Dm644 assets/icons/aurade-settings.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/aurade-settings.svg"
+	install -Dm644 assets/icons/aura-connect.svg "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/aura-connect.svg"
+	install -Dm644 assets/icons/aura-connect.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/aura-connect.svg"
+	@if [ -f aura-connect/AuraConnect.apk ]; then \
+		install -Dm644 aura-connect/AuraConnect.apk "$(DESTDIR)$(PREFIX)/share/aura-connect/AuraConnect.apk"; \
+	fi
+	@if [ -n "$(DESTDIR)" ] || [ "$$(id -u)" = "0" ]; then \
+		install -d "$(DESTDIR)/etc/udev/rules.d" "$(DESTDIR)/etc/modules-load.d"; \
+		printf 'KERNEL=="uinput", MODE="0660", GROUP="input", OPTIONS+="static_node=uinput"\n' > "$(DESTDIR)/etc/udev/rules.d/99-aurade-uinput.rules"; \
+		printf 'uinput\n' > "$(DESTDIR)/etc/modules-load.d/uinput.conf"; \
+		if [ -z "$(DESTDIR)" ]; then \
+			udevadm control --reload-rules 2>/dev/null || true; \
+			udevadm trigger --name-match=uinput 2>/dev/null || true; \
+		fi; \
+	fi
 	@if [ -z "$(DESTDIR)" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then \
 		gtk-update-icon-cache -f -t "$(DATADIR)/icons/hicolor" 2>/dev/null || true; \
+		gtk-update-icon-cache -f -t "$(PREFIX)/share/icons/hicolor" 2>/dev/null || true; \
 	fi
 	@if ls "$(CURDIR)/deps/local/lib/libscenefx-0.5.so"* >/dev/null 2>&1; then \
 		install -d "$(DESTDIR)$(PREFIX)/lib"; \
@@ -133,11 +157,19 @@ uninstall:
 	      "$(DESTDIR)$(PREFIX)/bin/aurade-settings" \
 	      "$(DESTDIR)$(PREFIX)/bin/aurade-screenshot" \
 	      "$(DESTDIR)$(PREFIX)/bin/aurade-polkit-agent" \
+	      "$(DESTDIR)$(PREFIX)/bin/aura_connect" \
+	      "$(DESTDIR)$(PREFIX)/bin/aura-connect" \
 	      "$(DESTDIR)$(PREFIX)/bin/aurade-session" \
 	      "$(DESTDIR)$(DATADIR)/wayland-sessions/aurade.desktop" \
 	      "$(DESTDIR)$(PREFIX)/share/applications/aurade-settings.desktop" \
+	      "$(DESTDIR)$(PREFIX)/share/applications/aura-connect.desktop" \
 	      "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/aurade-settings.svg" \
-	      "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/aurade-settings.svg"
+	      "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/aurade-settings.svg" \
+	      "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/aura-connect.svg" \
+	      "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/aura-connect.svg" \
+	      "$(DESTDIR)$(PREFIX)/share/aura-connect/AuraConnect.apk" \
+	      "$(DESTDIR)/etc/udev/rules.d/99-aurade-uinput.rules" \
+	      "$(DESTDIR)/etc/modules-load.d/uinput.conf"
 
 %.o: %.c
 	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
@@ -147,6 +179,7 @@ clean:
 	$(MAKE) -C settings clean
 	$(MAKE) -C screenshot clean
 	$(MAKE) -C polkit clean
+	$(MAKE) -C aura-connect/linux clean
 
 # Rebuild objects when any header they include changes (e.g. server.h layout).
 -include $(DEPS)

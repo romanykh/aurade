@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Aura Connect
+Comment=Link your Android phone with AuraDE (Clipboard, Trackpad, AirDrop, Camera)
+Exec=/usr/local/bin/aura_connect
+Icon=aura-connect
+StartupWMClass=com.aurade.AuraConnect
+Terminal=false
+Categories=Utility;Network;GTK;
+StartupNotify=true
+Keywords=android;phone;connect;clipboard;airdrop;trackpad;

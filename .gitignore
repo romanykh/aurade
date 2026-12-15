@@ -1,9 +1,13 @@
 # Build artifacts
 *.o
 *.d
-aurade
-settings/aurade-settings
-screenshot/aurade-screenshot
+/aurade
+settings//aurade-settings
+screenshot//aurade-screenshot
+polkit//aurade-polkit-agent
+aura-connect/linux/aura_connect
+aura-connect/AuraConnect.apk.idsig
+aura-connect/android/debug.keystore
 tools/cc_preview
 tools/gesture_sim
 build/

@@ -319,7 +319,7 @@ GtkWidget *ui_scale(double val, double min, double max, double step, int digits,
     gtk_scale_set_digits(GTK_SCALE(sc), digits);
     gtk_scale_set_draw_value(GTK_SCALE(sc), TRUE);
     gtk_scale_set_value_pos(GTK_SCALE(sc), GTK_POS_RIGHT);
-    gtk_widget_set_size_request(sc, 90, -1);
+    gtk_widget_set_size_request(sc, 145, -1);
     gtk_range_set_value(GTK_RANGE(sc), val);
 
     if (callback) {

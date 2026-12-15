@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aura Connect</string>
+    <string name="mouse_receiver_service_label">Aura Connect CrossMouse Receiver</string>
+    <string name="mouse_receiver_service_description">Allows your AuraDE PC mouse to move seamlessly across the screen edge onto your phone and perform clicks, drags, and scrolling.</string>
+</resources>

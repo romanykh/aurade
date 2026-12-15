@@ -287,7 +287,7 @@ static GtkWidget *build_sidebar(void) {
 
     // Category List
     GtkWidget *scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_EXTERNAL);
     gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroll), FALSE);
     gtk_widget_set_vexpand(scroll, TRUE);
 
@@ -377,6 +377,7 @@ static void on_app_activate(GtkApplication *app, gpointer user_data) {
     gtk_header_bar_set_title_widget(GTK_HEADER_BAR(header), htitle);
 
     g_status_label = gtk_label_new("Saved");
+    gtk_widget_set_valign(g_status_label, GTK_ALIGN_CENTER);
     gtk_widget_add_css_class(g_status_label, "connected-pill");
     gtk_header_bar_pack_end(GTK_HEADER_BAR(header), g_status_label);
 

@@ -2504,7 +2504,7 @@ static void cursor_button(struct wl_listener *listener, void *data) {
         if (left) {
             if (!launchpad_handle_press(server->launchpad, lx, ly)) close_overlay(server);
         } else {
-            close_overlay(server);
+            if (!launchpad_handle_context_click(server->launchpad, lx, ly)) close_overlay(server);
         }
         server_dismiss_popups(server);
         wlr_seat_pointer_clear_focus(server->seat);

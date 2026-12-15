@@ -80,15 +80,15 @@ static void mc_compute_bar_geom(const aurade_mission_control_t *mc, mc_bar_geom_
     int screen_h = (mc && mc->screen_height > 0) ? mc->screen_height : 1080;
 
     double gap = 14.0;
-    double pad_top = 20.0;
-    double pad_bottom = 18.0;
-    double label_gap = 8.0;
-    double label_h = 18.0;
+    double pad_top = 22.0;
+    double pad_bottom = 22.0;
+    double label_gap = 0.0;
+    double label_h = 0.0;
     double plus_sz = 42.0;
-    double plus_gap = 16.0;
-    double tray_pad_x = 18.0;
-    double tray_pad_top = 12.0;
-    double tray_pad_bottom = 10.0;
+    double plus_gap = 14.0;
+    double tray_pad_x = 14.0;
+    double tray_pad_top = 14.0;
+    double tray_pad_bottom = 14.0;
 
     double aspect = (double)screen_h / (double)screen_w;
     if (aspect <= 0.1 || aspect > 2.0) aspect = 0.5625;
@@ -1992,8 +1992,8 @@ static void nvg_mc_draw_spaces_bar(NVGcontext *vg, aurade_mission_control_t *mc,
     nvgFill(vg);
 
     int num_ws = mc->server->num_workspaces > 0 ? mc->server->num_workspaces : DEFAULT_WORKSPACES;
-    const double plus_gap = 16.0;
-    const double tray_pad_x = 18.0;
+    const double plus_gap = 14.0;
+    const double tray_pad_x = 14.0;
     double anim_t = 0.0;
     double adj_total = 0.0, adj_tray_w = 0.0, adj_tray_x = 0.0, adj_pad_x = 0.0, adj_plus_cx = 0.0;
     double tray_x = bar->tray_x;
@@ -2023,7 +2023,7 @@ static void nvg_mc_draw_spaces_bar(NVGcontext *vg, aurade_mission_control_t *mc,
     float ty = (float)bar->tray_y;
     float tw = (float)tray_w;
     float th = (float)bar->tray_h;
-    float tr = 20.0f;
+    float tr = 22.0f;
 
     nvg_draw_drop_shadow(vg, tx, ty, tw, th, tr, 18.0f, 0.34f * alpha);
     nvg_draw_glass_panel(vg, tx, ty, tw, th, tr,
@@ -2175,35 +2175,6 @@ static void nvg_mc_draw_spaces_bar(NVGcontext *vg, aurade_mission_control_t *mc,
             nvgStroke(vg);
         }
 
-        char label[32];
-        if (is_drag_target) snprintf(label, sizeof(label), "Drop to Move");
-        else snprintf(label, sizeof(label), "Desktop %d", i + 1);
-        float lcx = fx + fw * 0.5f;
-        float lcy = fy + fh + (float)(bar->label_gap + bar->label_h * 0.5);
-
-        if (is_active || is_drag_target) {
-            float lw = nvg_text_width(vg, label, 11.0f, true);
-            float lpw = fminf(fw + 8.0f, lw + 16.0f);
-            float lph = 18.0f;
-            float lpx = lcx - lpw * 0.5f;
-            float lpy = lcy - lph * 0.5f;
-            nvgBeginPath(vg);
-            nvgRoundedRect(vg, lpx, lpy, lpw, lph, lph * 0.5f);
-            nvgFillColor(vg, nvgRGBAf(ar, ag, ab, (is_drag_target ? 0.44f : 0.32f) * ca));
-            nvgFill(vg);
-            nvgStrokeColor(vg, nvgRGBAf(ar + (1.0f - ar) * 0.3f,
-                                        ag + (1.0f - ag) * 0.3f,
-                                        ab + (1.0f - ab) * 0.3f, 0.55f * ca));
-            nvgStrokeWidth(vg, 1.0f);
-            nvgStroke(vg);
-        }
-
-        nvg_draw_text_shadowed(vg, label, 11.0f, (is_active || is_drag_target),
-                               (is_active || is_drag_target) ? 1.0f : (is_ws_hover ? 0.96f : (dark ? 0.84f : 0.92f)),
-                               (is_active || is_drag_target) ? 1.0f : (is_ws_hover ? 0.97f : (dark ? 0.86f : 0.93f)),
-                               (is_active || is_drag_target) ? 1.0f : (is_ws_hover ? 1.00f : (dark ? 0.90f : 0.96f)),
-                               ((is_active || is_drag_target) ? 1.0f : (is_ws_hover ? 0.96f : 0.72f)) * ca,
-                               0.55f * ca, lcx, lcy, true, true);
         nvgRestore(vg);
     }
 

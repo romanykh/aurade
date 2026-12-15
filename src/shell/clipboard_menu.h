@@ -58,6 +58,13 @@ typedef struct aurade_clipboard_menu {
     struct wl_listener set_selection;
     struct wl_list pending_reads;
 
+    // Aura Connect shared clipboard bridge (~/.cache/aurade/clip_sync/)
+    int sync_inotify_fd;
+    int sync_wd;
+    struct wl_event_source *sync_event_src;
+    bool suppress_phone_sync;
+    char sync_dir[512];
+
     int screen_width;
     int screen_height;
     int panel_x;
@@ -83,9 +90,17 @@ typedef struct aurade_clipboard_menu {
     bool kb_focused;
     bool drag_hover;
 
+    int active_tab;         // 0 = Clipboard, 1 = Shared (AirDrop)
+    int hover_tab;          // -1 = none, 0 = Clipboard, 1 = Shared
+    bool shared_unread;
+
     cb_item_t items[CB_MAX_ITEMS];
     int count;
     int selected;
+    cb_item_t shared_items[CB_MAX_ITEMS];
+    int shared_count;
+    int shared_selected;
+    double shared_scroll_y;
     int copied_idx;
     int hover_item;
     bool hover_delete;

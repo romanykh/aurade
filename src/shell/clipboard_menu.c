@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -19,9 +20,10 @@
 #define CB_SHADOW_PAD      24
 #define CB_CORNER_R      20.0f
 #define CB_HEADER_H        48
+#define CB_TABS_H          34
 #define CB_DROPZONE_H      40
 #define CB_LIST_PAD_X      16
-#define CB_LIST_TOP       (CB_HEADER_H + CB_DROPZONE_H + 12)
+#define CB_LIST_TOP       (CB_HEADER_H + CB_TABS_H + CB_DROPZONE_H + 14)
 #define CB_LIST_BOTTOM     14
 #define CB_GRID_COLS        3
 #define CB_TILE_H          84
@@ -31,6 +33,37 @@
 #define CB_MAX_READ_BYTES 65536
 
 static void cb_render(aurade_clipboard_menu_t *cb);
+
+static inline cb_item_t *cb_tab_items(aurade_clipboard_menu_t *cb, int tab) {
+    return (tab == 1) ? cb->shared_items : cb->items;
+}
+static inline const cb_item_t *cb_tab_items_const(const aurade_clipboard_menu_t *cb, int tab) {
+    return (tab == 1) ? cb->shared_items : cb->items;
+}
+static inline int *cb_tab_count(aurade_clipboard_menu_t *cb, int tab) {
+    return (tab == 1) ? &cb->shared_count : &cb->count;
+}
+static inline int cb_tab_count_const(const aurade_clipboard_menu_t *cb, int tab) {
+    return (tab == 1) ? cb->shared_count : cb->count;
+}
+static inline cb_item_t *cb_cur_items(aurade_clipboard_menu_t *cb) {
+    return cb_tab_items(cb, cb->active_tab);
+}
+static inline const cb_item_t *cb_cur_items_const(const aurade_clipboard_menu_t *cb) {
+    return cb_tab_items_const(cb, cb->active_tab);
+}
+static inline int *cb_cur_count(aurade_clipboard_menu_t *cb) {
+    return cb_tab_count(cb, cb->active_tab);
+}
+static inline int cb_cur_count_const(const aurade_clipboard_menu_t *cb) {
+    return cb_tab_count_const(cb, cb->active_tab);
+}
+static inline int *cb_cur_selected(aurade_clipboard_menu_t *cb) {
+    return (cb->active_tab == 1) ? &cb->shared_selected : &cb->selected;
+}
+static inline double *cb_cur_scroll(aurade_clipboard_menu_t *cb) {
+    return (cb->active_tab == 1) ? &cb->shared_scroll_y : &cb->scroll_y;
+}
 
 static uint64_t cb_now_ms(void) {
     struct timespec ts;
@@ -200,11 +233,14 @@ static void cb_ds_add_mime(struct wlr_data_source *source, const char *mime) {
     if (p) *p = strdup(mime);
 }
 
+static void cb_sync_write_to_phone(aurade_clipboard_menu_t *cb, const char *text);
+
 static void cb_copy_item_to_clipboard(aurade_clipboard_menu_t *cb, int idx) {
     if (!cb || !cb->server || !cb->server->seat) return;
-    if (idx < 0 || idx >= cb->count) return;
+    int cnt = cb_cur_count_const(cb);
+    if (idx < 0 || idx >= cnt) return;
 
-    const cb_item_t *it = &cb->items[idx];
+    const cb_item_t *it = &cb_cur_items_const(cb)[idx];
     cb_data_source_t *ds = calloc(1, sizeof(*ds));
     if (!ds) return;
 
@@ -233,6 +269,10 @@ static void cb_copy_item_to_clipboard(aurade_clipboard_menu_t *cb, int idx) {
 
     uint32_t serial = wl_display_next_serial(cb->server->wl_display);
     wlr_seat_set_selection(cb->server->seat, &ds->base, serial);
+
+    if (it->kind == CB_ITEM_TEXT && it->text && it->text[0] && !cb->suppress_phone_sync) {
+        cb_sync_write_to_phone(cb, it->text);
+    }
 }
 
 /* -------------------------------------------------------------------------
@@ -339,37 +379,60 @@ static void cb_item_free_fields(cb_item_t *it) {
     it->path_count = 0;
 }
 
+static void cb_move_to_top_tab(aurade_clipboard_menu_t *cb, int tab, int idx) {
+    int cnt = cb_tab_count_const(cb, tab);
+    if (!cb || idx <= 0 || idx >= cnt) return;
+    cb_item_t *arr = cb_tab_items(cb, tab);
+    cb_item_t tmp = arr[idx];
+    memmove(&arr[1], &arr[0], (size_t)idx * sizeof(cb_item_t));
+    arr[0] = tmp;
+}
+
 static void cb_move_to_top(aurade_clipboard_menu_t *cb, int idx) {
-    if (!cb || idx <= 0 || idx >= cb->count) return;
-    cb_item_t tmp = cb->items[idx];
-    memmove(&cb->items[1], &cb->items[0], (size_t)idx * sizeof(cb_item_t));
-    cb->items[0] = tmp;
+    cb_move_to_top_tab(cb, 0, idx);
 }
 
 static void cb_remove_item(aurade_clipboard_menu_t *cb, int idx) {
-    if (!cb || idx < 0 || idx >= cb->count) return;
-    cb_item_free_fields(&cb->items[idx]);
-    if (idx < cb->count - 1) {
-        memmove(&cb->items[idx], &cb->items[idx + 1],
-                (size_t)(cb->count - 1 - idx) * sizeof(cb_item_t));
+    if (!cb) return;
+    int *cnt = cb_cur_count(cb);
+    if (idx < 0 || idx >= *cnt) return;
+    cb_item_t *arr = cb_cur_items(cb);
+    cb_item_free_fields(&arr[idx]);
+    if (idx < *cnt - 1) {
+        memmove(&arr[idx], &arr[idx + 1],
+                (size_t)(*cnt - 1 - idx) * sizeof(cb_item_t));
     }
-    cb->count--;
-    memset(&cb->items[cb->count], 0, sizeof(cb_item_t));
-    if (cb->selected >= cb->count) cb->selected = cb->count - 1;
-    if (cb->selected < 0 && cb->count > 0) cb->selected = 0;
+    (*cnt)--;
+    memset(&arr[*cnt], 0, sizeof(cb_item_t));
+    int *sel = cb_cur_selected(cb);
+    if (*sel >= *cnt) *sel = *cnt - 1;
+    if (*sel < 0 && *cnt > 0) *sel = 0;
     cb->copied_idx = -1;
+}
+
+static void cb_clear_tab(aurade_clipboard_menu_t *cb, int tab) {
+    if (!cb) return;
+    cb_item_t *arr = cb_tab_items(cb, tab);
+    int *cnt = cb_tab_count(cb, tab);
+    for (int i = 0; i < *cnt; i++) {
+        cb_item_free_fields(&arr[i]);
+    }
+    *cnt = 0;
+    if (tab == 1) {
+        cb->shared_selected = 0;
+        cb->shared_scroll_y = 0.0;
+        cb->shared_unread = false;
+    } else {
+        cb->selected = 0;
+        cb->scroll_y = 0.0;
+    }
+    cb->copied_idx = -1;
+    cb->hover_item = -1;
 }
 
 static void cb_clear_all(aurade_clipboard_menu_t *cb) {
     if (!cb) return;
-    for (int i = 0; i < cb->count; i++) {
-        cb_item_free_fields(&cb->items[i]);
-    }
-    cb->count = 0;
-    cb->selected = 0;
-    cb->copied_idx = -1;
-    cb->hover_item = -1;
-    cb->scroll_y = 0.0;
+    cb_clear_tab(cb, cb->active_tab);
 }
 
 static void cb_format_text_preview(const char *src, char *title, size_t tsz,
@@ -407,6 +470,144 @@ static void cb_extract_ext(const char *filename, char *ext, size_t esz) {
         ext[o++] = (char)toupper(c);
     }
     ext[o] = '\0';
+}
+
+static void cb_sync_write_to_phone(aurade_clipboard_menu_t *cb, const char *text) {
+    if (!cb || !text || !text[0] || cb->suppress_phone_sync || !cb->sync_dir[0]) return;
+    char tmp_path[600], dst_path[600];
+    snprintf(tmp_path, sizeof(tmp_path), "%s/.to_phone.tmp", cb->sync_dir);
+    snprintf(dst_path, sizeof(dst_path), "%s/to_phone.txt", cb->sync_dir);
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    size_t len = strlen(text);
+    if (len > CB_MAX_READ_BYTES) len = CB_MAX_READ_BYTES;
+    cb_write_all(fd, text, len);
+    close(fd);
+    rename(tmp_path, dst_path);
+}
+
+static void cb_add_files_to_tab(aurade_clipboard_menu_t *cb, int tab, char **paths, int count);
+
+static void cb_sync_write_files_to_phone(aurade_clipboard_menu_t *cb, char **paths, int count) {
+    if (!cb || !paths || count <= 0 || !cb->sync_dir[0]) return;
+    char tmp_path[600], dst_path[600];
+    snprintf(tmp_path, sizeof(tmp_path), "%s/.to_phone_file.tmp", cb->sync_dir);
+    snprintf(dst_path, sizeof(dst_path), "%s/to_phone_file.txt", cb->sync_dir);
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    for (int i = 0; i < count; i++) {
+        if (paths[i] && paths[i][0]) {
+            cb_write_all(fd, paths[i], strlen(paths[i]));
+            cb_write_all(fd, "\n", 1);
+        }
+    }
+    close(fd);
+    rename(tmp_path, dst_path);
+}
+
+static int cb_sync_on_inotify(int fd, uint32_t mask, void *data) {
+    (void)mask;
+    aurade_clipboard_menu_t *cb = data;
+    char evbuf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+    bool got_from_phone = false;
+    bool got_from_phone_file = false;
+    for (;;) {
+        ssize_t n = read(fd, evbuf, sizeof(evbuf));
+        if (n <= 0) break;
+        for (char *p = evbuf; p < evbuf + n; ) {
+            struct inotify_event *ev = (struct inotify_event *)p;
+            if (ev->len > 0) {
+                if (strcmp(ev->name, "from_phone.txt") == 0) got_from_phone = true;
+                else if (strcmp(ev->name, "from_phone_file.txt") == 0) got_from_phone_file = true;
+            }
+            p += sizeof(struct inotify_event) + ev->len;
+        }
+    }
+    if (!cb || !cb->sync_dir[0]) return 0;
+
+    if (got_from_phone_file) {
+        char fpath_src[600];
+        snprintf(fpath_src, sizeof(fpath_src), "%s/from_phone_file.txt", cb->sync_dir);
+        FILE *fp = fopen(fpath_src, "r");
+        if (fp) {
+            char line[1024];
+            while (fgets(line, sizeof(line), fp)) {
+                size_t l = strlen(line);
+                while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+                if (l > 0 && line[0] == '/') {
+                    char *arr[1] = { line };
+                    cb_add_files_to_tab(cb, 1, arr, 1);
+                    if (cb->active_tab != 1) cb->shared_unread = true;
+                }
+            }
+            fclose(fp);
+            if (cb->open) {
+                cb_render(cb);
+                if (cb->server) schedule_all_outputs(cb->server);
+            }
+        }
+    }
+
+    if (!got_from_phone) return 0;
+
+    char src_path[600];
+    snprintf(src_path, sizeof(src_path), "%s/from_phone.txt", cb->sync_dir);
+    int rfd = open(src_path, O_RDONLY | O_CLOEXEC);
+    if (rfd < 0) return 0;
+    char *buf = malloc(CB_MAX_READ_BYTES + 1);
+    if (!buf) {
+        close(rfd);
+        return 0;
+    }
+    size_t total = 0;
+    while (total < CB_MAX_READ_BYTES) {
+        ssize_t r = read(rfd, buf + total, CB_MAX_READ_BYTES - total);
+        if (r > 0) total += (size_t)r;
+        else if (r < 0 && errno == EINTR) continue;
+        else break;
+    }
+    close(rfd);
+    buf[total] = '\0';
+
+    if (total > 0) {
+        cb->suppress_phone_sync = true;
+        int prev_tab = cb->active_tab;
+        cb->active_tab = 0;
+        clipboard_menu_add_text(cb, buf);
+        if (cb->count > 0) {
+            cb_copy_item_to_clipboard(cb, 0);
+        }
+        cb->active_tab = prev_tab;
+        cb->suppress_phone_sync = false;
+    }
+    free(buf);
+    return 0;
+}
+
+static void cb_sync_init(aurade_clipboard_menu_t *cb) {
+    cb->sync_inotify_fd = -1;
+    cb->sync_wd = -1;
+    const char *home = getenv("HOME");
+    if (!home || !home[0] || !cb->server || !cb->server->wl_display) return;
+    char p1[512], p2[512];
+    snprintf(p1, sizeof(p1), "%s/.cache", home);
+    mkdir(p1, 0755);
+    snprintf(p2, sizeof(p2), "%s/.cache/aurade", home);
+    mkdir(p2, 0755);
+    snprintf(cb->sync_dir, sizeof(cb->sync_dir), "%s/.cache/aurade/clip_sync", home);
+    mkdir(cb->sync_dir, 0700);
+
+    int ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (ifd < 0) return;
+    int wd = inotify_add_watch(ifd, cb->sync_dir, IN_MOVED_TO | IN_CLOSE_WRITE);
+    if (wd < 0) {
+        close(ifd);
+        return;
+    }
+    cb->sync_inotify_fd = ifd;
+    cb->sync_wd = wd;
+    struct wl_event_loop *loop = wl_display_get_event_loop(cb->server->wl_display);
+    cb->sync_event_src = wl_event_loop_add_fd(loop, ifd, WL_EVENT_READABLE, cb_sync_on_inotify, cb);
 }
 
 void clipboard_menu_add_text(aurade_clipboard_menu_t *cb, const char *text) {
@@ -454,11 +655,17 @@ void clipboard_menu_add_text(aurade_clipboard_menu_t *cb, const char *text) {
         cb_render(cb);
         if (cb->server) schedule_all_outputs(cb->server);
     }
+    if (!cb->suppress_phone_sync) {
+        cb_sync_write_to_phone(cb, text);
+    }
 }
 
-static void cb_add_files_array(aurade_clipboard_menu_t *cb, char **paths, int count) {
+static void cb_add_files_to_tab(aurade_clipboard_menu_t *cb, int tab, char **paths, int count) {
     if (!cb || !paths || count <= 0) return;
     if (count > CB_MAX_FILES_PER_ITEM) count = CB_MAX_FILES_PER_ITEM;
+
+    cb_item_t *arr = cb_tab_items(cb, tab);
+    int *cnt = cb_tab_count(cb, tab);
 
     size_t total_len = 1;
     for (int i = 0; i < count; i++) total_len += strlen(paths[i]) + 1;
@@ -473,12 +680,13 @@ static void cb_add_files_array(aurade_clipboard_menu_t *cb, char **paths, int co
     }
     joined[off] = '\0';
 
-    for (int i = 0; i < cb->count; i++) {
-        if (cb->items[i].kind == CB_ITEM_FILES && cb->items[i].text &&
-            strcmp(cb->items[i].text, joined) == 0) {
+    for (int i = 0; i < *cnt; i++) {
+        if (arr[i].kind == CB_ITEM_FILES && arr[i].text &&
+            strcmp(arr[i].text, joined) == 0) {
             free(joined);
-            cb_move_to_top(cb, i);
-            cb->selected = 0;
+            cb_move_to_top_tab(cb, tab, i);
+            if (tab == 1) cb->shared_selected = 0;
+            else cb->selected = 0;
             cb->copied_idx = -1;
             if (cb->open) {
                 cb_render(cb);
@@ -488,15 +696,15 @@ static void cb_add_files_array(aurade_clipboard_menu_t *cb, char **paths, int co
         }
     }
 
-    if (cb->count >= CB_MAX_ITEMS) {
-        cb_item_free_fields(&cb->items[CB_MAX_ITEMS - 1]);
-        cb->count = CB_MAX_ITEMS - 1;
+    if (*cnt >= CB_MAX_ITEMS) {
+        cb_item_free_fields(&arr[CB_MAX_ITEMS - 1]);
+        *cnt = CB_MAX_ITEMS - 1;
     }
-    if (cb->count > 0) {
-        memmove(&cb->items[1], &cb->items[0], (size_t)cb->count * sizeof(cb_item_t));
+    if (*cnt > 0) {
+        memmove(&arr[1], &arr[0], (size_t)(*cnt) * sizeof(cb_item_t));
     }
 
-    cb_item_t *it = &cb->items[0];
+    cb_item_t *it = &arr[0];
     memset(it, 0, sizeof(*it));
     it->kind = CB_ITEM_FILES;
     it->text = joined;
@@ -526,8 +734,9 @@ static void cb_add_files_array(aurade_clipboard_menu_t *cb, char **paths, int co
         snprintf(it->subtitle, sizeof(it->subtitle), "%d files", count);
     }
 
-    cb->count++;
-    cb->selected = 0;
+    (*cnt)++;
+    if (tab == 1) cb->shared_selected = 0;
+    else cb->selected = 0;
     cb->copied_idx = -1;
 
     if (cb->open) {
@@ -536,10 +745,19 @@ static void cb_add_files_array(aurade_clipboard_menu_t *cb, char **paths, int co
     }
 }
 
+static void cb_add_files_array(aurade_clipboard_menu_t *cb, char **paths, int count) {
+    cb_add_files_to_tab(cb, 0, paths, count);
+}
+
 void clipboard_menu_add_file(aurade_clipboard_menu_t *cb, const char *path) {
     if (!cb || !path || !path[0]) return;
     char *arr[1] = { (char *)path };
-    cb_add_files_array(cb, arr, 1);
+    if (cb->open && cb->active_tab == 1) {
+        cb_add_files_to_tab(cb, 1, arr, 1);
+        cb_sync_write_files_to_phone(cb, arr, 1);
+    } else {
+        cb_add_files_to_tab(cb, 0, arr, 1);
+    }
 }
 
 /* -------------------------------------------------------------------------
@@ -553,6 +771,7 @@ typedef struct {
     struct wl_event_source *src;
     bool is_uri_list;
     bool is_image;
+    bool is_drop;
     char image_mime[32];
     char *buf;
     size_t len;
@@ -568,7 +787,7 @@ static void cb_pipe_read_finish(cb_pipe_read_t *pr) {
     free(pr);
 }
 
-static void cb_parse_uri_list_payload(aurade_clipboard_menu_t *cb, const char *data) {
+static void cb_parse_uri_list_payload(aurade_clipboard_menu_t *cb, const char *data, bool is_drop) {
     if (!cb || !data || !data[0]) return;
 
     char *paths[CB_MAX_FILES_PER_ITEM];
@@ -601,7 +820,12 @@ static void cb_parse_uri_list_payload(aurade_clipboard_menu_t *cb, const char *d
     }
 
     if (pcount > 0) {
-        cb_add_files_array(cb, paths, pcount);
+        if (is_drop && cb->open && cb->active_tab == 1) {
+            cb_add_files_to_tab(cb, 1, paths, pcount);
+            cb_sync_write_files_to_phone(cb, paths, pcount);
+        } else {
+            cb_add_files_array(cb, paths, pcount);
+        }
         for (int i = 0; i < pcount; i++) free(paths[i]);
     }
 }
@@ -682,7 +906,7 @@ static int cb_on_pipe_readable(int fd, uint32_t mask, void *data) {
         if (pr->is_image) {
             cb_save_and_add_image(pr->cb, pr->buf, pr->len, pr->image_mime);
         } else if (pr->is_uri_list) {
-            cb_parse_uri_list_payload(pr->cb, pr->buf);
+            cb_parse_uri_list_payload(pr->cb, pr->buf, pr->is_drop);
         } else {
             clipboard_menu_add_text(pr->cb, pr->buf);
         }
@@ -724,8 +948,9 @@ const char *clipboard_menu_pick_drag_mime(struct wlr_data_source *source) {
     return NULL;
 }
 
-void clipboard_menu_receive_data_source(aurade_clipboard_menu_t *cb,
-                                        struct wlr_data_source *source) {
+static void cb_receive_data_source_internal(aurade_clipboard_menu_t *cb,
+                                            struct wlr_data_source *source,
+                                            bool is_drop) {
     if (!cb || !cb->server || !source) return;
     if (source->impl == &cb_data_source_impl) return;
 
@@ -745,6 +970,7 @@ void clipboard_menu_receive_data_source(aurade_clipboard_menu_t *cb,
     }
     pr->cb = cb;
     pr->fd = fds[0];
+    pr->is_drop = is_drop;
     pr->is_image = (strncmp(mime, "image/", 6) == 0);
     if (pr->is_image) {
         snprintf(pr->image_mime, sizeof(pr->image_mime), "%s", mime);
@@ -770,13 +996,18 @@ void clipboard_menu_receive_data_source(aurade_clipboard_menu_t *cb,
     wlr_data_source_send(source, mime, fds[1]);
 }
 
+void clipboard_menu_receive_data_source(aurade_clipboard_menu_t *cb,
+                                        struct wlr_data_source *source) {
+    cb_receive_data_source_internal(cb, source, true);
+}
+
 static void cb_handle_set_selection(struct wl_listener *listener, void *data) {
     (void)data;
     aurade_clipboard_menu_t *cb = wl_container_of(listener, cb, set_selection);
     if (!cb || !cb->server || !cb->server->seat) return;
     struct wlr_data_source *src = cb->server->seat->selection_source;
     if (!src || src->impl == &cb_data_source_impl) return;
-    clipboard_menu_receive_data_source(cb, src);
+    cb_receive_data_source_internal(cb, src, false);
 }
 
 /* -------------------------------------------------------------------------
@@ -819,14 +1050,16 @@ static double cb_list_viewport_h(const aurade_clipboard_menu_t *cb) {
 static void cb_compute_item_rects(aurade_clipboard_menu_t *cb) {
     double lw = (double)(cb->panel_w - CB_LIST_PAD_X * 2);
     double tile_w = (lw - (CB_GRID_COLS - 1) * CB_TILE_GAP) / (double)CB_GRID_COLS;
+    cb_item_t *arr = cb_cur_items(cb);
+    int cnt = cb_cur_count_const(cb);
 
     double y = 0.0;
     int col = 0;
-    for (int i = 0; i < cb->count; i++) {
-        cb->items[i].rx = col * (tile_w + CB_TILE_GAP);
-        cb->items[i].ry = y;
-        cb->items[i].rw = tile_w;
-        cb->items[i].rh = CB_TILE_H;
+    for (int i = 0; i < cnt; i++) {
+        arr[i].rx = col * (tile_w + CB_TILE_GAP);
+        arr[i].ry = y;
+        arr[i].rw = tile_w;
+        arr[i].rh = CB_TILE_H;
         col++;
         if (col >= CB_GRID_COLS) {
             col = 0;
@@ -846,18 +1079,23 @@ static double cb_max_scroll(const aurade_clipboard_menu_t *cb) {
 
 static void cb_clamp_scroll(aurade_clipboard_menu_t *cb) {
     double max_s = cb_max_scroll(cb);
-    if (cb->scroll_y < 0.0) cb->scroll_y = 0.0;
-    if (cb->scroll_y > max_s) cb->scroll_y = max_s;
+    double *sy = cb_cur_scroll(cb);
+    if (*sy < 0.0) *sy = 0.0;
+    if (*sy > max_s) *sy = max_s;
 }
 
 static void cb_ensure_selected_visible(aurade_clipboard_menu_t *cb) {
-    if (cb->selected < 0 || cb->selected >= cb->count) return;
+    int cnt = cb_cur_count_const(cb);
+    int sel = *cb_cur_selected(cb);
+    if (sel < 0 || sel >= cnt) return;
     cb_compute_item_rects(cb);
-    double top = cb->items[cb->selected].ry;
-    double bot = top + cb->items[cb->selected].rh;
+    cb_item_t *arr = cb_cur_items(cb);
+    double *sy = cb_cur_scroll(cb);
+    double top = arr[sel].ry;
+    double bot = top + arr[sel].rh;
     double vh = cb_list_viewport_h(cb);
-    if (top < cb->scroll_y) cb->scroll_y = top;
-    else if (bot > cb->scroll_y + vh) cb->scroll_y = bot - vh;
+    if (top < *sy) *sy = top;
+    else if (bot > *sy + vh) *sy = bot - vh;
     cb_clamp_scroll(cb);
 }
 
@@ -976,7 +1214,8 @@ static void cb_draw_text_icon(NVGcontext *vg, float cx, float cy) {
 }
 
 static void cb_render_drag_sprite(aurade_clipboard_menu_t *cb) {
-    if (!cb || !cb->dragging || cb->drag_idx < 0 || cb->drag_idx >= cb->count) return;
+    int cnt = cb ? cb_cur_count_const(cb) : 0;
+    if (!cb || !cb->dragging || cb->drag_idx < 0 || cb->drag_idx >= cnt) return;
     if (!cb->drag_scene || !nvg_renderer_available()) return;
 
     if (!cb->drag_buf) {
@@ -987,7 +1226,7 @@ static void cb_render_drag_sprite(aurade_clipboard_menu_t *cb) {
     NVGcontext *vg = nvg_buffer_begin(cb->drag_buf);
     if (!vg) return;
 
-    const cb_item_t *it = &cb->items[cb->drag_idx];
+    const cb_item_t *it = &cb_cur_items_const(cb)[cb->drag_idx];
     float acc_r = 0.28f, acc_g = 0.58f, acc_b = 1.0f;
     nvg_get_accent_color(&acc_r, &acc_g, &acc_b);
 
@@ -1135,7 +1374,11 @@ static void cb_render(aurade_clipboard_menu_t *cb) {
     float acc_r = 0.28f, acc_g = 0.58f, acc_b = 1.0f;
     nvg_get_accent_color(&acc_r, &acc_g, &acc_b);
 
-    nvg_draw_drop_shadow(vg, fx, fy + 2.0f, fw, fh, fr, 16.0f, 0.44f);
+    bool dark = !cb->server || cb->server->config.dark_mode;
+    float tr = dark ? 1.0f : 0.10f, tg = dark ? 1.0f : 0.11f, tb = dark ? 1.0f : 0.14f;
+    float hr = dark ? 1.0f : 0.0f;
+
+    nvg_draw_drop_shadow(vg, fx, fy + 2.0f, fw, fh, fr, 16.0f, dark ? 0.44f : 0.22f);
 
     if (sr_cb && (sr_cb->has_bg || sr_cb->has_bg_grad)) {
         nvgBeginPath(vg);
@@ -1158,43 +1401,51 @@ static void cb_render(aurade_clipboard_menu_t *cb) {
         nvgBeginPath(vg);
         nvgRoundedRect(vg, fx, fy, fw, fh, fr);
         nvgFillPaint(vg, nvgLinearGradient(vg, fx, fy, fx, fy + fh,
-                                           nvgRGBAf(0.14f, 0.16f, 0.22f, 0.48f * fop),
-                                           nvgRGBAf(0.06f, 0.07f, 0.10f, 0.62f * fop)));
+                                           dark ? nvgRGBAf(0.14f, 0.16f, 0.22f, 0.48f * fop)
+                                                : nvgRGBAf(0.96f, 0.97f, 0.99f, 0.80f * fop),
+                                           dark ? nvgRGBAf(0.06f, 0.07f, 0.10f, 0.62f * fop)
+                                                : nvgRGBAf(0.90f, 0.92f, 0.96f, 0.88f * fop)));
         nvgFill(vg);
         nvg_draw_refractive_glass_rim(vg, fx, fy, fw, fh, fr, 0.90f * fop);
     } else {
         nvgBeginPath(vg);
         nvgRoundedRect(vg, fx, fy, fw, fh, fr);
-        nvgFillColor(vg, nvgRGBAf(0.11f, 0.12f, 0.15f, 0.95f));
+        nvgFillColor(vg, dark ? nvgRGBAf(0.11f, 0.12f, 0.15f, 0.95f)
+                              : nvgRGBAf(0.95f, 0.96f, 0.98f, 0.96f));
         nvgFill(vg);
-        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.16f));
+        nvgStrokeColor(vg, nvgRGBAf(hr, hr, hr, dark ? 0.16f : 0.12f));
         nvgStrokeWidth(vg, 1.0f);
         nvgStroke(vg);
     }
 
     // Header
+    int cur_cnt = cb_cur_count_const(cb);
+    int cur_sel = *cb_cur_selected(cb);
+    double cur_scroll = *cb_cur_scroll(cb);
+    cb_item_t *cur_arr = cb_cur_items(cb);
+
     float hy = fy + CB_HEADER_H * 0.5f;
-    nvg_draw_text(vg, "Clipboard", 16.0f, true, 1.0f, 1.0f, 1.0f, 0.96f,
+    nvg_draw_text(vg, cb->active_tab == 1 ? "Shared" : "Clipboard", 16.0f, true, tr, tg, tb, 0.96f,
                   fx + 18.0f, hy, false, true);
 
     char cnt_str[16];
-    snprintf(cnt_str, sizeof(cnt_str), "%d", cb->count);
-    float pill_x = fx + 104.0f;
-    float pill_w = 24.0f + (cb->count >= 10 ? 6.0f : 0.0f);
+    snprintf(cnt_str, sizeof(cnt_str), "%d", cur_cnt);
+    float pill_x = fx + (cb->active_tab == 1 ? 84.0f : 104.0f);
+    float pill_w = 24.0f + (cur_cnt >= 10 ? 6.0f : 0.0f);
     nvgBeginPath(vg);
     nvgRoundedRect(vg, pill_x, hy - 10.0f, pill_w, 20.0f, 10.0f);
-    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.13f));
+    nvgFillColor(vg, nvgRGBAf(hr, hr, hr, dark ? 0.13f : 0.09f));
     nvgFill(vg);
-    nvg_draw_text(vg, cnt_str, 11.5f, true, 1.0f, 1.0f, 1.0f, 0.84f,
+    nvg_draw_text(vg, cnt_str, 11.5f, true, tr, tg, tb, 0.84f,
                   pill_x + pill_w * 0.5f, hy + 0.5f, true, true);
 
-    if (cb->copied_idx >= 0 && cb->copied_idx < cb->count) {
+    if (cb->copied_idx >= 0 && cb->copied_idx < cur_cnt) {
         float cp_x = pill_x + pill_w + 8.0f;
         nvgBeginPath(vg);
         nvgRoundedRect(vg, cp_x, hy - 10.0f, 54.0f, 20.0f, 10.0f);
-        nvgFillColor(vg, nvgRGBAf(0.20f, 0.78f, 0.42f, 0.28f));
+        nvgFillColor(vg, nvgRGBAf(0.20f, 0.78f, 0.42f, dark ? 0.28f : 0.22f));
         nvgFill(vg);
-        nvg_draw_text(vg, "Copied", 11.0f, true, 0.55f, 1.0f, 0.72f, 0.96f,
+        nvg_draw_text(vg, "Copied", 11.0f, true, dark ? 0.55f : 0.08f, dark ? 1.0f : 0.58f, dark ? 0.72f : 0.24f, 0.96f,
                       cp_x + 27.0f, hy + 0.5f, true, true);
     }
 
@@ -1202,26 +1453,67 @@ static void cb_render(aurade_clipboard_menu_t *cb) {
     float close_y = hy - 12.0f;
     nvgBeginPath(vg);
     nvgRoundedRect(vg, close_x, close_y, 24.0f, 24.0f, 12.0f);
-    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, cb->hover_close ? 0.22f : 0.10f));
+    nvgFillColor(vg, nvgRGBAf(hr, hr, hr, cb->hover_close ? (dark ? 0.22f : 0.14f) : (dark ? 0.10f : 0.07f)));
     nvgFill(vg);
-    nvg_draw_text(vg, "x", 13.0f, true, 1.0f, 1.0f, 1.0f, 0.90f,
+    nvg_draw_text(vg, "x", 13.0f, true, tr, tg, tb, 0.90f,
                   close_x + 12.0f, close_y + 11.5f, true, true);
 
-    if (cb->count > 0) {
+    if (cur_cnt > 0) {
         float clr_w = 54.0f;
         float clr_x = close_x - clr_w - 8.0f;
         float clr_y = hy - 12.0f;
         nvgBeginPath(vg);
         nvgRoundedRect(vg, clr_x, clr_y, clr_w, 24.0f, 12.0f);
-        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, cb->hover_clear ? 0.22f : 0.11f));
+        nvgFillColor(vg, nvgRGBAf(hr, hr, hr, cb->hover_clear ? (dark ? 0.22f : 0.14f) : (dark ? 0.11f : 0.07f)));
         nvgFill(vg);
-        nvg_draw_text(vg, "Clear", 12.0f, true, 1.0f, 1.0f, 1.0f, 0.90f,
+        nvg_draw_text(vg, "Clear", 12.0f, true, tr, tg, tb, 0.90f,
                       clr_x + clr_w * 0.5f, clr_y + 12.0f, true, true);
+    }
+
+    // Segmented Tabs: Clipboard | Shared
+    float tab_x = fx + (float)CB_LIST_PAD_X;
+    float tab_y = fy + (float)CB_HEADER_H;
+    float tab_w = fw - (float)(CB_LIST_PAD_X * 2);
+    float tab_h = (float)(CB_TABS_H - 4);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, tab_x, tab_y, tab_w, tab_h, 10.0f);
+    nvgFillColor(vg, nvgRGBAf(hr, hr, hr, dark ? 0.07f : 0.06f));
+    nvgFill(vg);
+
+    float half_w = (tab_w - 6.0f) * 0.5f;
+    for (int t = 0; t < 2; t++) {
+        float bx = tab_x + 3.0f + (float)t * half_w;
+        float by = tab_y + 3.0f;
+        float bh = tab_h - 6.0f;
+        bool active = (cb->active_tab == t);
+        bool hovered = (cb->hover_tab == t);
+        if (active || hovered) {
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, bx, by, half_w, bh, 7.5f);
+            if (active) {
+                nvgFillColor(vg, nvgRGBAf(acc_r, acc_g, acc_b, 0.90f));
+            } else {
+                nvgFillColor(vg, nvgRGBAf(hr, hr, hr, dark ? 0.08f : 0.06f));
+            }
+            nvgFill(vg);
+        }
+        char tlbl[32];
+        if (t == 0) snprintf(tlbl, sizeof(tlbl), "Clipboard (%d)", cb->count);
+        else snprintf(tlbl, sizeof(tlbl), "Shared (%d)", cb->shared_count);
+        nvg_draw_text(vg, tlbl, 11.5f, active,
+                      active ? 1.0f : tr, active ? 1.0f : tg, active ? 1.0f : tb, active ? 0.98f : 0.72f,
+                      bx + half_w * 0.5f, by + bh * 0.5f, true, true);
+        if (t == 1 && cb->shared_unread && !active) {
+            nvgBeginPath(vg);
+            nvgCircle(vg, bx + half_w - 14.0f, by + bh * 0.5f, 3.5f);
+            nvgFillColor(vg, nvgRGBAf(acc_r, acc_g, acc_b, 0.98f));
+            nvgFill(vg);
+        }
     }
 
     // Drop zone banner
     float dz_x = fx + (float)CB_LIST_PAD_X;
-    float dz_y = fy + (float)CB_HEADER_H + 2.0f;
+    float dz_y = fy + (float)(CB_HEADER_H + CB_TABS_H) + 2.0f;
     float dz_w = fw - (float)(CB_LIST_PAD_X * 2);
     float dz_h = (float)CB_DROPZONE_H;
 
@@ -1234,16 +1526,18 @@ static void cb_render(aurade_clipboard_menu_t *cb) {
         nvgStrokeWidth(vg, 2.0f);
         nvgStroke(vg);
     } else {
-        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.06f));
+        nvgFillColor(vg, nvgRGBAf(hr, hr, hr, dark ? 0.06f : 0.05f));
         nvgFill(vg);
-        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.15f));
+        nvgStrokeColor(vg, nvgRGBAf(hr, hr, hr, dark ? 0.15f : 0.12f));
         nvgStrokeWidth(vg, 1.0f);
         nvgStroke(vg);
     }
-    nvg_draw_text(vg,
-                  cb->drag_hover ? "Release to add to Clipboard" : "Drop files/text here · Drag items out to paste",
+    const char *dz_txt = (cb->active_tab == 1)
+        ? (cb->drag_hover ? "Release to AirDrop to phone" : "Drop files here to AirDrop · Drag out to use")
+        : (cb->drag_hover ? "Release to add to Clipboard" : "Drop files/text here · Drag items out to paste");
+    nvg_draw_text(vg, dz_txt,
                   11.5f, cb->drag_hover,
-                  1.0f, 1.0f, 1.0f, cb->drag_hover ? 0.98f : 0.70f,
+                  tr, tg, tb, cb->drag_hover ? 0.98f : 0.70f,
                   dz_x + dz_w * 0.5f, dz_y + dz_h * 0.5f, true, true);
 
     // List viewport
@@ -1252,26 +1546,29 @@ static void cb_render(aurade_clipboard_menu_t *cb) {
     float lw = fw - (float)(CB_LIST_PAD_X * 2);
     float lh = (float)cb_list_viewport_h(cb);
 
-    if (cb->count == 0) {
-        nvg_draw_text(vg, "Clipboard is empty", 14.5f, true,
-                      1.0f, 1.0f, 1.0f, 0.76f,
+    if (cur_cnt == 0) {
+        nvg_draw_text(vg, cb->active_tab == 1 ? "No shared files yet" : "Clipboard is empty", 14.5f, true,
+                      tr, tg, tb, 0.76f,
                       lx + lw * 0.5f, ly + lh * 0.42f, true, true);
-        nvg_draw_text(vg, "Copy or drop files & text here, then drag out", 12.0f, false,
-                      1.0f, 1.0f, 1.0f, 0.50f,
+        nvg_draw_text(vg, cb->active_tab == 1
+                              ? "Drag files in Aura Connect on Android or drop here"
+                              : "Copy or drop files & text here, then drag out",
+                      12.0f, false,
+                      tr, tg, tb, 0.52f,
                       lx + lw * 0.5f, ly + lh * 0.42f + 24.0f, true, true);
     } else {
         nvgSave(vg);
         nvgScissor(vg, fx + 4.0f, ly, fw - 8.0f, lh);
 
-        for (int i = 0; i < cb->count; i++) {
-            cb_item_t *it = &cb->items[i];
+        for (int i = 0; i < cur_cnt; i++) {
+            cb_item_t *it = &cur_arr[i];
             float ix = lx + (float)it->rx;
-            float iy = ly + (float)(it->ry - cb->scroll_y);
+            float iy = ly + (float)(it->ry - cur_scroll);
             float iw = (float)it->rw;
             float ih = (float)it->rh;
             if (iy + ih < ly - 4.0f || iy > ly + lh + 4.0f) continue;
 
-            bool is_sel = (i == cb->selected && cb->kb_focused);
+            bool is_sel = (i == cur_sel && cb->kb_focused);
             bool is_hov = (i == cb->hover_item);
             bool is_dragged = (cb->dragging && i == cb->drag_idx);
 
@@ -1280,9 +1577,9 @@ static void cb_render(aurade_clipboard_menu_t *cb) {
             if (is_dragged) {
                 nvgFillColor(vg, nvgRGBAf(acc_r, acc_g, acc_b, 0.22f));
             } else if (is_sel || is_hov) {
-                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, is_sel ? 0.16f : 0.12f));
+                nvgFillColor(vg, nvgRGBAf(hr, hr, hr, is_sel ? (dark ? 0.16f : 0.12f) : (dark ? 0.12f : 0.09f)));
             } else {
-                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.06f));
+                nvgFillColor(vg, nvgRGBAf(hr, hr, hr, dark ? 0.06f : 0.05f));
             }
             nvgFill(vg);
 
@@ -1339,7 +1636,7 @@ static void cb_render(aurade_clipboard_menu_t *cb) {
             cb_ellipsize_utf8(vg, it->title, 11.0f, is_sel || is_hov,
                               iw - 10.0f, short_name, sizeof(short_name));
             nvg_draw_text(vg, short_name, 11.0f, is_sel || is_hov,
-                          1.0f, 1.0f, 1.0f, 0.92f,
+                          tr, tg, tb, 0.92f,
                           ix + iw * 0.5f, iy + ih - 13.0f, true, true);
 
             if (is_hov || is_sel) {
@@ -1363,10 +1660,10 @@ static void cb_render(aurade_clipboard_menu_t *cb) {
             double total = max_s + lh;
             float bar_h = (float)(lh * (lh / total));
             if (bar_h < 28.0f) bar_h = 28.0f;
-            float bar_y = ly + (float)((cb->scroll_y / max_s) * (lh - bar_h));
+            float bar_y = ly + (float)((cur_scroll / max_s) * (lh - bar_h));
             nvgBeginPath(vg);
             nvgRoundedRect(vg, fx + fw - 7.0f, bar_y, 3.5f, bar_h, 1.75f);
-            nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.30f));
+            nvgFillColor(vg, nvgRGBAf(hr, hr, hr, 0.28f));
             nvgFill(vg);
         }
     }
@@ -1386,6 +1683,7 @@ aurade_clipboard_menu_t *clipboard_menu_create(aurade_server_t *server) {
     cb->screen_width = server->screen_width > 0 ? server->screen_width : 1920;
     cb->screen_height = server->screen_height > 0 ? server->screen_height : 1080;
     cb->hover_item = -1;
+    cb->hover_tab = -1;
     cb->copied_idx = -1;
     cb->drag_idx = -1;
     wl_list_init(&cb->pending_reads);
@@ -1405,11 +1703,20 @@ aurade_clipboard_menu_t *clipboard_menu_create(aurade_server_t *server) {
         cb->set_selection.notify = cb_handle_set_selection;
         wl_signal_add(&server->seat->events.set_selection, &cb->set_selection);
     }
+    cb_sync_init(cb);
     return cb;
 }
 
 void clipboard_menu_destroy(aurade_clipboard_menu_t *cb) {
     if (!cb) return;
+    if (cb->sync_event_src) {
+        wl_event_source_remove(cb->sync_event_src);
+        cb->sync_event_src = NULL;
+    }
+    if (cb->sync_inotify_fd >= 0) {
+        close(cb->sync_inotify_fd);
+        cb->sync_inotify_fd = -1;
+    }
     cb_dnd_leave(cb);
     if (cb->set_selection.link.next) {
         wl_list_remove(&cb->set_selection.link);
@@ -1418,7 +1725,8 @@ void clipboard_menu_destroy(aurade_clipboard_menu_t *cb) {
     wl_list_for_each_safe(pr, tmp, &cb->pending_reads, link) {
         cb_pipe_read_finish(pr);
     }
-    cb_clear_all(cb);
+    cb_clear_tab(cb, 0);
+    cb_clear_tab(cb, 1);
     if (cb->drag_buf) {
         nvg_buffer_destroy(cb->drag_buf);
         cb->drag_buf = NULL;
@@ -1465,11 +1773,13 @@ void clipboard_menu_open(aurade_clipboard_menu_t *cb) {
     cb->kb_focused = true;
     cb->drag_hover = false;
     cb->hover_item = -1;
+    cb->hover_tab = -1;
     cb->hover_delete = false;
     cb->hover_clear = false;
     cb->hover_close = false;
     cb->copied_idx = -1;
-    if (cb->selected >= cb->count) cb->selected = 0;
+    int *sel = cb_cur_selected(cb);
+    if (*sel >= cb_cur_count_const(cb)) *sel = 0;
 
     // Window-style pop-in spring animation (tunable via clipboard.css)
     const style_rule_t *sr_cb = cb->server ? styles_get(cb->server->styles, "clipboard", STYLE_STATE_NORMAL) : NULL;
@@ -1597,8 +1907,9 @@ void clipboard_menu_set_drag_hover(aurade_clipboard_menu_t *cb, bool hovered) {
 }
 
 static void cb_hit_test(const aurade_clipboard_menu_t *cb, double lx, double ly,
-                        int *out_item, bool *out_delete, bool *out_clear, bool *out_close) {
+                        int *out_item, int *out_tab, bool *out_delete, bool *out_clear, bool *out_close) {
     *out_item = -1;
+    *out_tab = -1;
     *out_delete = false;
     *out_clear = false;
     *out_close = false;
@@ -1608,13 +1919,14 @@ static void cb_hit_test(const aurade_clipboard_menu_t *cb, double lx, double ly,
     double ry = ly - (double)cb->panel_y;
     if (rx < 0 || ry < 0 || rx > cb->panel_w || ry > cb->panel_h) return;
 
+    int cur_cnt = cb_cur_count_const(cb);
     double hy = CB_HEADER_H * 0.5;
     double close_x = cb->panel_w - 38.0;
     if (rx >= close_x && rx <= close_x + 24.0 && ry >= hy - 12.0 && ry <= hy + 12.0) {
         *out_close = true;
         return;
     }
-    if (cb->count > 0) {
+    if (cur_cnt > 0) {
         double clr_x = close_x - 54.0 - 8.0;
         if (rx >= clr_x && rx <= clr_x + 54.0 && ry >= hy - 12.0 && ry <= hy + 12.0) {
             *out_clear = true;
@@ -1622,13 +1934,25 @@ static void cb_hit_test(const aurade_clipboard_menu_t *cb, double lx, double ly,
         }
     }
 
+    // Tabs hit-test
+    double tab_x = CB_LIST_PAD_X;
+    double tab_y = CB_HEADER_H;
+    double tab_w = cb->panel_w - CB_LIST_PAD_X * 2;
+    double tab_h = CB_TABS_H - 4;
+    if (rx >= tab_x && rx <= tab_x + tab_w && ry >= tab_y && ry <= tab_y + tab_h) {
+        *out_tab = (rx < tab_x + tab_w * 0.5) ? 0 : 1;
+        return;
+    }
+
     double vh = cb_list_viewport_h(cb);
+    double cur_scroll = (cb->active_tab == 1) ? cb->shared_scroll_y : cb->scroll_y;
+    const cb_item_t *cur_arr = cb_cur_items_const(cb);
     if (rx >= CB_LIST_PAD_X && rx <= cb->panel_w - CB_LIST_PAD_X &&
         ry >= CB_LIST_TOP && ry <= CB_LIST_TOP + vh) {
         double list_x = rx - CB_LIST_PAD_X;
-        double list_y = (ry - CB_LIST_TOP) + cb->scroll_y;
-        for (int i = 0; i < cb->count; i++) {
-            const cb_item_t *it = &cb->items[i];
+        double list_y = (ry - CB_LIST_TOP) + cur_scroll;
+        for (int i = 0; i < cur_cnt; i++) {
+            const cb_item_t *it = &cur_arr[i];
             if (list_x >= it->rx && list_x <= it->rx + it->rw &&
                 list_y >= it->ry && list_y <= it->ry + it->rh) {
                 *out_item = i;
@@ -1687,12 +2011,13 @@ void clipboard_menu_handle_motion(aurade_clipboard_menu_t *cb, double lx, double
         return;
     }
 
-    int item = -1;
+    int item = -1, tab = -1;
     bool del = false, clr = false, cls = false;
-    cb_hit_test(cb, lx, ly, &item, &del, &clr, &cls);
-    if (item != cb->hover_item || del != cb->hover_delete ||
+    cb_hit_test(cb, lx, ly, &item, &tab, &del, &clr, &cls);
+    if (item != cb->hover_item || tab != cb->hover_tab || del != cb->hover_delete ||
         clr != cb->hover_clear || cls != cb->hover_close) {
         cb->hover_item = item;
+        cb->hover_tab = tab;
         cb->hover_delete = del;
         cb->hover_clear = clr;
         cb->hover_close = cls;
@@ -1704,8 +2029,9 @@ void clipboard_menu_handle_motion(aurade_clipboard_menu_t *cb, double lx, double
 void clipboard_menu_update_dnd(aurade_clipboard_menu_t *cb, double lx, double ly,
                                struct wlr_surface *surface, double sx, double sy,
                                uint32_t time_msec) {
+    int cur_cnt = cb_cur_count_const(cb);
     if (!cb || !cb->dragging || !cb->server || !cb->server->seat) return;
-    if (cb->drag_idx < 0 || cb->drag_idx >= cb->count) return;
+    if (cb->drag_idx < 0 || cb->drag_idx >= cur_cnt) return;
 
     // Don't offer DnD back onto our own panel
     if (clipboard_menu_contains(cb, lx, ly)) {
@@ -1723,7 +2049,7 @@ void clipboard_menu_update_dnd(aurade_clipboard_menu_t *cb, double lx, double ly
                 uint32_t ver = (uint32_t)wl_resource_get_version(dd_res);
                 struct wl_resource *offer = wl_resource_create(client, &wl_data_offer_interface, ver, 0);
                 if (offer) {
-                    const cb_item_t *it = &cb->items[cb->drag_idx];
+                    const cb_item_t *it = &cb_cur_items_const(cb)[cb->drag_idx];
                     cb_dnd_offer_data_t *od = calloc(1, sizeof(*od));
                     if (od) {
                         od->kind = it->kind;
@@ -1777,9 +2103,9 @@ void clipboard_menu_update_dnd(aurade_clipboard_menu_t *cb, double lx, double ly
 
 void clipboard_menu_handle_press(aurade_clipboard_menu_t *cb, double lx, double ly) {
     if (!cb || !cb->open) return;
-    int item = -1;
+    int item = -1, tab = -1;
     bool del = false, clr = false, cls = false;
-    cb_hit_test(cb, lx, ly, &item, &del, &clr, &cls);
+    cb_hit_test(cb, lx, ly, &item, &tab, &del, &clr, &cls);
 
     if (cls) {
         clipboard_menu_close(cb);
@@ -1789,6 +2115,17 @@ void clipboard_menu_handle_press(aurade_clipboard_menu_t *cb, double lx, double 
         cb_clear_all(cb);
         cb_render(cb);
         if (cb->server) schedule_all_outputs(cb->server);
+        return;
+    }
+    if (tab >= 0 && tab <= 1) {
+        if (cb->active_tab != tab) {
+            cb->active_tab = tab;
+            if (tab == 1) cb->shared_unread = false;
+            cb->copied_idx = -1;
+            cb->hover_item = -1;
+            cb_render(cb);
+            if (cb->server) schedule_all_outputs(cb->server);
+        }
         return;
     }
 
@@ -1801,7 +2138,8 @@ void clipboard_menu_handle_press(aurade_clipboard_menu_t *cb, double lx, double 
         cb->kb_focused = true;
         return;
     }
-    if (item >= 0 && item < cb->count) {
+    int cur_cnt = cb_cur_count_const(cb);
+    if (item >= 0 && item < cur_cnt) {
         if (del) {
             cb_remove_item(cb, item);
             cb->hover_item = -1;
@@ -1816,7 +2154,7 @@ void clipboard_menu_handle_press(aurade_clipboard_menu_t *cb, double lx, double 
         cb->drag_idx = item;
         cb->drag_start_x = lx;
         cb->drag_start_y = ly;
-        cb->selected = item;
+        *cb_cur_selected(cb) = item;
         cb->kb_focused = true;
         cb_render(cb);
         if (cb->server) schedule_all_outputs(cb->server);
@@ -1834,8 +2172,10 @@ void clipboard_menu_handle_release(aurade_clipboard_menu_t *cb, double lx, doubl
 
     int idx = cb->drag_idx;
     bool was_dragging = cb->dragging;
+    int cur_cnt = cb_cur_count_const(cb);
+    const cb_item_t *cur_arr = cb_cur_items_const(cb);
 
-    if (was_dragging && idx >= 0 && idx < cb->count && !clipboard_menu_contains(cb, lx, ly)) {
+    if (was_dragging && idx >= 0 && idx < cur_cnt && !clipboard_menu_contains(cb, lx, ly)) {
         if (surface) {
             if (surface != cb->dnd_surface) {
                 clipboard_menu_update_dnd(cb, lx, ly, surface, sx, sy, (uint32_t)cb_now_ms());
@@ -1847,12 +2187,12 @@ void clipboard_menu_handle_release(aurade_clipboard_menu_t *cb, double lx, doubl
                 cb->dnd_dd_res = NULL;
                 cb->dnd_offer = NULL;
             }
-        } else if (cb->items[idx].kind == CB_ITEM_FILES && cb->items[idx].path_count > 0) {
+        } else if (cur_arr[idx].kind == CB_ITEM_FILES && cur_arr[idx].path_count > 0) {
             // Dropped file(s) onto empty desktop -> copy to ~/Desktop
             const char *home = getenv("HOME");
             if (home && home[0]) {
-                for (int k = 0; k < cb->items[idx].path_count; k++) {
-                    const char *src_path = cb->items[idx].paths[k];
+                for (int k = 0; k < cur_arr[idx].path_count; k++) {
+                    const char *src_path = cur_arr[idx].paths[k];
                     const char *base = strrchr(src_path, '/');
                     if (base && base[1]) {
                         char dst_path[1024];
@@ -1863,7 +2203,7 @@ void clipboard_menu_handle_release(aurade_clipboard_menu_t *cb, double lx, doubl
                 }
             }
         }
-    } else if (!was_dragging && idx >= 0 && idx < cb->count) {
+    } else if (!was_dragging && idx >= 0 && idx < cur_cnt) {
         // Short click without drag: copy to clipboard and keep menu open!
         cb_copy_item_to_clipboard(cb, idx);
         cb->copied_idx = idx;
@@ -1882,11 +2222,12 @@ void clipboard_menu_handle_release(aurade_clipboard_menu_t *cb, double lx, doubl
 }
 
 void clipboard_menu_handle_scroll(aurade_clipboard_menu_t *cb, double delta) {
-    if (!cb || !cb->open || cb->count <= 0) return;
-    double prev = cb->scroll_y;
-    cb->scroll_y += delta * 2.5;
+    if (!cb || !cb->open || cb_cur_count_const(cb) <= 0) return;
+    double *sy = cb_cur_scroll(cb);
+    double prev = *sy;
+    *sy += delta * 2.5;
     cb_clamp_scroll(cb);
-    if (fabs(cb->scroll_y - prev) > 0.25) {
+    if (fabs(*sy - prev) > 0.25) {
         cb_render(cb);
         if (cb->server) schedule_all_outputs(cb->server);
     }
@@ -1895,7 +2236,8 @@ void clipboard_menu_handle_scroll(aurade_clipboard_menu_t *cb, double delta) {
 bool clipboard_menu_handle_key(aurade_clipboard_menu_t *cb, xkb_keysym_t sym, bool pressed) {
     if (!cb || !cb->open || !cb->kb_focused) return false;
     if (!pressed) {
-        return (sym == XKB_KEY_Escape || sym == XKB_KEY_Up || sym == XKB_KEY_Down ||
+        return (sym == XKB_KEY_Escape || sym == XKB_KEY_Tab ||
+                sym == XKB_KEY_Up || sym == XKB_KEY_Down ||
                 sym == XKB_KEY_Left || sym == XKB_KEY_Right ||
                 sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter ||
                 sym == XKB_KEY_Delete || sym == XKB_KEY_BackSpace);
@@ -1905,47 +2247,58 @@ bool clipboard_menu_handle_key(aurade_clipboard_menu_t *cb, xkb_keysym_t sym, bo
         clipboard_menu_close(cb);
         return true;
     }
-    if (sym == XKB_KEY_Left && cb->count > 0) {
-        cb->selected = (cb->selected - 1 + cb->count) % cb->count;
+    if (sym == XKB_KEY_Tab) {
+        cb->active_tab = (cb->active_tab == 0) ? 1 : 0;
+        if (cb->active_tab == 1) cb->shared_unread = false;
+        cb->copied_idx = -1;
+        cb->hover_item = -1;
+        cb_render(cb);
+        if (cb->server) schedule_all_outputs(cb->server);
+        return true;
+    }
+    int cur_cnt = cb_cur_count_const(cb);
+    int *sel = cb_cur_selected(cb);
+    if (sym == XKB_KEY_Left && cur_cnt > 0) {
+        *sel = (*sel - 1 + cur_cnt) % cur_cnt;
         cb_ensure_selected_visible(cb);
         cb_render(cb);
         if (cb->server) schedule_all_outputs(cb->server);
         return true;
     }
-    if (sym == XKB_KEY_Right && cb->count > 0) {
-        cb->selected = (cb->selected + 1) % cb->count;
+    if (sym == XKB_KEY_Right && cur_cnt > 0) {
+        *sel = (*sel + 1) % cur_cnt;
         cb_ensure_selected_visible(cb);
         cb_render(cb);
         if (cb->server) schedule_all_outputs(cb->server);
         return true;
     }
-    if (sym == XKB_KEY_Up && cb->count > 0) {
-        int step = cb->count >= CB_GRID_COLS ? CB_GRID_COLS : 1;
-        cb->selected = (cb->selected - step + cb->count) % cb->count;
+    if (sym == XKB_KEY_Up && cur_cnt > 0) {
+        int step = cur_cnt >= CB_GRID_COLS ? CB_GRID_COLS : 1;
+        *sel = (*sel - step + cur_cnt) % cur_cnt;
         cb_ensure_selected_visible(cb);
         cb_render(cb);
         if (cb->server) schedule_all_outputs(cb->server);
         return true;
     }
-    if (sym == XKB_KEY_Down && cb->count > 0) {
-        int step = cb->count >= CB_GRID_COLS ? CB_GRID_COLS : 1;
-        cb->selected = (cb->selected + step) % cb->count;
+    if (sym == XKB_KEY_Down && cur_cnt > 0) {
+        int step = cur_cnt >= CB_GRID_COLS ? CB_GRID_COLS : 1;
+        *sel = (*sel + step) % cur_cnt;
         cb_ensure_selected_visible(cb);
         cb_render(cb);
         if (cb->server) schedule_all_outputs(cb->server);
         return true;
     }
     if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) &&
-        cb->selected >= 0 && cb->selected < cb->count) {
-        cb_copy_item_to_clipboard(cb, cb->selected);
-        cb->copied_idx = cb->selected;
+        *sel >= 0 && *sel < cur_cnt) {
+        cb_copy_item_to_clipboard(cb, *sel);
+        cb->copied_idx = *sel;
         cb_render(cb);
         if (cb->server) schedule_all_outputs(cb->server);
         return true;
     }
     if ((sym == XKB_KEY_Delete || sym == XKB_KEY_BackSpace) &&
-        cb->selected >= 0 && cb->selected < cb->count) {
-        cb_remove_item(cb, cb->selected);
+        *sel >= 0 && *sel < cur_cnt) {
+        cb_remove_item(cb, *sel);
         cb_render(cb);
         if (cb->server) schedule_all_outputs(cb->server);
         return true;

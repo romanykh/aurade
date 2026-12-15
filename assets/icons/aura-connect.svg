@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1e2028"/>
+      <stop offset="100%" stop-color="#0d0e12"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Minimalist dark squircle -->
+  <rect x="6" y="6" width="116" height="116" rx="28" ry="28" fill="url(#bg)"/>
+  <rect x="7" y="7" width="114" height="114" rx="27" ry="27" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="2"/>
+
+  <!-- Exact AuraDE sun emblem (nvg_draw_sun_icon proportions) -->
+  <g fill="#ffffff" stroke="#ffffff" stroke-width="8.2" stroke-linecap="round">
+    <circle cx="64" cy="64" r="19" stroke="none"/>
+    <line x1="93.2" y1="64"   x2="105.3" y2="64"/>
+    <line x1="84.7" y1="84.7" x2="93.2"  y2="93.2"/>
+    <line x1="64"   y1="93.2" x2="64"    y2="105.3"/>
+    <line x1="43.3" y1="84.7" x2="34.8"  y2="93.2"/>
+    <line x1="34.8" y1="64"   x2="22.7"  y2="64"/>
+    <line x1="43.3" y1="43.3" x2="34.8"  y2="34.8"/>
+    <line x1="64"   y1="34.8" x2="64"    y2="22.7"/>
+    <line x1="84.7" y1="43.3" x2="93.2"  y2="34.8"/>
+  </g>
+</svg>

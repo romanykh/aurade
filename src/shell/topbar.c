@@ -1260,18 +1260,23 @@ static void power_menu_render(aurade_topbar_t *bar) {
         NVGcontext *vg = nvg_buffer_begin(bar->power_menu_nvg_buf);
         if (vg) {
             if (bar->power_menu_state != POWER_MENU_CLOSED) {
+                bool dark = !bar->server || bar->server->config.dark_mode;
+                float tr = dark ? 1.0f : 0.10f, tg = dark ? 1.0f : 0.11f, tb = dark ? 1.0f : 0.14f;
+                float hr = dark ? 1.0f : 0.0f;
                 float px = (float)POWER_MENU_PANEL_X;
                 float py = (float)power_menu_current_panel_y(bar);
                 float pw = (float)POWER_MENU_PANEL_W;
                 float ph = (float)power_menu_current_panel_h(bar);
-                nvg_draw_drop_shadow(vg, px, py, pw, ph, 12.0f, 10.0f, 0.55f);
+                nvg_draw_drop_shadow(vg, px, py, pw, ph, 12.0f, 10.0f, dark ? 0.55f : 0.24f);
                 nvgBeginPath(vg);
                 nvgRoundedRect(vg, px, py, pw, ph, 12.0f);
                 nvgFillPaint(vg, nvgLinearGradient(vg, px, py, px, py + ph,
-                                                   nvgRGBAf(0.22f, 0.20f, 0.32f, 0.30f),
-                                                   nvgRGBAf(0.10f, 0.09f, 0.18f, 0.46f)));
+                                                   dark ? nvgRGBAf(0.22f, 0.20f, 0.32f, 0.30f)
+                                                        : nvgRGBAf(0.96f, 0.97f, 0.99f, 0.78f),
+                                                   dark ? nvgRGBAf(0.10f, 0.09f, 0.18f, 0.46f)
+                                                        : nvgRGBAf(0.90f, 0.92f, 0.96f, 0.86f)));
                 nvgFill(vg);
-                nvg_draw_refractive_glass_rim(vg, px, py, pw, ph, 12.0f, 0.70f);
+                nvg_draw_refractive_glass_rim(vg, px, py, pw, ph, 12.0f, dark ? 0.70f : 0.85f);
 
                 float t = (float)bar->pm_view_anim;
                 if (t < 0.0f) t = 0.0f;
@@ -1291,13 +1296,13 @@ static void power_menu_render(aurade_topbar_t *bar) {
                         if (i == bar->power_menu_hover_row && bar->power_menu_state == POWER_MENU_OPEN) {
                             nvgBeginPath(vg);
                             nvgRoundedRect(vg, px + 10.0f + list_dx, ry + 1.0f, pw - 20.0f, (float)POWER_MENU_ROW_H - 2.0f, 8.0f);
-                            nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.16f * list_alpha));
+                            nvgFillColor(vg, nvgRGBAf(hr, hr, hr, (dark ? 0.16f : 0.08f) * list_alpha));
                             nvgFill(vg);
-                            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f * list_alpha));
+                            nvgStrokeColor(vg, nvgRGBAf(hr, hr, hr, (dark ? 0.14f : 0.09f) * list_alpha));
                             nvgStrokeWidth(vg, 1.0f);
                             nvgStroke(vg);
                         }
-                        nvg_draw_text(vg, power_row_label[i], 13.0f, false, 1.0f, 1.0f, 1.0f,
+                        nvg_draw_text(vg, power_row_label[i], 13.0f, false, tr, tg, tb,
                                       (i == bar->power_menu_hover_row ? 1.0f : 0.90f) * list_alpha,
                                       px + 18.0f + list_dx, ry + (float)POWER_MENU_ROW_H * 0.5f, false, true);
                     }
@@ -1305,7 +1310,7 @@ static void power_menu_render(aurade_topbar_t *bar) {
                     for (int s = 0; s < 2; s++) {
                         nvgBeginPath(vg);
                         nvgRect(vg, px + 12.0f + list_dx, sep_ys[s], pw - 24.0f, 1.0f);
-                        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f * list_alpha));
+                        nvgFillColor(vg, nvgRGBAf(hr, hr, hr, (dark ? 0.14f : 0.10f) * list_alpha));
                         nvgFill(vg);
                     }
                 }
@@ -1316,13 +1321,13 @@ static void power_menu_render(aurade_topbar_t *bar) {
                     float btn_y = py + ph - (float)POWER_MENU_PAD - (float)POWER_BUTTON_H;
                     float sep_y = btn_y - 14.0f;
                     float upper_cy = (py + sep_y) * 0.5f;
-                    nvg_draw_text(vg, power_confirm_title(action), 14.5f, true, 1.0f, 1.0f, 1.0f, 0.96f * conf_alpha,
+                    nvg_draw_text(vg, power_confirm_title(action), 14.5f, true, tr, tg, tb, 0.96f * conf_alpha,
                                   px + pw * 0.5f + conf_dx, upper_cy - 11.0f, true, true);
-                    nvg_draw_text(vg, power_confirm_subtitle(action), 12.0f, false, 1.0f, 1.0f, 1.0f, 0.64f * conf_alpha,
+                    nvg_draw_text(vg, power_confirm_subtitle(action), 12.0f, false, tr, tg, tb, 0.64f * conf_alpha,
                                   px + pw * 0.5f + conf_dx, upper_cy + 12.0f, true, true);
                     nvgBeginPath(vg);
                     nvgRect(vg, px + (float)POWER_MENU_PAD + conf_dx, sep_y, pw - (float)POWER_MENU_PAD * 2.0f, 1.0f);
-                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.12f * conf_alpha));
+                    nvgFillColor(vg, nvgRGBAf(hr, hr, hr, (dark ? 0.12f : 0.10f) * conf_alpha));
                     nvgFill(vg);
                     // Cancel & Confirm buttons (exact symmetrical padding from all edges)
                     float bx[2] = { (float)POWER_BUTTON_X0 + conf_dx, (float)POWER_BUTTON_X1 + conf_dx };
@@ -1331,10 +1336,11 @@ static void power_menu_render(aurade_topbar_t *bar) {
                         bool hov = (bar->power_menu_confirm_hover == b + 1 && bar->power_menu_state == POWER_MENU_CONFIRM);
                         nvgBeginPath(vg);
                         nvgRoundedRect(vg, bx[b], btn_y, (float)POWER_BUTTON_W, (float)POWER_BUTTON_H, 9.0f);
-                        nvgFillColor(vg, b == 1 ? nvgRGBAf(0.92f, 0.25f, 0.22f, (hov ? 0.95f : 0.82f) * conf_alpha)
-                                                : nvgRGBAf(1.0f, 1.0f, 1.0f, (hov ? 0.22f : 0.12f) * conf_alpha));
+                        nvgFillColor(vg, b == 1 ? nvgRGBAf(0.92f, 0.25f, 0.22f, (hov ? 0.95f : 0.86f) * conf_alpha)
+                                                : nvgRGBAf(hr, hr, hr, (hov ? (dark ? 0.22f : 0.14f) : (dark ? 0.12f : 0.08f)) * conf_alpha));
                         nvgFill(vg);
-                        nvg_draw_text(vg, blbl[b], 12.5f, b == 1, 1.0f, 1.0f, 1.0f, 0.96f * conf_alpha,
+                        nvg_draw_text(vg, blbl[b], 12.5f, b == 1,
+                                      b == 1 ? 1.0f : tr, b == 1 ? 1.0f : tg, b == 1 ? 1.0f : tb, 0.96f * conf_alpha,
                                       bx[b] + (float)POWER_BUTTON_W * 0.5f, btn_y + (float)POWER_BUTTON_H * 0.5f, true, true);
                     }
                 }
@@ -1599,26 +1605,31 @@ static void bat_menu_render(aurade_topbar_t *bar) {
         NVGcontext *vg = nvg_buffer_begin(bar->bat_menu_nvg_buf);
         if (vg) {
             if (bar->bat_menu_open || bar->bat_anim > 0.005) {
+                bool dark = !bar->server || bar->server->config.dark_mode;
+                float tr = dark ? 1.0f : 0.10f, tg = dark ? 1.0f : 0.11f, tb = dark ? 1.0f : 0.14f;
+                float hr = dark ? 1.0f : 0.0f;
                 float px = (float)BAT_MENU_PANEL_X, py = (float)BAT_MENU_PANEL_Y;
                 float pw = (float)BAT_MENU_PANEL_W, ph = (float)BAT_MENU_PANEL_H;
-                nvg_draw_drop_shadow(vg, px, py, pw, ph, 14.0f, 10.0f, 0.55f);
+                nvg_draw_drop_shadow(vg, px, py, pw, ph, 14.0f, 10.0f, dark ? 0.55f : 0.24f);
                 nvgBeginPath(vg);
                 nvgRoundedRect(vg, px, py, pw, ph, 14.0f);
                 nvgFillPaint(vg, nvgLinearGradient(vg, px, py, px, py + ph,
-                                                   nvgRGBAf(0.22f, 0.20f, 0.32f, 0.42f),
-                                                   nvgRGBAf(0.10f, 0.09f, 0.18f, 0.58f)));
+                                                   dark ? nvgRGBAf(0.22f, 0.20f, 0.32f, 0.42f)
+                                                        : nvgRGBAf(0.96f, 0.97f, 0.99f, 0.80f),
+                                                   dark ? nvgRGBAf(0.10f, 0.09f, 0.18f, 0.58f)
+                                                        : nvgRGBAf(0.90f, 0.92f, 0.96f, 0.88f)));
                 nvgFill(vg);
-                nvg_draw_refractive_glass_rim(vg, px, py, pw, ph, 14.0f, 0.72f);
+                nvg_draw_refractive_glass_rim(vg, px, py, pw, ph, 14.0f, dark ? 0.72f : 0.85f);
 
                 bat_details_t bd;
                 read_battery_details(&bd);
-                nvg_draw_text(vg, "Battery", 14.0f, true, 1.0f, 1.0f, 1.0f, 0.96f, px + 16.0f, py + 24.0f, false, true);
+                nvg_draw_text(vg, "Battery", 14.0f, true, tr, tg, tb, 0.96f, px + 16.0f, py + 24.0f, false, true);
 
                 char pct[16];
                 snprintf(pct, sizeof(pct), "%d%%", bd.found ? bd.capacity : 0);
-                float pr = 1.0f, pg = 1.0f, pb = 1.0f;
-                if (bd.charging) { pr = 0.38f; pg = 0.90f; pb = 0.52f; }
-                else if (bd.found && bd.capacity <= 20) { pr = 1.0f; pg = 0.38f; pb = 0.34f; }
+                float pr = tr, pg = tg, pb = tb;
+                if (bd.charging) { pr = dark ? 0.38f : 0.10f; pg = dark ? 0.90f : 0.62f; pb = dark ? 0.52f : 0.26f; }
+                else if (bd.found && bd.capacity <= 20) { pr = dark ? 1.0f : 0.85f; pg = dark ? 0.38f : 0.18f; pb = dark ? 0.34f : 0.15f; }
                 float pct_w = nvg_text_width(vg, pct, 15.5f, true);
                 nvg_draw_text(vg, pct, 15.5f, true, pr, pg, pb, 0.98f, px + pw - 16.0f - pct_w, py + 24.0f, false, true);
 
@@ -1638,12 +1649,12 @@ static void bat_menu_render(aurade_topbar_t *bar) {
                         else snprintf(info, sizeof(info), "Plugged In • Not Charging");
                     } else snprintf(info, sizeof(info), "On Battery%s%s", wbuf, tbuf);
                 }
-                nvg_draw_text_clamped(vg, info, 11.2f, false, 1.0f, 1.0f, 1.0f, 0.68f, px + 16.0f, py + 44.0f, pw - 32.0f);
+                nvg_draw_text_clamped(vg, info, 11.2f, false, tr, tg, tb, 0.68f, px + 16.0f, py + 44.0f, pw - 32.0f);
 
                 float bar_x = px + 16.0f, bar_y = py + 58.0f, bar_w = pw - 32.0f, bar_h = 6.0f;
                 nvgBeginPath(vg);
                 nvgRoundedRect(vg, bar_x, bar_y, bar_w, bar_h, 3.0f);
-                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f));
+                nvgFillColor(vg, nvgRGBAf(hr, hr, hr, dark ? 0.14f : 0.11f));
                 nvgFill(vg);
                 float frac = bd.found ? ((float)bd.capacity / 100.0f) : 0.0f;
                 if (frac < 0.0f) frac = 0.0f;
@@ -1661,10 +1672,10 @@ static void bat_menu_render(aurade_topbar_t *bar) {
 
                 nvgBeginPath(vg);
                 nvgRect(vg, px + 12.0f, py + 76.0f, pw - 24.0f, 1.0f);
-                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.13f));
+                nvgFillColor(vg, nvgRGBAf(hr, hr, hr, dark ? 0.13f : 0.10f));
                 nvgFill(vg);
 
-                nvg_draw_text(vg, "POWER MODE", 10.0f, true, 1.0f, 1.0f, 1.0f, 0.48f, px + 16.0f, py + 92.0f, false, true);
+                nvg_draw_text(vg, "POWER MODE", 10.0f, true, tr, tg, tb, 0.52f, px + 16.0f, py + 92.0f, false, true);
                 static const char *mode_titles[3] = { "Power Saver", "Balanced", "Performance" };
                 static const char *mode_subs[3]   = { "Extends battery life", "Standard efficiency", "Maximum speed" };
                 for (int i = 0; i < 3; i++) {
@@ -1673,10 +1684,11 @@ static void bat_menu_render(aurade_topbar_t *bar) {
                     if (active || hov) {
                         nvgBeginPath(vg);
                         nvgRoundedRect(vg, px + 10.0f, ry, pw - 20.0f, 34.0f, 9.0f);
-                        nvgFillColor(vg, active ? nvgRGBAf(bar_ar, bar_ag, bar_ab, hov ? 0.34f : 0.26f)
-                                                : nvgRGBAf(1.0f, 1.0f, 1.0f, 0.12f));
+                        nvgFillColor(vg, active ? nvgRGBAf(bar_ar, bar_ag, bar_ab, hov ? (dark ? 0.34f : 0.24f) : (dark ? 0.26f : 0.18f))
+                                                : nvgRGBAf(hr, hr, hr, dark ? 0.12f : 0.07f));
                         nvgFill(vg);
-                        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, active ? 0.22f : 0.12f));
+                        nvgStrokeColor(vg, active ? nvgRGBAf(bar_ar, bar_ag, bar_ab, dark ? 0.32f : 0.36f)
+                                                  : nvgRGBAf(hr, hr, hr, dark ? 0.12f : 0.08f));
                         nvgStrokeWidth(vg, 1.0f);
                         nvgStroke(vg);
                     }
@@ -1691,27 +1703,27 @@ static void bat_menu_render(aurade_topbar_t *bar) {
                         nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.98f));
                         nvgFill(vg);
                     } else {
-                        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.35f));
+                        nvgStrokeColor(vg, nvgRGBAf(tr, tg, tb, 0.35f));
                         nvgStrokeWidth(vg, 1.3f);
                         nvgStroke(vg);
                     }
-                    nvg_draw_text(vg, mode_titles[i], 12.2f, active, 1.0f, 1.0f, 1.0f, active ? 0.98f : 0.88f, px + 40.0f, ry + 11.5f, false, true);
-                    nvg_draw_text(vg, mode_subs[i], 10.2f, false, 1.0f, 1.0f, 1.0f, 0.55f, px + 40.0f, ry + 24.5f, false, true);
+                    nvg_draw_text(vg, mode_titles[i], 12.2f, active, tr, tg, tb, active ? 0.98f : 0.88f, px + 40.0f, ry + 11.5f, false, true);
+                    nvg_draw_text(vg, mode_subs[i], 10.2f, false, tr, tg, tb, 0.58f, px + 40.0f, ry + 24.5f, false, true);
                 }
 
                 // Bottom settings button
                 float sy = py + ph - 38.0f;
                 nvgBeginPath(vg);
                 nvgRect(vg, px + 12.0f, sy - 6.0f, pw - 24.0f, 1.0f);
-                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.12f));
+                nvgFillColor(vg, nvgRGBAf(hr, hr, hr, dark ? 0.12f : 0.10f));
                 nvgFill(vg);
                 if (bar->bat_menu_hover == 3) {
                     nvgBeginPath(vg);
                     nvgRoundedRect(vg, px + 10.0f, sy, pw - 20.0f, 28.0f, 8.0f);
-                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f));
+                    nvgFillColor(vg, nvgRGBAf(hr, hr, hr, dark ? 0.14f : 0.08f));
                     nvgFill(vg);
                 }
-                nvg_draw_text(vg, "Battery Settings…", 12.0f, false, 1.0f, 1.0f, 1.0f,
+                nvg_draw_text(vg, "Battery Settings…", 12.0f, false, tr, tg, tb,
                               bar->bat_menu_hover == 3 ? 0.98f : 0.84f, px + 18.0f, sy + 14.0f, false, true);
             }
             nvg_buffer_end(bar->bat_menu_nvg_buf, bar->bat_menu_scene);
@@ -1931,12 +1943,13 @@ static int res_menu_hit_test(aurade_topbar_t *bar, double x, double y) {
 }
 
 static void res_draw_bar(NVGcontext *vg, float x, float y, float w, float h,
-                         float frac, float r, float g, float b) {
+                         float frac, float r, float g, float b, bool dark) {
     if (frac < 0.0f) frac = 0.0f;
     if (frac > 1.0f) frac = 1.0f;
+    float hr = dark ? 1.0f : 0.0f;
     nvgBeginPath(vg);
     nvgRoundedRect(vg, x, y, w, h, h * 0.5f);
-    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f));
+    nvgFillColor(vg, nvgRGBAf(hr, hr, hr, dark ? 0.14f : 0.11f));
     nvgFill(vg);
     if (frac > 0.01f) {
         float fw = w * frac;
@@ -1956,26 +1969,31 @@ static void res_menu_render(aurade_topbar_t *bar) {
     if (!vg) return;
 
     if (bar->res_menu_open || bar->res_anim > 0.005) {
+        bool dark = !bar->server || bar->server->config.dark_mode;
+        float tr = dark ? 1.0f : 0.10f, tg = dark ? 1.0f : 0.11f, tb = dark ? 1.0f : 0.14f;
+        float hr = dark ? 1.0f : 0.0f;
         float px = (float)RES_MENU_PANEL_X, py = (float)RES_MENU_PANEL_Y;
         float pw = (float)RES_MENU_PANEL_W, ph = (float)RES_MENU_PANEL_H;
-        nvg_draw_drop_shadow(vg, px, py, pw, ph, 14.0f, 10.0f, 0.55f);
+        nvg_draw_drop_shadow(vg, px, py, pw, ph, 14.0f, 10.0f, dark ? 0.55f : 0.24f);
         nvgBeginPath(vg);
         nvgRoundedRect(vg, px, py, pw, ph, 14.0f);
         nvgFillPaint(vg, nvgLinearGradient(vg, px, py, px, py + ph,
-                                           nvgRGBAf(0.22f, 0.20f, 0.32f, 0.42f),
-                                           nvgRGBAf(0.10f, 0.09f, 0.18f, 0.58f)));
+                                           dark ? nvgRGBAf(0.22f, 0.20f, 0.32f, 0.42f)
+                                                : nvgRGBAf(0.96f, 0.97f, 0.99f, 0.80f),
+                                           dark ? nvgRGBAf(0.10f, 0.09f, 0.18f, 0.58f)
+                                                : nvgRGBAf(0.90f, 0.92f, 0.96f, 0.88f)));
         nvgFill(vg);
-        nvg_draw_refractive_glass_rim(vg, px, py, pw, ph, 14.0f, 0.72f);
+        nvg_draw_refractive_glass_rim(vg, px, py, pw, ph, 14.0f, dark ? 0.72f : 0.85f);
 
-        nvg_draw_text(vg, "Resources & Thermal", 14.0f, true, 1.0f, 1.0f, 1.0f, 0.96f,
+        nvg_draw_text(vg, "Resources & Thermal", 14.0f, true, tr, tg, tb, 0.96f,
                       px + 16.0f, py + 24.0f, false, true);
 
         const char *st_txt = "Normal";
-        float sr = 0.32f, sg = 0.88f, sb = 0.50f;
+        float sr = dark ? 0.32f : 0.10f, sg = dark ? 0.88f : 0.62f, sb = dark ? 0.50f : 0.26f;
         if (bar->cpu_temp_valid && bar->cached_cpu_max >= 82.0) {
-            st_txt = "Hot"; sr = 1.0f; sg = 0.36f; sb = 0.32f;
+            st_txt = "Hot"; sr = dark ? 1.0f : 0.85f; sg = dark ? 0.36f : 0.18f; sb = dark ? 0.32f : 0.15f;
         } else if (bar->cpu_temp_valid && bar->cached_cpu_max >= 65.0) {
-            st_txt = "Warm"; sr = 1.0f; sg = 0.72f; sb = 0.24f;
+            st_txt = "Warm"; sr = dark ? 1.0f : 0.82f; sg = dark ? 0.72f : 0.48f; sb = dark ? 0.24f : 0.06f;
         }
         float st_w = nvg_text_width(vg, st_txt, 11.0f, true);
         nvgBeginPath(vg);
@@ -1992,40 +2010,40 @@ static void res_menu_render(aurade_topbar_t *bar) {
         } else {
             snprintf(cpu_val, sizeof(cpu_val), "%.1f%%", bar->res_cpu_pct);
         }
-        nvg_draw_text(vg, "CPU Usage", 12.0f, true, 1.0f, 1.0f, 1.0f, 0.88f,
+        nvg_draw_text(vg, "CPU Usage", 12.0f, true, tr, tg, tb, 0.88f,
                       px + 16.0f, py + 52.0f, false, true);
         float cw = nvg_text_width(vg, cpu_val, 11.5f, true);
-        nvg_draw_text(vg, cpu_val, 11.5f, true, 1.0f, 1.0f, 1.0f, 0.82f,
+        nvg_draw_text(vg, cpu_val, 11.5f, true, tr, tg, tb, 0.82f,
                       px + pw - 16.0f - cw, py + 52.0f, false, true);
-        float cr = 0.34f, cg = 0.64f, cb = 1.0f;
-        if (bar->res_cpu_pct >= 85.0) { cr = 1.0f; cg = 0.36f; cb = 0.32f; }
-        else if (bar->res_cpu_pct >= 65.0) { cr = 1.0f; cg = 0.72f; cb = 0.24f; }
+        float cr = 0.24f, cg = 0.56f, cb = 0.98f;
+        if (bar->res_cpu_pct >= 85.0) { cr = 0.95f; cg = 0.30f; cb = 0.26f; }
+        else if (bar->res_cpu_pct >= 65.0) { cr = 0.95f; cg = 0.65f; cb = 0.18f; }
         res_draw_bar(vg, px + 16.0f, py + 64.0f, pw - 32.0f, 6.0f,
-                     (float)(bar->res_cpu_pct / 100.0), cr, cg, cb);
+                     (float)(bar->res_cpu_pct / 100.0), cr, cg, cb, dark);
 
         // Memory
         char ram_val[48];
         snprintf(ram_val, sizeof(ram_val), "%.1f / %.1f GB (%.0f%%)",
                  bar->res_ram_used_gb, bar->res_ram_total_gb, bar->res_ram_pct);
-        nvg_draw_text(vg, "Memory", 12.0f, true, 1.0f, 1.0f, 1.0f, 0.88f,
+        nvg_draw_text(vg, "Memory", 12.0f, true, tr, tg, tb, 0.88f,
                       px + 16.0f, py + 88.0f, false, true);
         float rw = nvg_text_width(vg, ram_val, 11.5f, true);
-        nvg_draw_text(vg, ram_val, 11.5f, true, 1.0f, 1.0f, 1.0f, 0.82f,
+        nvg_draw_text(vg, ram_val, 11.5f, true, tr, tg, tb, 0.82f,
                       px + pw - 16.0f - rw, py + 88.0f, false, true);
-        float rr = 0.54f, rg = 0.46f, rb = 1.0f;
-        if (bar->res_ram_pct >= 85.0) { rr = 1.0f; rg = 0.36f; rb = 0.32f; }
-        else if (bar->res_ram_pct >= 70.0) { rr = 1.0f; rg = 0.72f; rb = 0.24f; }
+        float rr = 0.50f, rg = 0.42f, rb = 0.96f;
+        if (bar->res_ram_pct >= 85.0) { rr = 0.95f; rg = 0.30f; rb = 0.26f; }
+        else if (bar->res_ram_pct >= 70.0) { rr = 0.95f; rg = 0.65f; rb = 0.18f; }
         res_draw_bar(vg, px + 16.0f, py + 100.0f, pw - 32.0f, 6.0f,
-                     (float)(bar->res_ram_pct / 100.0), rr, rg, rb);
+                     (float)(bar->res_ram_pct / 100.0), rr, rg, rb, dark);
 
         // Divider
         nvgBeginPath(vg);
         nvgRect(vg, px + 12.0f, py + 118.0f, pw - 24.0f, 1.0f);
-        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.13f));
+        nvgFillColor(vg, nvgRGBAf(hr, hr, hr, dark ? 0.13f : 0.10f));
         nvgFill(vg);
 
         // Temperature section
-        nvg_draw_text(vg, "TEMPERATURE", 10.0f, true, 1.0f, 1.0f, 1.0f, 0.48f,
+        nvg_draw_text(vg, "TEMPERATURE", 10.0f, true, tr, tg, tb, 0.52f,
                       px + 16.0f, py + 134.0f, false, true);
 
         char t_avg[24], t_max[24];
@@ -2037,20 +2055,20 @@ static void res_menu_render(aurade_topbar_t *bar) {
             snprintf(t_max, sizeof(t_max), "N/A");
         }
 
-        nvg_draw_text(vg, "CPU Average", 12.0f, false, 1.0f, 1.0f, 1.0f, 0.84f,
+        nvg_draw_text(vg, "CPU Average", 12.0f, false, tr, tg, tb, 0.84f,
                       px + 16.0f, py + 154.0f, false, true);
         float aw = nvg_text_width(vg, t_avg, 12.0f, true);
-        nvg_draw_text(vg, t_avg, 12.0f, true, 1.0f, 1.0f, 1.0f, 0.94f,
+        nvg_draw_text(vg, t_avg, 12.0f, true, tr, tg, tb, 0.94f,
                       px + pw - 16.0f - aw, py + 154.0f, false, true);
 
-        nvg_draw_text(vg, "CPU Peak", 12.0f, false, 1.0f, 1.0f, 1.0f, 0.84f,
+        nvg_draw_text(vg, "CPU Peak", 12.0f, false, tr, tg, tb, 0.84f,
                       px + 16.0f, py + 174.0f, false, true);
         float mw = nvg_text_width(vg, t_max, 12.0f, true);
         nvg_draw_text(vg, t_max, 12.0f, true, sr, sg, sb, 0.98f,
                       px + pw - 16.0f - mw, py + 174.0f, false, true);
 
         float temp_frac = bar->cpu_temp_valid ? (float)((bar->cached_cpu_max - 25.0) / 75.0) : 0.0f;
-        res_draw_bar(vg, px + 16.0f, py + 188.0f, pw - 32.0f, 5.0f, temp_frac, sr, sg, sb);
+        res_draw_bar(vg, px + 16.0f, py + 188.0f, pw - 32.0f, 5.0f, temp_frac, sr, sg, sb, dark);
 
         // Load & Swap summary
         char sys_line[96];
@@ -2062,23 +2080,23 @@ static void res_menu_render(aurade_topbar_t *bar) {
             snprintf(sys_line, sizeof(sys_line), "Load Avg: %.2f • %.2f • %.2f",
                      bar->res_load1, bar->res_load5, bar->res_load15);
         }
-        nvg_draw_text_clamped(vg, sys_line, 10.5f, false, 1.0f, 1.0f, 1.0f, 0.58f,
+        nvg_draw_text_clamped(vg, sys_line, 10.5f, false, tr, tg, tb, 0.58f,
                               px + 16.0f, py + 209.0f, pw - 32.0f);
 
         // Footer divider & Open System Monitor button
         float sy = py + 224.0f;
         nvgBeginPath(vg);
         nvgRect(vg, px + 12.0f, sy, pw - 24.0f, 1.0f);
-        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.13f));
+        nvgFillColor(vg, nvgRGBAf(hr, hr, hr, dark ? 0.13f : 0.10f));
         nvgFill(vg);
         sy += 6.0f;
         if (bar->res_menu_hover == 0) {
             nvgBeginPath(vg);
             nvgRoundedRect(vg, px + 10.0f, sy, pw - 20.0f, 32.0f, 8.0f);
-            nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f));
+            nvgFillColor(vg, nvgRGBAf(hr, hr, hr, dark ? 0.14f : 0.08f));
             nvgFill(vg);
         }
-        nvg_draw_text(vg, "Open System Monitor…", 12.0f, false, 1.0f, 1.0f, 1.0f,
+        nvg_draw_text(vg, "Open System Monitor…", 12.0f, false, tr, tg, tb,
                       bar->res_menu_hover == 0 ? 0.98f : 0.84f, px + 18.0f, sy + 16.0f, false, true);
     }
 

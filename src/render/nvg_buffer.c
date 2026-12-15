@@ -84,21 +84,21 @@ static uint64_t g_img_clock = 0;
 
 static void load_system_fonts(NVGcontext *vg) {
     static const char *regular_paths[] = {
+        "/usr/share/fonts/TTF/OpenSans-Regular.ttf",
         "/usr/share/fonts/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
-        "/usr/share/fonts/TTF/OpenSans-Regular.ttf",
         "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
         "/usr/share/fonts/gnu-free/FreeSans.otf",
         NULL
     };
     static const char *bold_paths[] = {
+        "/usr/share/fonts/TTF/OpenSans-SemiBold.ttf",
         "/usr/share/fonts/noto/NotoSans-Medium.ttf",
         "/usr/share/fonts/noto/NotoSans-Bold.ttf",
         "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/TTF/OpenSans-SemiBold.ttf",
         "/usr/share/fonts/TTF/OpenSans-Bold.ttf",
         "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
         "/usr/share/fonts/gnu-free/FreeSansBold.otf",

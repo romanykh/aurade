@@ -1,6 +1,7 @@
 #include "launchpad.h"
 #include <glib.h>
 #include "dock.h"
+#include "desktop_icons.h"
 #include "wallpaper.h"
 #include "topbar.h"
 #include "notifications.h"
@@ -240,10 +241,49 @@ static void lp_compute_geom(const aurade_launchpad_t *lp, lp_geom_t *g) {
         double top_res = TOPBAR_HEIGHT + 16.0;
         double bot_res = 104.0;
         double avail_h = sh - top_res - bot_res;
-        g->win_w = (sr_lp && sr_lp->has_width) ? fmin((double)sr_lp->width, sw - 24.0) : fmin(880.0, sw - 72.0);
-        g->win_h = (sr_lp && sr_lp->has_height) ? fmin((double)sr_lp->height, sh - 60.0) : fmin(580.0, avail_h);
-        if (g->win_w < 340.0) g->win_w = fmin(340.0, sw - 24.0);
-        if (g->win_h < 300.0) g->win_h = fmin(300.0, sh - 60.0);
+        double pad = 20.0;
+        double search_h = 36.0;
+        double search_gap = 18.0;
+
+        double max_w = (sr_lp && sr_lp->has_width) ? fmin((double)sr_lp->width, sw - 24.0) : fmin(860.0, sw - 72.0);
+        double max_h = (sr_lp && sr_lp->has_height) ? fmin((double)sr_lp->height, sh - 60.0) : fmin(560.0, avail_h);
+        if (max_w < 340.0) max_w = fmin(340.0, sw - 24.0);
+        if (max_h < 240.0) max_h = fmin(240.0, sh - 60.0);
+
+        int max_cols = (max_w < 430.0) ? 4 : ((max_w < 620.0) ? 5 : 6);
+        int max_rows = 4;
+        bool fixed_size = (sr_lp && (sr_lp->has_width || sr_lp->has_height)) || (lp->search_query[0] != '\0');
+
+        int use_cols = max_cols;
+        int use_rows = max_rows;
+        double bottom_pad = pad;
+
+        if (!fixed_size) {
+            int cnt = lp->item_count > 0 ? lp->item_count : 1;
+            use_cols = (cnt < max_cols) ? cnt : max_cols;
+            if (use_cols < 3) use_cols = 3;
+            use_rows = (cnt + use_cols - 1) / use_cols;
+            if (use_rows < 1) use_rows = 1;
+            if (use_rows > max_rows) use_rows = max_rows;
+            bool has_pages = (cnt > use_cols * use_rows);
+            bottom_pad = has_pages ? 34.0 : pad;
+
+            double ideal_cw = fmin(132.0, (max_w - 2.0 * pad) / (double)use_cols);
+            double ideal_ch = fmin(104.0, (max_h - pad - search_h - search_gap - bottom_pad) / (double)use_rows);
+            if (ideal_cw < 84.0) ideal_cw = 84.0;
+            if (ideal_ch < 84.0) ideal_ch = 84.0;
+
+            g->win_w = floor(2.0 * pad + ideal_cw * (double)use_cols);
+            g->win_h = floor(pad + search_h + search_gap + ideal_ch * (double)use_rows + bottom_pad);
+            if (g->win_w > max_w) g->win_w = floor(max_w);
+            if (g->win_h > max_h) g->win_h = floor(max_h);
+        } else {
+            g->win_w = floor(max_w);
+            g->win_h = floor(max_h);
+            bool has_pages = (lp->item_count > use_cols * use_rows);
+            bottom_pad = has_pages ? 34.0 : pad;
+        }
+
         g->win_x = floor((sw - g->win_w) * 0.5);
         g->win_y = floor(top_res + (avail_h - g->win_h) * 0.5);
         if (g->win_y < top_res) g->win_y = top_res;
@@ -272,12 +312,12 @@ static void lp_compute_geom(const aurade_launchpad_t *lp, lp_geom_t *g) {
             if (g->win_y + g->win_h > sh - 6.0) g->win_y = sh - g->win_h - 6.0;
         }
 
-        g->search_h = 36.0;
-        g->search_x = g->win_x + 22.0;
-        g->search_y = g->win_y + 17.0;
+        g->search_h = search_h;
+        g->search_x = g->win_x + pad;
+        g->search_y = g->win_y + pad;
         g->sort_w = 54.0;
         g->sort_h = g->search_h;
-        g->search_w = g->win_w - 44.0 - g->sort_w - 10.0;
+        g->search_w = g->win_w - 2.0 * pad - g->sort_w - 10.0;
         g->sort_x = g->search_x + g->search_w + 10.0;
         g->sort_y = g->search_y;
 
@@ -285,21 +325,22 @@ static void lp_compute_geom(const aurade_launchpad_t *lp, lp_geom_t *g) {
         g->clear_x = g->search_x + g->search_w - 18.0;
         g->clear_y = g->search_y + g->search_h * 0.5;
 
-        g->grid_x = g->win_x + 24.0;
-        g->grid_y = g->search_y + g->search_h + 22.0;
-        g->grid_w = g->win_w - 48.0;
-        g->grid_h = g->win_h - (g->grid_y - g->win_y) - 42.0;
-        g->cols = (g->win_w < 430.0) ? 4 : ((g->win_w < 620.0) ? 5 : 6);
-        g->rows = 4;
-        g->icon_sz = g->grid_h < 420.0 ? 48.0 : 54.0;
-        g->dots_y = g->win_y + g->win_h - 20.0;
+        g->grid_x = g->win_x + pad;
+        g->grid_y = g->search_y + g->search_h + search_gap;
+        g->grid_w = g->win_w - 2.0 * pad;
+        g->grid_h = g->win_h - (g->grid_y - g->win_y) - bottom_pad;
+        g->cols = use_cols;
+        g->rows = use_rows;
+        double eff_ch = g->grid_h / (double)use_rows;
+        g->icon_sz = (eff_ch < 98.0) ? 48.0 : 54.0;
+        g->dots_y = g->win_y + g->win_h - 17.0;
 
         g->apps_y = g->grid_y + 22.0;
         g->apps_h = 180.0;
         g->files_y = g->apps_y + g->apps_h + 24.0;
         g->files_row_h = 34.0;
         g->max_search_apps = 12;
-        g->max_search_files = (int)((g->win_y + g->win_h - 18.0 - g->files_y) / g->files_row_h);
+        g->max_search_files = (int)((g->win_y + g->win_h - pad - g->files_y) / g->files_row_h);
         if (g->max_search_files < 3) g->max_search_files = 3;
         if (g->max_search_files > LAUNCHPAD_MAX_FILE_RESULTS) g->max_search_files = LAUNCHPAD_MAX_FILE_RESULTS;
     } else {
@@ -661,6 +702,7 @@ static void lp_sort_by_name(aurade_launchpad_t *lp) {
 void launchpad_load_layout(aurade_launchpad_t *lp) {
     if (!lp || !lp->server || !lp->server->apps) return;
     lp_free_folders(lp);
+    lp->hidden_count = 0;
 
     desktop_apps_t *apps = lp->server->apps;
     bool *used = calloc((size_t)(apps->count > 0 ? apps->count : 1), sizeof(bool));
@@ -675,7 +717,21 @@ void launchpad_load_layout(aurade_launchpad_t *lp) {
             if (!obj || !json_object_is_type(obj, json_type_object)) continue;
             struct json_object *vt = NULL;
             const char *type_s = json_object_object_get_ex(obj, "type", &vt) ? json_object_get_string(vt) : "";
-            if (strcmp(type_s, "folder") == 0) {
+            if (strcmp(type_s, "hidden") == 0) {
+                struct json_object *an = NULL, *ae = NULL;
+                const char *nm = json_object_object_get_ex(obj, "name", &an) ? json_object_get_string(an) : "";
+                const char *ex = json_object_object_get_ex(obj, "exec", &ae) ? json_object_get_string(ae) : "";
+                if (lp->hidden_count < 128) {
+                    snprintf(lp->hidden_names[lp->hidden_count], sizeof(lp->hidden_names[0]), "%s", nm ? nm : "");
+                    snprintf(lp->hidden_execs[lp->hidden_count], sizeof(lp->hidden_execs[0]), "%s", ex ? ex : "");
+                    lp->hidden_count++;
+                }
+                desktop_app_t *found = find_app_by_name_or_exec(lp, nm, ex);
+                if (found) {
+                    int aidx = (int)(found - apps->apps);
+                    if (aidx >= 0 && aidx < apps->count) used[aidx] = true;
+                }
+            } else if (strcmp(type_s, "folder") == 0) {
                 lp_folder_t *f = calloc(1, sizeof(*f));
                 struct json_object *vn = NULL, *va = NULL;
                 const char *fname = json_object_object_get_ex(obj, "name", &vn) ? json_object_get_string(vn) : "Folder";
@@ -728,6 +784,8 @@ void launchpad_load_layout(aurade_launchpad_t *lp) {
     if (!root) {
         lp_sort_by_name(lp);
     }
+    struct stat lst;
+    lp->layout_mtime = (stat(path, &lst) == 0) ? lst.st_mtime : 0;
     free(used);
 }
 
@@ -758,8 +816,17 @@ void launchpad_save_layout(aurade_launchpad_t *lp) {
         }
         json_object_array_add(arr, obj);
     }
+    for (int i = 0; i < lp->hidden_count; i++) {
+        struct json_object *obj = json_object_new_object();
+        json_object_object_add(obj, "type", json_object_new_string("hidden"));
+        json_object_object_add(obj, "name", json_object_new_string(lp->hidden_names[i]));
+        json_object_object_add(obj, "exec", json_object_new_string(lp->hidden_execs[i]));
+        json_object_array_add(arr, obj);
+    }
     json_object_to_file_ext(path, arr, JSON_C_TO_STRING_PRETTY);
     json_object_put(arr);
+    struct stat lst;
+    if (stat(path, &lst) == 0) lp->layout_mtime = lst.st_mtime;
 }
 
 static void lp_invalidate_page_cache(aurade_launchpad_t *lp) { (void)lp; }
@@ -974,6 +1041,14 @@ void launchpad_render(aurade_launchpad_t *lp) {
             lp->nvg_buf = nvg_buffer_create(fg_w, fg_h);
         } else if (lp->nvg_buf->width != fg_w || lp->nvg_buf->height != fg_h) {
             nvg_buffer_resize(lp->nvg_buf, fg_w, fg_h);
+        }
+        if (g.window_mode && lp->active && lp->progress >= 0.99) {
+            wlr_scene_buffer_set_dest_size(lp->fg_scene_buffer, fg_w, fg_h);
+            wlr_scene_node_set_position(&lp->fg_scene_buffer->node, (int)off_x, (int)off_y);
+            if (lp->win_blur_node) {
+                wlr_scene_blur_set_size(lp->win_blur_node, (int)g.win_w, (int)g.win_h);
+                wlr_scene_node_set_position(&lp->win_blur_node->node, (int)g.win_x, (int)g.win_y);
+            }
         }
         NVGcontext *vg = lp->nvg_buf ? nvg_buffer_begin(lp->nvg_buf) : NULL;
         if (vg) {
@@ -1263,6 +1338,32 @@ void launchpad_render(aurade_launchpad_t *lp) {
                         nvg_lp_draw_centered_label(vg, label, 11.5f, false, tr, tg, tb, 0.94f * item_a,
                                                    cx, lbl_y, (float)(g.cell_w * 0.88), !g.window_mode);
                     }
+
+                    // Draw Monet-colored vertical insertion bar for drag-and-drop reordering
+                    if (lp->is_dragging && lp->drop_action == DROP_TARGET_REORDER &&
+                        lp->drop_target_idx >= start && lp->drop_target_idx <= end && end > start) {
+                        float acc_r = 0.28f, acc_g = 0.58f, acc_b = 1.0f;
+                        nvg_get_accent_color(&acc_r, &acc_g, &acc_b);
+                        float bx, by;
+                        if (lp->drop_target_idx < end) {
+                            int local = lp->drop_target_idx - start;
+                            int row = local / g.cols;
+                            int col = local % g.cols;
+                            bx = (float)(g.grid_x + page_off + col * g.cell_w);
+                            by = (float)(g.grid_y + row * g.cell_h + g.cell_h * 0.42 - g.icon_sz * 0.5);
+                        } else {
+                            int local = end - start - 1;
+                            int row = local / g.cols;
+                            int col = local % g.cols;
+                            bx = (float)(g.grid_x + page_off + (col + 1) * g.cell_w);
+                            by = (float)(g.grid_y + row * g.cell_h + g.cell_h * 0.42 - g.icon_sz * 0.5);
+                        }
+                        float bh = (float)g.icon_sz;
+                        nvgBeginPath(vg);
+                        nvgRoundedRect(vg, bx - 2.0f, by, 4.0f, bh, 2.0f);
+                        nvgFillColor(vg, nvgRGBAf(acc_r, acc_g, acc_b, 0.95f));
+                        nvgFill(vg);
+                    }
                 }
                 nvgRestore(vg);
 
@@ -1487,6 +1588,11 @@ aurade_launchpad_t *launchpad_create(aurade_server_t *server) {
         server->dock_tree ? server->dock_tree : server->overlay_tree, NULL);
     wlr_scene_node_set_enabled(&lp->drag_scene_buffer->node, false);
 
+    lp->ctx_hover_idx = -1;
+    lp->ctx_scene_buffer = wlr_scene_buffer_create(
+        server->dock_tree ? server->dock_tree : server->overlay_tree, NULL);
+    wlr_scene_node_set_enabled(&lp->ctx_scene_buffer->node, false);
+
     launchpad_load_layout(lp);
     filter_items(lp);
     return lp;
@@ -1518,12 +1624,21 @@ void launchpad_begin(aurade_launchpad_t *lp) {
     lp->folder_renaming = false;
     lp->folder_anim_progress = 0.0;
     lp->folder_animating = false;
+    launchpad_close_context_menu(lp);
 
     pthread_mutex_lock(&lp->file_lock);
     lp->file_count = 0;
     pthread_mutex_unlock(&lp->file_lock);
 
     if (lp->server) server_check_apps_changed(lp->server);
+    {
+        char lpath[512];
+        lp_layout_path(lpath, sizeof(lpath));
+        struct stat lst;
+        if (stat(lpath, &lst) == 0 && lst.st_mtime != lp->layout_mtime) {
+            launchpad_load_layout(lp);
+        }
+    }
     filter_items(lp);
     launchpad_setup_scene(lp);
     launchpad_update_folder_scene(lp);
@@ -1540,6 +1655,7 @@ void launchpad_update_progress(aurade_launchpad_t *lp, double progress) {
     if (progress <= 0.001) {
         if (lp->tree) wlr_scene_node_set_enabled(&lp->tree->node, false);
         if (lp->drag_scene_buffer) wlr_scene_node_set_enabled(&lp->drag_scene_buffer->node, false);
+        if (lp->ctx_scene_buffer) wlr_scene_node_set_enabled(&lp->ctx_scene_buffer->node, false);
         if (lp->server && lp->server->popup_tree) wlr_scene_node_set_enabled(&lp->server->popup_tree->node, true);
         lp->needs_render = false;
         return;
@@ -1621,6 +1737,7 @@ void launchpad_end(aurade_launchpad_t *lp, bool opened) {
     if (!lp) return;
     lp->active = opened;
     if (!opened) {
+        launchpad_close_context_menu(lp);
         launchpad_cancel_drag(lp);
         lp->open_folder = NULL;
         lp->anim_folder = NULL;
@@ -1869,8 +1986,281 @@ void launchpad_handle_axis(aurade_launchpad_t *lp, enum wl_pointer_axis orientat
     }
 }
 
+/* ---- Right-Click App Context Menu --------------------------------- */
+
+#define LP_CTX_W      196.0
+#define LP_CTX_ROW_H   32.0
+#define LP_CTX_PAD      6.0
+#define LP_CTX_SHADOW  14
+#define LP_CTX_COUNT    4
+
+static const char *const lp_ctx_labels[LP_CTX_COUNT] = {
+    "Launch",
+    "Add to Dock",
+    "Add to Desktop",
+    "Hide from Launchpad",
+};
+
+void launchpad_close_context_menu(aurade_launchpad_t *lp) {
+    if (!lp) return;
+    bool was_open = lp->ctx_open;
+    lp->ctx_open = false;
+    lp->ctx_app = NULL;
+    lp->ctx_hover_idx = -1;
+    if (lp->ctx_scene_buffer) {
+        wlr_scene_node_set_enabled(&lp->ctx_scene_buffer->node, false);
+    }
+    if (was_open && lp->server) schedule_all_outputs(lp->server);
+}
+
+static void launchpad_render_context_menu(aurade_launchpad_t *lp) {
+    if (!lp || !lp->ctx_open || !lp->ctx_scene_buffer || !nvg_renderer_available()) return;
+
+    int bw = (int)lround(lp->ctx_w) + LP_CTX_SHADOW * 2;
+    int bh = (int)lround(lp->ctx_h) + LP_CTX_SHADOW * 2;
+    if (!lp->ctx_nvg_buf) {
+        lp->ctx_nvg_buf = nvg_buffer_create(bw, bh);
+    } else if (lp->ctx_nvg_buf->width != bw || lp->ctx_nvg_buf->height != bh) {
+        nvg_buffer_resize(lp->ctx_nvg_buf, bw, bh);
+    }
+    if (!lp->ctx_nvg_buf) return;
+
+    NVGcontext *vg = nvg_buffer_begin(lp->ctx_nvg_buf);
+    if (!vg) return;
+
+    bool dark = lp_is_dark(lp);
+    float acc_r = 0.28f, acc_g = 0.58f, acc_b = 1.0f;
+    nvg_get_accent_color(&acc_r, &acc_g, &acc_b);
+
+    float fx = (float)LP_CTX_SHADOW;
+    float fy = (float)LP_CTX_SHADOW;
+    float fw = (float)lp->ctx_w;
+    float fh = (float)lp->ctx_h;
+    float r = 13.0f;
+
+    nvg_draw_drop_shadow(vg, fx, fy + 2.0f, fw, fh, r, 12.0f, dark ? 0.48f : 0.24f);
+
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, fx, fy, fw, fh, r);
+    nvgFillColor(vg, dark ? nvgRGBAf(0.13f, 0.14f, 0.18f, 0.96f)
+                          : nvgRGBAf(0.96f, 0.97f, 0.99f, 0.96f));
+    nvgFill(vg);
+    nvgStrokeColor(vg, dark ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.16f)
+                            : nvgRGBAf(0.0f, 0.0f, 0.0f, 0.12f));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
+
+    float tr = dark ? 1.0f : 0.10f;
+    float tg = dark ? 1.0f : 0.11f;
+    float tb = dark ? 1.0f : 0.14f;
+
+    for (int i = 0; i < LP_CTX_COUNT; i++) {
+        float ry = fy + (float)LP_CTX_PAD + (float)i * (float)LP_CTX_ROW_H;
+        bool hov = (i == lp->ctx_hover_idx);
+        bool destructive = (i == 3);
+
+        if (i == 3) {
+            nvgBeginPath(vg);
+            nvgMoveTo(vg, fx + 10.0f, ry - 0.5f);
+            nvgLineTo(vg, fx + fw - 10.0f, ry - 0.5f);
+            nvgStrokeColor(vg, dark ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.10f)
+                                    : nvgRGBAf(0.0f, 0.0f, 0.0f, 0.08f));
+            nvgStrokeWidth(vg, 1.0f);
+            nvgStroke(vg);
+        }
+
+        if (hov) {
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, fx + 5.0f, ry + 2.0f, fw - 10.0f, (float)LP_CTX_ROW_H - 4.0f, 8.0f);
+            if (destructive) {
+                nvgFillColor(vg, nvgRGBAf(0.92f, 0.28f, 0.28f, 0.88f));
+            } else {
+                nvgFillColor(vg, nvgRGBAf(acc_r, acc_g, acc_b, 0.88f));
+            }
+            nvgFill(vg);
+        }
+
+        float lr = hov ? 1.0f : (destructive ? 0.96f : tr);
+        float lg = hov ? 1.0f : (destructive ? 0.42f : tg);
+        float lb = hov ? 1.0f : (destructive ? 0.42f : tb);
+        nvg_draw_text(vg, lp_ctx_labels[i], 12.5f, hov, lr, lg, lb, 0.96f,
+                      fx + 14.0f, ry + (float)(LP_CTX_ROW_H * 0.5), false, true);
+    }
+
+    nvg_buffer_end(lp->ctx_nvg_buf, lp->ctx_scene_buffer);
+    wlr_scene_node_set_position(&lp->ctx_scene_buffer->node,
+                                (int)lround(lp->ctx_x) - LP_CTX_SHADOW,
+                                (int)lround(lp->ctx_y) - LP_CTX_SHADOW);
+    wlr_scene_node_set_enabled(&lp->ctx_scene_buffer->node, true);
+    wlr_scene_node_raise_to_top(&lp->ctx_scene_buffer->node);
+    if (lp->server) schedule_all_outputs(lp->server);
+}
+
+static void lp_add_app_to_desktop(aurade_launchpad_t *lp, const desktop_app_t *app) {
+    if (!app || !app->name[0] || !app->exec[0]) return;
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) return;
+
+    char desk_dir[512];
+    snprintf(desk_dir, sizeof(desk_dir), "%s/Desktop", home);
+    mkdir(desk_dir, 0755);
+
+    char safe[128];
+    size_t o = 0;
+    for (size_t i = 0; app->name[i] && o + 1 < sizeof(safe); i++) {
+        unsigned char c = (unsigned char)app->name[i];
+        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+            safe[o++] = '_';
+        } else {
+            safe[o++] = (char)c;
+        }
+    }
+    safe[o] = '\0';
+    if (!safe[0]) snprintf(safe, sizeof(safe), "App");
+
+    char path[680];
+    snprintf(path, sizeof(path), "%s/%s.desktop", desk_dir, safe);
+    FILE *fp = fopen(path, "w");
+    if (!fp) return;
+    fprintf(fp,
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=%s\n"
+            "Exec=%s\n"
+            "Icon=%s\n"
+            "Terminal=false\n",
+            app->name, app->exec, app->icon_name[0] ? app->icon_name : "application-x-executable");
+    fclose(fp);
+    chmod(path, 0755);
+
+    if (lp && lp->server && lp->server->desktop_icons) {
+        desktop_icons_reload(lp->server->desktop_icons);
+    }
+}
+
+static void lp_hide_app_from_launchpad(aurade_launchpad_t *lp, desktop_app_t *app) {
+    if (!lp || !app) return;
+
+    bool already = false;
+    for (int i = 0; i < lp->hidden_count; i++) {
+        if ((app->exec[0] && strcmp(lp->hidden_execs[i], app->exec) == 0) ||
+            (app->name[0] && strcmp(lp->hidden_names[i], app->name) == 0)) {
+            already = true;
+            break;
+        }
+    }
+    if (!already && lp->hidden_count < 128) {
+        snprintf(lp->hidden_names[lp->hidden_count], sizeof(lp->hidden_names[0]), "%s", app->name);
+        snprintf(lp->hidden_execs[lp->hidden_count], sizeof(lp->hidden_execs[0]), "%s", app->exec);
+        lp->hidden_count++;
+    }
+
+    // Remove from top-level items or from any folder containing it
+    for (int i = 0; i < lp->item_count; i++) {
+        if (lp->items[i].type == LP_ITEM_APP && lp->items[i].app == app) {
+            for (int j = i; j < lp->item_count - 1; j++) lp->items[j] = lp->items[j + 1];
+            lp->item_count--;
+            i--;
+        } else if (lp->items[i].type == LP_ITEM_FOLDER && lp->items[i].folder) {
+            lp_folder_t *f = lp->items[i].folder;
+            for (int k = 0; k < f->app_count; k++) {
+                if (f->apps[k] == app) {
+                    for (int m = k; m < f->app_count - 1; m++) f->apps[m] = f->apps[m + 1];
+                    f->app_count--;
+                    k--;
+                }
+            }
+            if (f->app_count <= 1) {
+                if (lp->open_folder == f) launchpad_close_folder(lp, false);
+                if (f->app_count == 1) {
+                    desktop_app_t *rem = f->apps[0];
+                    free(f);
+                    lp->items[i] = (lp_item_t){ .type = LP_ITEM_APP, .app = rem };
+                } else {
+                    free(f);
+                    for (int j = i; j < lp->item_count - 1; j++) lp->items[j] = lp->items[j + 1];
+                    lp->item_count--;
+                    i--;
+                }
+            }
+        }
+    }
+
+    launchpad_save_layout(lp);
+    filter_items(lp);
+    launchpad_render(lp);
+    if (lp->open_folder) launchpad_render_folder(lp);
+}
+
+static int lp_ctx_hit_row(const aurade_launchpad_t *lp, double x, double y) {
+    if (!lp || !lp->ctx_open) return -1;
+    if (x < lp->ctx_x || x > lp->ctx_x + lp->ctx_w ||
+        y < lp->ctx_y + LP_CTX_PAD || y > lp->ctx_y + lp->ctx_h - LP_CTX_PAD) {
+        return -1;
+    }
+    int row = (int)((y - (lp->ctx_y + LP_CTX_PAD)) / LP_CTX_ROW_H);
+    return (row >= 0 && row < LP_CTX_COUNT) ? row : -1;
+}
+
+bool launchpad_handle_context_click(aurade_launchpad_t *lp, double x, double y) {
+    if (!lp || !lp->active) return false;
+    if (lp->is_dragging) launchpad_cancel_drag(lp);
+
+    desktop_app_t *app = NULL;
+    if (lp->open_folder) {
+        int fa = hit_folder_app(lp, x, y);
+        if (fa >= 0 && fa < lp->open_folder->app_count) {
+            app = lp->open_folder->apps[fa];
+        }
+    } else {
+        int hit = hit_grid_item(lp, x, y);
+        if (hit >= 0 && hit < lp->filtered_count &&
+            lp->filtered_items[hit].type == LP_ITEM_APP && lp->filtered_items[hit].app) {
+            app = lp->filtered_items[hit].app;
+        }
+    }
+
+    if (!app) {
+        if (lp->ctx_open) {
+            launchpad_close_context_menu(lp);
+            return true;
+        }
+        return false;
+    }
+
+    int sw = lp->screen_width > 0 ? lp->screen_width : 1920;
+    int sh = lp->screen_height > 0 ? lp->screen_height : 1080;
+    double mw = LP_CTX_W;
+    double mh = LP_CTX_PAD * 2.0 + LP_CTX_ROW_H * LP_CTX_COUNT;
+    double mx = x;
+    double my = y;
+    if (mx + mw > sw - 10.0) mx = sw - mw - 10.0;
+    if (my + mh > sh - 10.0) my = sh - mh - 10.0;
+    if (mx < 10.0) mx = 10.0;
+    if (my < 10.0) my = 10.0;
+
+    lp->ctx_open = true;
+    lp->ctx_app = app;
+    lp->ctx_x = mx;
+    lp->ctx_y = my;
+    lp->ctx_w = mw;
+    lp->ctx_h = mh;
+    lp->ctx_hover_idx = -1;
+    launchpad_render_context_menu(lp);
+    return true;
+}
+
 void launchpad_handle_motion(aurade_launchpad_t *lp, double x, double y) {
     if (!lp || !lp->active) return;
+
+    if (lp->ctx_open) {
+        int r = lp_ctx_hit_row(lp, x, y);
+        if (r != lp->ctx_hover_idx) {
+            lp->ctx_hover_idx = r;
+            launchpad_render_context_menu(lp);
+        }
+        return;
+    }
 
     if (lp->drag_candidate || lp->drag_folder_candidate || lp->is_dragging) {
         lp->drag_x = x;
@@ -1908,14 +2298,48 @@ void launchpad_handle_motion(aurade_launchpad_t *lp, double x, double y) {
             int prev_target = lp->drop_target_idx;
             lp_drop_action_t prev_action = lp->drop_action;
 
-            int hit = (over_dock || lp->open_folder) ? -1 : hit_grid_item(lp, x, y);
-            if (hit >= 0 && (lp->drag_from_folder || hit != lp->drag_source_idx) && !lp->dragged_folder) {
-                lp->drop_target_idx = hit;
-                lp->drop_action = (lp->filtered_items[hit].type == LP_ITEM_FOLDER)
-                                  ? DROP_TARGET_FOLDER_INSERT : DROP_TARGET_FOLDER_CREATE;
-            } else {
-                lp->drop_target_idx = -1;
-                lp->drop_action = DROP_TARGET_NONE;
+            lp->drop_target_idx = -1;
+            lp->drop_action = DROP_TARGET_NONE;
+
+            if (!over_dock && !lp->open_folder && !lp->search_query[0]) {
+                lp_geom_t g;
+                lp_compute_geom(lp, &g);
+                if (x >= g.grid_x && x <= g.grid_x + g.grid_w &&
+                    y >= g.grid_y && y <= g.grid_y + g.grid_h) {
+                    int col = (int)((x - g.grid_x) / g.cell_w);
+                    int row = (int)((y - g.grid_y) / g.cell_h);
+                    if (col < 0) col = 0;
+                    if (col >= g.cols) col = g.cols - 1;
+                    if (row < 0) row = 0;
+                    if (row >= g.rows) row = g.rows - 1;
+
+                    int cell_idx = lp->current_page * g.per_page + row * g.cols + col;
+                    double cell_cx = g.grid_x + (col + 0.5) * g.cell_w;
+                    double icon_cy = g.grid_y + row * g.cell_h + g.cell_h * 0.42;
+
+                    if (cell_idx < lp->filtered_count) {
+                        bool in_center = hypot(x - cell_cx, y - icon_cy) < g.icon_sz * 0.34;
+                        if (in_center && !lp->dragged_folder &&
+                            (lp->drag_from_folder || cell_idx != lp->drag_source_idx)) {
+                            lp->drop_target_idx = cell_idx;
+                            lp->drop_action = (lp->filtered_items[cell_idx].type == LP_ITEM_FOLDER)
+                                              ? DROP_TARGET_FOLDER_INSERT : DROP_TARGET_FOLDER_CREATE;
+                        } else {
+                            int ins = (x < cell_cx) ? cell_idx : (cell_idx + 1);
+                            if (lp->drag_from_folder ||
+                                (ins != lp->drag_source_idx && ins != lp->drag_source_idx + 1)) {
+                                lp->drop_target_idx = ins;
+                                lp->drop_action = DROP_TARGET_REORDER;
+                            }
+                        }
+                    } else if (lp->filtered_count > 0) {
+                        int ins = lp->filtered_count;
+                        if (lp->drag_from_folder || lp->drag_source_idx != ins - 1) {
+                            lp->drop_target_idx = ins;
+                            lp->drop_action = DROP_TARGET_REORDER;
+                        }
+                    }
+                }
             }
 
             if (just_started || over_dock != lp->drag_preview_over_dock) {
@@ -1967,6 +2391,29 @@ void launchpad_handle_motion(aurade_launchpad_t *lp, double x, double y) {
 
 bool launchpad_handle_press(aurade_launchpad_t *lp, double x, double y) {
     if (!lp || !lp->active) return false;
+
+    if (lp->ctx_open) {
+        int row = lp_ctx_hit_row(lp, x, y);
+        desktop_app_t *app = lp->ctx_app;
+        launchpad_close_context_menu(lp);
+        if (row >= 0 && app) {
+            if (row == 0) {
+                app_launch_command(app->exec);
+                lp_request_close(lp);
+            } else if (row == 1) {
+                if (lp->server && lp->server->dock &&
+                    !dock_is_app_pinned(lp->server->dock, app)) {
+                    dock_pin_app_at(lp->server->dock, app->name, app->exec,
+                                    app->icon_name, app->icon_surface, -1);
+                }
+            } else if (row == 2) {
+                lp_add_app_to_desktop(lp, app);
+            } else if (row == 3) {
+                lp_hide_app_from_launchpad(lp, app);
+            }
+        }
+        return true;
+    }
 
     if (lp->open_folder) {
         lp_folder_geom_t fg;
@@ -2130,12 +2577,17 @@ int launchpad_handle_release(aurade_launchpad_t *lp, double x, double y) {
             // Resolve drop target before mutating lp->items
             lp_folder_t *dst_folder = NULL;
             desktop_app_t *dst_app = NULL;
+            int reorder_ins = -1;
             int dst = lp->drop_target_idx;
-            if (!lp->drag_over_dock && dst >= 0 && dst < lp->item_count && !lp->search_query[0]) {
-                if (lp->items[dst].type == LP_ITEM_FOLDER && lp->items[dst].folder != sf) {
-                    dst_folder = lp->items[dst].folder;
-                } else if (lp->items[dst].type == LP_ITEM_APP) {
-                    dst_app = lp->items[dst].app;
+            if (!lp->drag_over_dock && !lp->search_query[0]) {
+                if (lp->drop_action == DROP_TARGET_REORDER && dst >= 0 && dst <= lp->item_count) {
+                    reorder_ins = dst;
+                } else if (dst >= 0 && dst < lp->item_count) {
+                    if (lp->items[dst].type == LP_ITEM_FOLDER && lp->items[dst].folder != sf) {
+                        dst_folder = lp->items[dst].folder;
+                    } else if (lp->items[dst].type == LP_ITEM_APP) {
+                        dst_app = lp->items[dst].app;
+                    }
                 }
             }
 
@@ -2170,6 +2622,7 @@ int launchpad_handle_release(aurade_launchpad_t *lp, double x, double y) {
                     free(sf);
                     for (int i = sf_item_idx; i < lp->item_count - 1; i++) lp->items[i] = lp->items[i + 1];
                     lp->item_count--;
+                    if (reorder_ins > sf_item_idx) reorder_ins--;
                 }
             }
 
@@ -2193,7 +2646,16 @@ int launchpad_handle_release(aurade_launchpad_t *lp, double x, double y) {
                     }
                 }
             } else if (lp->item_count < LAUNCHPAD_MAX_ITEMS) {
-                lp->items[lp->item_count++] = (lp_item_t){ .type = LP_ITEM_APP, .app = moved_app };
+                if (reorder_ins >= 0 && reorder_ins <= lp->item_count) {
+                    if (reorder_ins < lp->item_count) {
+                        memmove(&lp->items[reorder_ins + 1], &lp->items[reorder_ins],
+                                (size_t)(lp->item_count - reorder_ins) * sizeof(lp_item_t));
+                    }
+                    lp->items[reorder_ins] = (lp_item_t){ .type = LP_ITEM_APP, .app = moved_app };
+                    lp->item_count++;
+                } else {
+                    lp->items[lp->item_count++] = (lp_item_t){ .type = LP_ITEM_APP, .app = moved_app };
+                }
             }
 
             launchpad_save_layout(lp);
@@ -2210,9 +2672,33 @@ int launchpad_handle_release(aurade_launchpad_t *lp, double x, double y) {
             launchpad_render(lp);
             return 1;
         }
-        if (lp->drop_target_idx >= 0 && lp->drop_target_idx < lp->item_count &&
+        if (lp->drop_action == DROP_TARGET_REORDER &&
+            lp->drop_target_idx >= 0 && lp->drop_target_idx <= lp->item_count &&
             lp->drag_source_idx >= 0 && lp->drag_source_idx < lp->item_count &&
-            lp->dragged_app && !lp->search_query[0]) {
+            (lp->dragged_app || lp->dragged_folder) && !lp->search_query[0]) {
+            int src = lp->drag_source_idx;
+            int ins = lp->drop_target_idx;
+            if (ins > src) ins--;
+            if (ins < 0) ins = 0;
+            if (ins >= lp->item_count) ins = lp->item_count - 1;
+            if (ins != src) {
+                lp_item_t moved = lp->items[src];
+                if (src < ins) {
+                    memmove(&lp->items[src], &lp->items[src + 1],
+                            (size_t)(ins - src) * sizeof(lp_item_t));
+                } else {
+                    memmove(&lp->items[ins + 1], &lp->items[ins],
+                            (size_t)(src - ins) * sizeof(lp_item_t));
+                }
+                lp->items[ins] = moved;
+                launchpad_save_layout(lp);
+                filter_items(lp);
+            }
+        } else if ((lp->drop_action == DROP_TARGET_FOLDER_INSERT ||
+                    lp->drop_action == DROP_TARGET_FOLDER_CREATE) &&
+                   lp->drop_target_idx >= 0 && lp->drop_target_idx < lp->item_count &&
+                   lp->drag_source_idx >= 0 && lp->drag_source_idx < lp->item_count &&
+                   lp->dragged_app && !lp->search_query[0]) {
             int src = lp->drag_source_idx;
             int dst = lp->drop_target_idx;
             if (lp->items[dst].type == LP_ITEM_FOLDER && lp->items[dst].folder) {
@@ -2273,6 +2759,14 @@ bool launchpad_handle_click(aurade_launchpad_t *lp, double x, double y) {
 
 bool launchpad_handle_key(aurade_launchpad_t *lp, uint32_t keyval, bool pressed) {
     if (!lp || !lp->active || !pressed) return false;
+
+    if (lp->ctx_open) {
+        if (keyval == XKB_KEY_Escape) {
+            launchpad_close_context_menu(lp);
+            return true;
+        }
+        launchpad_close_context_menu(lp);
+    }
 
     if (lp->open_folder) {
         if (lp->folder_renaming) {
@@ -2438,6 +2932,7 @@ void launchpad_destroy(aurade_launchpad_t *lp) {
     lp_free_folders(lp);
     if (lp->tree) wlr_scene_node_destroy(&lp->tree->node);
     if (lp->drag_scene_buffer) wlr_scene_node_destroy(&lp->drag_scene_buffer->node);
+    if (lp->ctx_scene_buffer) wlr_scene_node_destroy(&lp->ctx_scene_buffer->node);
     if (lp->nvg_buf) {
         nvg_buffer_destroy(lp->nvg_buf);
         lp->nvg_buf = NULL;
@@ -2449,6 +2944,10 @@ void launchpad_destroy(aurade_launchpad_t *lp) {
     if (lp->drag_nvg_buf) {
         nvg_buffer_destroy(lp->drag_nvg_buf);
         lp->drag_nvg_buf = NULL;
+    }
+    if (lp->ctx_nvg_buf) {
+        nvg_buffer_destroy(lp->ctx_nvg_buf);
+        lp->ctx_nvg_buf = NULL;
     }
     pthread_mutex_destroy(&lp->file_lock);
     free(lp);

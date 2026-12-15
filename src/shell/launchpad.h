@@ -75,6 +75,12 @@ typedef struct aurade_launchpad {
     lp_item_t items[LAUNCHPAD_MAX_ITEMS];
     int item_count;
 
+    // Hidden apps persisted in launchpad_layout.json
+    char hidden_names[128][128];
+    char hidden_execs[128][256];
+    int hidden_count;
+    time_t layout_mtime;
+
     // Filtered items (for active search or current grid)
     lp_item_t filtered_items[LAUNCHPAD_MAX_FILTERED];
     int filtered_count;
@@ -144,6 +150,14 @@ typedef struct aurade_launchpad {
     bool drag_preview_over_dock;
     nvg_buffer_t *drag_nvg_buf;
     struct wlr_scene_buffer *drag_scene_buffer;
+
+    // Right-click app context menu
+    bool ctx_open;
+    desktop_app_t *ctx_app;
+    double ctx_x, ctx_y, ctx_w, ctx_h;
+    int ctx_hover_idx;
+    nvg_buffer_t *ctx_nvg_buf;
+    struct wlr_scene_buffer *ctx_scene_buffer;
 } aurade_launchpad_t;
 
 aurade_launchpad_t *launchpad_create(aurade_server_t *server);
@@ -158,6 +172,8 @@ void launchpad_handle_axis(aurade_launchpad_t *lp, enum wl_pointer_axis orientat
                            double delta, int32_t delta_discrete);
 bool launchpad_handle_press(aurade_launchpad_t *lp, double x, double y);
 int launchpad_handle_release(aurade_launchpad_t *lp, double x, double y);
+bool launchpad_handle_context_click(aurade_launchpad_t *lp, double x, double y);
+void launchpad_close_context_menu(aurade_launchpad_t *lp);
 void launchpad_cancel_drag(aurade_launchpad_t *lp);
 bool launchpad_handle_click(aurade_launchpad_t *lp, double x, double y);
 void launchpad_handle_motion(aurade_launchpad_t *lp, double x, double y);

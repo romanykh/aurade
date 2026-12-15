@@ -26,6 +26,9 @@ typedef struct {
     double card_h;
     bool hover;
     bool close_hover;
+    bool dismissing;
+    double dismiss_progress; // 0.0 (visible) -> 1.0 (dismissed)
+    double dismiss_delay;    // staggered delay for Clear All cascade
 } notif_history_item_t;
 
 typedef struct {

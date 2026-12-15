@@ -43,7 +43,7 @@
 #define CC_FOOT_RADIUS 13.0
 
 // Gap between the menu bar and the top of the panel, and from the screen edge.
-#define CC_MARGIN_TOP 8.0
+#define CC_MARGIN_TOP 10.0
 #define CC_MARGIN_RIGHT 10.0
 
 // Maximum height allocated for the scene buffer to accommodate subpages
@@ -384,12 +384,12 @@ static cc_layout_t cc_layout_for_page(const aurade_control_center_t *cc, cc_page
     }
 
     // Footer
-    double footer_h = 28.0;
+    double footer_h = 34.0;
     L.footer = (cc_rect_t){CC_PAD, y, CC_CONTENT_W, footer_h};
-    L.footer_battery = (cc_rect_t){CC_PAD + 4.0, y, 110.0, footer_h};
-    L.footer_settings = (cc_rect_t){CC_PAD + CC_CONTENT_W - 28.0, y, 28.0, 28.0};
-    L.footer_accessibility = (cc_rect_t){L.footer_settings.x - 32.0, y, 28.0, 28.0};
-    L.footer_user = (cc_rect_t){L.footer_accessibility.x - 32.0, y, 28.0, 28.0};
+    L.footer_battery = (cc_rect_t){CC_PAD, y, 96.0, footer_h};
+    L.footer_settings = (cc_rect_t){CC_PAD + CC_CONTENT_W - footer_h, y, footer_h, footer_h};
+    L.footer_accessibility = (cc_rect_t){L.footer_settings.x - 38.0, y, footer_h, footer_h};
+    L.footer_user = (cc_rect_t){L.footer_accessibility.x - 38.0, y, footer_h, footer_h};
 
     // Legacy aliases
     L.footer_appearance = L.footer_accessibility;
@@ -1907,8 +1907,6 @@ static int cc_module_at(const cc_layout_t *L, double x, double y) {
     }
 
     if (cc_hit(x, y, L->footer_battery)) return CC_MODULE_BATTERY;
-    if (cc_hit(x, y, L->footer_user)) return CC_MODULE_USER;
-    if (cc_hit(x, y, L->footer_accessibility)) return CC_MODULE_ACCESSIBILITY;
     if (cc_hit(x, y, L->footer_settings)) return CC_MODULE_SETTINGS;
 
     return CC_MODULE_NONE;
@@ -2541,21 +2539,33 @@ static void nvg_cc_back_button(NVGcontext *vg, float x, float y, float w, float 
 
 static void nvg_cc_scan_button(NVGcontext *vg, cc_sub_rect_t r, bool scanning, bool hovered, double phase, const cc_theme_t *t) {
     float cx = (float)(r.x + r.w * 0.5), cy = (float)(r.y + r.h * 0.5);
-    if (hovered) {
-        nvgBeginPath(vg);
-        nvgCircle(vg, cx, cy, (float)(r.w * 0.5));
-        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f));
-        nvgFill(vg);
-    }
+    nvgBeginPath(vg);
+    nvgCircle(vg, cx, cy, (float)(r.w * 0.5));
+    nvgFillColor(vg, t->dark
+        ? nvgRGBAf(1.0f, 1.0f, 1.0f, hovered ? 0.18f : 0.08f)
+        : nvgRGBAf(0.0f, 0.0f, 0.0f, hovered ? 0.14f : 0.06f));
+    nvgFill(vg);
     if (scanning) {
-        nvg_cc_spinner(vg, cx, cy, 6.5f, phase, t->text);
+        nvg_cc_spinner(vg, cx, cy, 6.0f, phase, t->text);
     } else {
+        float rad = 5.5f;
+        float start_a = 0.55f;
+        float end_a = (float)(2.0 * M_PI) - 0.55f;
+        float ex = cx + cosf(end_a) * rad;
+        float ey = cy + sinf(end_a) * rad;
         nvgSave(vg);
         nvgStrokeColor(vg, nvg_cc_col(t->text));
-        nvgStrokeWidth(vg, 1.5f);
+        nvgStrokeWidth(vg, 1.6f);
         nvgLineCap(vg, NVG_ROUND);
+        nvgLineJoin(vg, NVG_ROUND);
         nvgBeginPath(vg);
-        nvgArc(vg, cx, cy, 5.5f, 0.4f, (float)(2.0 * M_PI - 0.5), NVG_CW);
+        nvgArc(vg, cx, cy, rad, start_a, end_a, NVG_CW);
+        nvgStroke(vg);
+        /* Crisp clockwise arrowhead at (ex, ey) */
+        nvgBeginPath(vg);
+        nvgMoveTo(vg, ex - 3.4f, ey + 0.6f);
+        nvgLineTo(vg, ex + 0.2f, ey + 0.8f);
+        nvgLineTo(vg, ex + 0.4f, ey - 2.9f);
         nvgStroke(vg);
         nvgRestore(vg);
     }
@@ -2613,7 +2623,7 @@ static void nvg_cc_draw_conn_item(NVGcontext *vg, cc_rect_t row, cc_rect_t badge
                                   bool row_hover, bool pressed) {
     if (row_hover || pressed) {
         nvgBeginPath(vg);
-        nvgRoundedRect(vg, (float)row.x + 3.0f, (float)row.y + 2.0f, (float)row.w - 6.0f, (float)row.h - 4.0f, 10.0f);
+        nvgRoundedRect(vg, (float)row.x + 4.0f, (float)row.y + 3.0f, (float)row.w - 8.0f, (float)row.h - 6.0f, 13.0f);
         nvgFillColor(vg, nvg_cc_col(pressed ? t->card_pressed : t->card_hover));
         nvgFill(vg);
     }
@@ -2842,29 +2852,48 @@ static void nvg_cc_draw_main(NVGcontext *vg, const cc_layout_t *L, const cc_them
 
     // Footer
     cc_rect_t bat = L->footer_battery;
-    float bat_w = 22.0f, bat_h = 11.0f;
-    float bat_x = (float)bat.x + 2.0f, bat_y = (float)(bat.y + (bat.h - bat_h) * 0.5);
     int pct = cc->battery_available ? cc->battery_percent : 100;
     bool chg = cc->battery_available && cc->battery_charging;
-    nvg_draw_battery_icon(vg, bat_x, bat_y, bat_w, bat_h, pct, chg, nvg_cc_col(t->text));
-
     char bat_str[32];
     if (cc->battery_available && chg) snprintf(bat_str, sizeof(bat_str), "⚡ %d%%", pct);
     else snprintf(bat_str, sizeof(bat_str), "%d%%", pct);
+
+    float bat_w = 22.0f, bat_h = 11.0f;
+    float tw = nvg_text_width(vg, bat_str, 11.5f, true);
+    float pill_w = 12.0f + bat_w + 8.0f + tw + 12.0f;
+    if (pill_w < 78.0f) pill_w = 78.0f;
+    bool bat_hov = (cc->hover == CC_MODULE_BATTERY);
+    bool bat_pr  = (cc->pressed == CC_MODULE_BATTERY);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, (float)bat.x, (float)bat.y, pill_w, (float)bat.h, (float)(bat.h * 0.5));
+    nvgFillColor(vg, nvg_cc_col(bat_pr ? t->card_pressed : (bat_hov ? t->card_hover : t->card)));
+    nvgFill(vg);
+    nvgStrokeColor(vg, nvg_cc_col(t->card_border));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
+
+    float bat_x = (float)bat.x + 12.0f, bat_y = (float)(bat.y + (bat.h - bat_h) * 0.5);
+    nvg_draw_battery_icon(vg, bat_x, bat_y, bat_w, bat_h, pct, chg, nvg_cc_col(t->text));
     nvg_draw_text(vg, bat_str, 11.5f, true, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
                   bat_x + bat_w + 8.0f, (float)(bat.y + bat.h * 0.5), false, true);
 
-    cc_rect_t fbtns[3] = { L->footer_user, L->footer_accessibility, L->footer_settings };
-    cc_module_t fmods[3] = { CC_MODULE_USER, CC_MODULE_ACCESSIBILITY, CC_MODULE_SETTINGS };
-    cc_icon_kind_t ficons[3] = { CC_ICON_USER_PROFILE, CC_ICON_ACCESSIBILITY, CC_ICON_GEAR };
-    for (int i = 0; i < 3; i++) {
-        if (cc->hover == fmods[i]) {
-            nvgBeginPath(vg);
-            nvgCircle(vg, (float)(fbtns[i].x + fbtns[i].w * 0.5), (float)(fbtns[i].y + fbtns[i].h * 0.5), (float)(fbtns[i].w * 0.5));
-            nvgFillColor(vg, nvg_cc_col(t->card_hover));
-            nvgFill(vg);
-        }
-        nvg_cc_icon(vg, ficons[i], (float)(fbtns[i].x + fbtns[i].w * 0.5), (float)(fbtns[i].y + fbtns[i].h * 0.5), 14.0f, t->text);
+    cc_rect_t fbtns[1] = { L->footer_settings };
+    cc_module_t fmods[1] = { CC_MODULE_SETTINGS };
+    cc_icon_kind_t ficons[1] = { CC_ICON_GEAR };
+    for (int i = 0; i < 1; i++) {
+        bool fhov = (cc->hover == fmods[i]);
+        bool fpr  = (cc->pressed == fmods[i]);
+        float fcx = (float)(fbtns[i].x + fbtns[i].w * 0.5);
+        float fcy = (float)(fbtns[i].y + fbtns[i].h * 0.5);
+        float fr  = (float)(fbtns[i].w * 0.5);
+        nvgBeginPath(vg);
+        nvgCircle(vg, fcx, fcy, fr);
+        nvgFillColor(vg, nvg_cc_col(fpr ? t->card_pressed : (fhov ? t->card_hover : t->card)));
+        nvgFill(vg);
+        nvgStrokeColor(vg, nvg_cc_col(t->card_border));
+        nvgStrokeWidth(vg, 1.0f);
+        nvgStroke(vg);
+        nvg_cc_icon(vg, ficons[i], fcx, fcy, 15.0f, t->text);
     }
 }
 

@@ -569,16 +569,21 @@ static void nvg_nc_draw_liquid_glass_panel(NVGcontext *vg, float x, float y, flo
 
 static void nvg_nc_draw_calendar_card(aurade_notifications_t *notif, NVGcontext *vg, float w, float a) {
     nc_cal_ensure_init(notif);
+    bool dark = !notif->server || notif->server->config.dark_mode;
+    float tr = dark ? 1.0f : 0.10f, tg = dark ? 1.0f : 0.11f, tb = dark ? 1.0f : 0.14f;
+    float hr = dark ? 1.0f : 0.0f;
     float cx = (float)NC_CAL_X, cy = (float)NC_CAL_Y, cw = w - 28.0f, ch = (float)NC_CAL_H;
 
     NVGpaint cbg = nvgLinearGradient(vg, cx, cy, cx, cy + ch,
-                                     nvgRGBAf(1.0f, 1.0f, 1.0f, 0.09f * a),
-                                     nvgRGBAf(1.0f, 1.0f, 1.0f, 0.04f * a));
+                                     dark ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.09f * a)
+                                          : nvgRGBAf(1.0f, 1.0f, 1.0f, 0.55f * a),
+                                     dark ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.04f * a)
+                                          : nvgRGBAf(1.0f, 1.0f, 1.0f, 0.35f * a));
     nvgBeginPath(vg);
     nvgRoundedRect(vg, cx, cy, cw, ch, 16.0f);
     nvgFillPaint(vg, cbg);
     nvgFill(vg);
-    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f * a));
+    nvgStrokeColor(vg, nvgRGBAf(hr, hr, hr, (dark ? 0.14f : 0.10f) * a));
     nvgStrokeWidth(vg, 1.0f);
     nvgStroke(vg);
 
@@ -602,10 +607,10 @@ static void nvg_nc_draw_calendar_card(aurade_notifications_t *notif, NVGcontext 
     if (notif->cal_hover_nav == 2 && !is_cur_month) {
         nvgBeginPath(vg);
         nvgRoundedRect(vg, cx + 8.0f, cy + 9.0f, 152.0f, 26.0f, 8.0f);
-        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.12f * a));
+        nvgFillColor(vg, nvgRGBAf(hr, hr, hr, (dark ? 0.12f : 0.08f) * a));
         nvgFill(vg);
     }
-    nvg_draw_text(vg, title_buf, 13.5f, true, 1.0f, 1.0f, 1.0f, 0.96f * a, cx + 16.0f, title_y, false, true);
+    nvg_draw_text(vg, title_buf, 13.5f, true, tr, tg, tb, 0.96f * a, cx + 16.0f, title_y, false, true);
     if (!is_cur_month) {
         nvgBeginPath(vg);
         nvgCircle(vg, cx + 150.0f, title_y, 3.0f);
@@ -621,7 +626,7 @@ static void nvg_nc_draw_calendar_card(aurade_notifications_t *notif, NVGcontext 
         bool hov = (notif->cal_hover_nav == dir);
         nvgBeginPath(vg);
         nvgCircle(vg, bx, nav_cy, 11.5f);
-        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (hov ? 0.22f : 0.08f) * a));
+        nvgFillColor(vg, nvgRGBAf(hr, hr, hr, (hov ? (dark ? 0.22f : 0.14f) : (dark ? 0.08f : 0.06f)) * a));
         nvgFill(vg);
 
         float s = (dir < 0) ? -1.0f : 1.0f;
@@ -629,7 +634,7 @@ static void nvg_nc_draw_calendar_card(aurade_notifications_t *notif, NVGcontext 
         nvgMoveTo(vg, bx - s * 2.0f, nav_cy - 3.8f);
         nvgLineTo(vg, bx + s * 2.2f, nav_cy);
         nvgLineTo(vg, bx - s * 2.0f, nav_cy + 3.8f);
-        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (hov ? 0.98f : 0.78f) * a));
+        nvgStrokeColor(vg, nvgRGBAf(tr, tg, tb, (hov ? 0.98f : 0.78f) * a));
         nvgStrokeWidth(vg, 1.5f);
         nvgLineCap(vg, NVG_ROUND);
         nvgLineJoin(vg, NVG_ROUND);
@@ -639,7 +644,7 @@ static void nvg_nc_draw_calendar_card(aurade_notifications_t *notif, NVGcontext 
     nvgBeginPath(vg);
     nvgMoveTo(vg, cx + 12.0f, cy + 40.0f);
     nvgLineTo(vg, cx + cw - 12.0f, cy + 40.0f);
-    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.08f * a));
+    nvgStrokeColor(vg, nvgRGBAf(hr, hr, hr, 0.08f * a));
     nvgStrokeWidth(vg, 1.0f);
     nvgStroke(vg);
 
@@ -650,8 +655,8 @@ static void nvg_nc_draw_calendar_card(aurade_notifications_t *notif, NVGcontext 
     for (int c = 0; c < 7; c++) {
         bool wknd = (c >= 5);
         nvg_draw_text(vg, wdays[c], 10.5f, true,
-                      wknd ? 0.80f : 1.0f, wknd ? 0.82f : 1.0f, 1.0f,
-                      (wknd ? 0.45f : 0.56f) * a,
+                      tr, tg, tb,
+                      (wknd ? 0.45f : 0.58f) * a,
                       grid_x + (c + 0.5f) * cell_w, wday_y, true, true);
     }
 
@@ -707,8 +712,8 @@ static void nvg_nc_draw_calendar_card(aurade_notifications_t *notif, NVGcontext 
             nvg_draw_text(vg, dstr, 11.5f, true, 1.0f, 1.0f, 1.0f, a, dcx, dcy, true, true);
         } else {
             bool wknd = (c >= 5);
-            float alpha = in_month ? (wknd ? 0.68f : 0.90f) : 0.24f;
-            nvg_draw_text(vg, dstr, 11.2f, false, 1.0f, 1.0f, 1.0f, alpha * a, dcx, dcy, true, true);
+            float alpha = in_month ? (wknd ? 0.68f : 0.90f) : 0.28f;
+            nvg_draw_text(vg, dstr, 11.2f, false, tr, tg, tb, alpha * a, dcx, dcy, true, true);
         }
     }
 }
@@ -733,12 +738,24 @@ static void notifications_nc_render(aurade_notifications_t *notif) {
             float h = (float)bh;
             float a = (float)(notif->nc_progress > 1.0 ? 1.0 : notif->nc_progress);
 
+            bool dark = !notif->server || notif->server->config.dark_mode;
+            float tr = dark ? 1.0f : 0.10f, tg = dark ? 1.0f : 0.11f, tb = dark ? 1.0f : 0.14f;
+            float hr = dark ? 1.0f : 0.0f;
+
             glass_element_t gnc = notif->server ? notif->server->config.glass_notification_center : (glass_element_t){ 0.84, 1.0, true };
             bool liquid = gnc.liquid_glass;
             float op_scale = (float)(gnc.opacity / 0.84);
 
-            if (liquid) {
+            if (liquid && dark) {
                 nvg_nc_draw_liquid_glass_panel(vg, 0.0f, 0.0f, w, h, 20.0f, a * op_scale);
+            } else if (!dark) {
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, 0.0f, 0.0f, w, h, 20.0f);
+                nvgFillPaint(vg, nvgLinearGradient(vg, 0.0f, 0.0f, 0.0f, h,
+                                                   nvgRGBAf(0.96f, 0.97f, 0.99f, 0.82f * a),
+                                                   nvgRGBAf(0.90f, 0.92f, 0.96f, 0.90f * a)));
+                nvgFill(vg);
+                nvg_draw_refractive_glass_rim(vg, 0.0f, 0.0f, w, h, 20.0f, 0.85f * a);
             } else {
                 nvg_draw_glass_panel(vg, 0.0f, 0.0f, w, h, 20.0f, 0.12f, 0.13f, 0.17f, (float)gnc.opacity * a);
             }
@@ -748,16 +765,16 @@ static void notifications_nc_render(aurade_notifications_t *notif) {
             }
 
             float y_off = (float)nc_content_y_off(notif);
-            nvg_draw_text(vg, "Notifications", 15.0f, true, 1.0f, 1.0f, 1.0f, 0.95f * a, 18.0f, y_off + 27.0f, false, true);
+            nvg_draw_text(vg, "Notifications", 15.0f, true, tr, tg, tb, 0.95f * a, 18.0f, y_off + 27.0f, false, true);
 
             if (notif->history_count > 0) {
                 float btn_w = 70.0f, btn_h = 24.0f;
                 float btn_x = w - btn_w - 16.0f, btn_y = y_off + 15.0f;
                 nvgBeginPath(vg);
                 nvgRoundedRect(vg, btn_x, btn_y, btn_w, btn_h, 12.0f);
-                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (notif->nc_clear_hover ? 0.24f : 0.13f) * a));
+                nvgFillColor(vg, nvgRGBAf(hr, hr, hr, (notif->nc_clear_hover ? (dark ? 0.24f : 0.14f) : (dark ? 0.13f : 0.08f)) * a));
                 nvgFill(vg);
-                nvg_draw_text(vg, "Clear All", 11.0f, true, 1.0f, 1.0f, 1.0f, 0.90f * a,
+                nvg_draw_text(vg, "Clear All", 11.0f, true, tr, tg, tb, 0.90f * a,
                               btn_x + btn_w * 0.5f, btn_y + btn_h * 0.5f, true, true);
             }
 
@@ -765,7 +782,7 @@ static void notifications_nc_render(aurade_notifications_t *notif) {
             nvgBeginPath(vg);
             nvgMoveTo(vg, 24.0f, y_off + 50.0f);
             nvgLineTo(vg, w - 24.0f, y_off + 50.0f);
-            nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f * a));
+            nvgStrokeColor(vg, nvgRGBAf(hr, hr, hr, (dark ? 0.14f : 0.10f) * a));
             nvgStrokeWidth(vg, 1.0f);
             nvgStroke(vg);
 
@@ -780,9 +797,9 @@ static void notifications_nc_render(aurade_notifications_t *notif) {
                 if (list_h >= 120.0f) {
                     nvgBeginPath(vg);
                     nvgCircle(vg, ecx, ecy - 22.0f, 22.0f);
-                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.07f * a));
+                    nvgFillColor(vg, nvgRGBAf(hr, hr, hr, 0.07f * a));
                     nvgFill(vg);
-                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.13f * a));
+                    nvgStrokeColor(vg, nvgRGBAf(hr, hr, hr, 0.13f * a));
                     nvgStrokeWidth(vg, 1.0f);
                     nvgStroke(vg);
 
@@ -792,7 +809,7 @@ static void notifications_nc_render(aurade_notifications_t *notif) {
                     nvgLineTo(vg, bx + 7.5f, by + 5.2f);
                     nvgLineTo(vg, bx - 7.5f, by + 5.2f);
                     nvgClosePath(vg);
-                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.46f * a));
+                    nvgStrokeColor(vg, nvgRGBAf(tr, tg, tb, 0.46f * a));
                     nvgStrokeWidth(vg, 1.6f);
                     nvgLineCap(vg, NVG_ROUND);
                     nvgLineJoin(vg, NVG_ROUND);
@@ -802,21 +819,25 @@ static void notifications_nc_render(aurade_notifications_t *notif) {
                     nvgArc(vg, bx, by + 7.6f, 1.7f, 0.0f, (float)M_PI, NVG_CW);
                     nvgStroke(vg);
 
-                    nvg_draw_text(vg, "No Notifications", 13.5f, true, 1.0f, 1.0f, 1.0f, 0.62f * a, ecx, ecy + 16.0f, true, true);
-                    nvg_draw_text(vg, "You're all caught up", 11.0f, false, 1.0f, 1.0f, 1.0f, 0.36f * a, ecx, ecy + 34.0f, true, true);
+                    nvg_draw_text(vg, "No Notifications", 13.5f, true, tr, tg, tb, 0.65f * a, ecx, ecy + 16.0f, true, true);
+                    nvg_draw_text(vg, "You're all caught up", 11.0f, false, tr, tg, tb, 0.42f * a, ecx, ecy + 34.0f, true, true);
                 } else {
-                    nvg_draw_text(vg, "No Notifications", 13.0f, false, 1.0f, 1.0f, 1.0f, 0.48f * a, ecx, ecy, true, true);
+                    nvg_draw_text(vg, "No Notifications", 13.0f, false, tr, tg, tb, 0.50f * a, ecx, ecy, true, true);
                 }
             } else {
                 double cur_y = 0.0;
                 for (int i = 0; i < notif->history_count; i++) {
                     notif_history_item_t *hi = &notif->history[i];
-                    double ch = hi->body[0] ? (strlen(hi->body) > 60 ? 92.0 : 80.0) : 70.0;
+                    double base_h = hi->body[0] ? (strlen(hi->body) > 60 ? 92.0 : 80.0) : 70.0;
+                    double dp = hi->dismissing ? hi->dismiss_progress : 0.0;
+                    if (dp < 0.0) dp = 0.0;
+                    if (dp > 1.0) dp = 1.0;
+                    double collapse = 1.0 - dp * dp * (3.0 - 2.0 * dp);
                     hi->card_y = cur_y;
-                    hi->card_h = ch;
-                    cur_y += ch + 10.0;
+                    hi->card_h = base_h;
+                    cur_y += (base_h + 10.0) * collapse;
                 }
-                double total_h = cur_y > 0.0 ? cur_y - 10.0 : 0.0;
+                double total_h = cur_y > 10.0 ? cur_y - 10.0 : 0.0;
                 notif->nc_max_scroll = total_h > list_h ? (total_h - list_h) : 0.0;
                 if (notif->nc_scroll_y < 0.0) notif->nc_scroll_y = 0.0;
                 if (notif->nc_scroll_y > notif->nc_max_scroll) notif->nc_scroll_y = notif->nc_max_scroll;
@@ -826,7 +847,14 @@ static void notifications_nc_render(aurade_notifications_t *notif) {
 
                 for (int i = 0; i < notif->history_count; i++) {
                     notif_history_item_t *hi = &notif->history[i];
-                    float cx = 14.0f;
+                    double dp = hi->dismissing ? hi->dismiss_progress : 0.0;
+                    if (dp < 0.0) dp = 0.0;
+                    if (dp > 1.0) dp = 1.0;
+                    float slide_x = (float)(dp * dp * (w + 24.0));
+                    float ia = a * (float)(1.0 - dp);
+                    if (ia <= 0.01f) continue;
+
+                    float cx = 14.0f + slide_x;
                     float cy = list_top + (float)(hi->card_y - notif->nc_scroll_y);
                     float cw = w - 28.0f;
                     float ch = (float)hi->card_h;
@@ -835,9 +863,11 @@ static void notifications_nc_render(aurade_notifications_t *notif) {
 
                     nvgBeginPath(vg);
                     nvgRoundedRect(vg, cx, cy, cw, ch, 14.0f);
-                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (hi->hover ? 0.14f : 0.08f) * a));
+                    nvgFillColor(vg, dark
+                        ? nvgRGBAf(1.0f, 1.0f, 1.0f, (hi->hover ? 0.14f : 0.08f) * ia)
+                        : nvgRGBAf(1.0f, 1.0f, 1.0f, (hi->hover ? 0.72f : 0.52f) * ia));
                     nvgFill(vg);
-                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.12f * a));
+                    nvgStrokeColor(vg, nvgRGBAf(hr, hr, hr, (dark ? 0.12f : 0.09f) * ia));
                     nvgStrokeWidth(vg, 1.0f);
                     nvgStroke(vg);
 
@@ -845,7 +875,7 @@ static void notifications_nc_render(aurade_notifications_t *notif) {
                     float icon_cy = cy + 16.0f;
                     int img = hi->icon_surface ? nvg_icon_image_from_aura(vg, hi->icon_surface) : 0;
                     if (img > 0) {
-                        NVGpaint ip = nvgImagePattern(vg, icon_cx - 9.0f, icon_cy - 9.0f, 18.0f, 18.0f, 0.0f, img, a);
+                        NVGpaint ip = nvgImagePattern(vg, icon_cx - 9.0f, icon_cy - 9.0f, 18.0f, 18.0f, 0.0f, img, ia);
                         nvgBeginPath(vg);
                         nvgRoundedRect(vg, icon_cx - 9.0f, icon_cy - 9.0f, 18.0f, 18.0f, 4.0f);
                         nvgFillPaint(vg, ip);
@@ -853,39 +883,42 @@ static void notifications_nc_render(aurade_notifications_t *notif) {
                     } else {
                         nvgBeginPath(vg);
                         nvgCircle(vg, icon_cx, icon_cy, 8.0f);
-                        nvgFillColor(vg, nvgRGBAf(0.35f, 0.65f, 1.0f, 0.85f * a));
+                        nvgFillColor(vg, nvgRGBAf(0.35f, 0.65f, 1.0f, 0.85f * ia));
                         nvgFill(vg);
                     }
 
-                    nvg_draw_text_clamped(vg, hi->app_name, 10.5f, true, 1.0f, 1.0f, 1.0f, 0.65f * a,
-                                          cx + 34.0f, icon_cy, cw - 92.0f);
+                    bool show_close = (hi->hover || hi->close_hover) && !hi->dismissing;
+                    nvg_draw_text_clamped(vg, hi->app_name, 10.5f, true, tr, tg, tb, 0.65f * ia,
+                                          cx + 34.0f, icon_cy, cw - (show_close ? 108.0f : 86.0f));
                     if (hi->time_str[0]) {
-                        nvg_draw_text(vg, hi->time_str, 10.0f, false, 1.0f, 1.0f, 1.0f, 0.45f * a,
-                                      cx + cw - 34.0f, icon_cy, true, true);
+                        float tw = nvg_text_width(vg, hi->time_str, 10.0f, false);
+                        float right_x = cx + cw - (show_close ? 32.0f : 14.0f);
+                        nvg_draw_text(vg, hi->time_str, 10.0f, false, tr, tg, tb, 0.48f * ia,
+                                      right_x - tw, icon_cy, false, true);
                     }
 
-                    if (hi->hover || hi->close_hover) {
+                    if (show_close) {
                         float bx = cx + cw - 16.0f;
                         float by = icon_cy;
                         nvgBeginPath(vg);
                         nvgCircle(vg, bx, by, 8.5f);
-                        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (hi->close_hover ? 0.28f : 0.14f) * a));
+                        nvgFillColor(vg, nvgRGBAf(hr, hr, hr, (hi->close_hover ? (dark ? 0.28f : 0.16f) : (dark ? 0.14f : 0.08f)) * ia));
                         nvgFill(vg);
                         nvgBeginPath(vg);
                         nvgMoveTo(vg, bx - 3.0f, by - 3.0f);
                         nvgLineTo(vg, bx + 3.0f, by + 3.0f);
                         nvgMoveTo(vg, bx + 3.0f, by - 3.0f);
                         nvgLineTo(vg, bx - 3.0f, by + 3.0f);
-                        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.90f * a));
+                        nvgStrokeColor(vg, nvgRGBAf(tr, tg, tb, 0.90f * ia));
                         nvgStrokeWidth(vg, 1.3f);
                         nvgStroke(vg);
                     }
 
                     nvg_draw_text_clamped(vg, hi->summary[0] ? hi->summary : hi->app_name,
-                                          11.5f, true, 1.0f, 1.0f, 1.0f, 0.96f * a,
+                                          11.5f, true, tr, tg, tb, 0.96f * ia,
                                           cx + 16.0f, cy + 36.0f, cw - 32.0f);
                     if (hi->body[0]) {
-                        nvg_draw_wrapped_text(vg, hi->body, 10.5f, 1.0f, 1.0f, 1.0f, 0.78f * a,
+                        nvg_draw_wrapped_text(vg, hi->body, 10.5f, tr, tg, tb, 0.78f * ia,
                                               cx + 16.0f, cy + 48.0f, cw - 32.0f, 2);
                     }
                 }
@@ -1296,6 +1329,9 @@ bool notifications_is_animating(const aurade_notifications_t *notif) {
     if (!notif) return false;
     if (notif->dnd_pulse_active) return true;
     if (fabs(notif->nc_progress - notif->nc_target) > 0.002) return true;
+    for (int i = 0; i < notif->history_count; i++) {
+        if (notif->history[i].dismissing) return true;
+    }
     if (notif->count <= 0) return false;
     for (int i = 0; i < notif->count; i++) {
         const notification_item_t *item = &notif->items[i];
@@ -1371,6 +1407,43 @@ void notifications_tick(aurade_notifications_t *notif, double dt) {
         if ((prev <= 0.05 && notif->nc_progress > 0.05) || notif->nc_progress == notif->nc_target || notif->nc_progress > 0.002) {
             notifications_nc_render(notif);
         }
+        if (notif->server) schedule_all_outputs(notif->server);
+    }
+
+    bool nc_hist_anim = false;
+    for (int i = 0; i < notif->history_count; ) {
+        notif_history_item_t *hi = &notif->history[i];
+        if (!hi->dismissing) {
+            i++;
+            continue;
+        }
+        nc_hist_anim = true;
+        if (hi->dismiss_delay > 0.0) {
+            hi->dismiss_delay -= dt;
+            if (hi->dismiss_delay < 0.0) hi->dismiss_delay = 0.0;
+            i++;
+            continue;
+        }
+        hi->dismiss_progress += dt * 4.2;
+        if (hi->dismiss_progress >= 1.0) {
+            if (hi->icon_surface) {
+                aura_image_unref(hi->icon_surface);
+                hi->icon_surface = NULL;
+            }
+            for (int j = i; j < notif->history_count - 1; j++) {
+                notif->history[j] = notif->history[j + 1];
+            }
+            notif->history_count--;
+            if (notif->history_count == 0) {
+                notif->nc_scroll_y = 0.0;
+                notif->nc_clear_hover = false;
+            }
+        } else {
+            i++;
+        }
+    }
+    if (nc_hist_anim) {
+        notifications_nc_render(notif);
         if (notif->server) schedule_all_outputs(notif->server);
     }
 
@@ -1522,7 +1595,11 @@ void notifications_render(aurade_notifications_t *notif) {
                     }
                 }
 
-                nvg_draw_drop_shadow(vg, cx, cy, cw, ch, nr, 14.0f, 0.45f * a);
+                bool dark = !notif->server || notif->server->config.dark_mode;
+                float tr = dark ? 1.0f : 0.10f, tg = dark ? 1.0f : 0.11f, tb = dark ? 1.0f : 0.14f;
+                float hr = dark ? 1.0f : 0.0f;
+
+                nvg_draw_drop_shadow(vg, cx, cy, cw, ch, nr, 14.0f, (dark ? 0.45f : 0.22f) * a);
                 if (sr_n && (sr_n->has_bg || sr_n->has_bg_grad)) {
                     nvgBeginPath(vg);
                     nvgRoundedRect(vg, cx, cy, cw, ch, nr);
@@ -1540,6 +1617,14 @@ void notifications_render(aurade_notifications_t *notif) {
                     nvgStrokeColor(vg, nvgRGBAf(bc.r, bc.g, bc.b, bc.a * a));
                     nvgStrokeWidth(vg, sr_n->has_border_width ? sr_n->border_width : 1.0f);
                     nvgStroke(vg);
+                } else if (!dark) {
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, cx, cy, cw, ch, nr);
+                    nvgFillPaint(vg, nvgLinearGradient(vg, cx, cy, cx, cy + ch,
+                                                       nvgRGBAf(0.96f, 0.97f, 0.99f, (float)gn.opacity * a),
+                                                       nvgRGBAf(0.90f, 0.92f, 0.96f, fminf(1.0f, (float)gn.opacity + 0.06f) * a)));
+                    nvgFill(vg);
+                    nvg_draw_refractive_glass_rim(vg, cx, cy, cw, ch, nr, 0.85f * a);
                 } else {
                     nvg_draw_glass_panel(vg, cx, cy, cw, ch, nr, 0.12f, 0.13f, 0.17f, (float)gn.opacity * a);
                 }
@@ -1569,7 +1654,8 @@ void notifications_render(aurade_notifications_t *notif) {
                     nvgRoundedRect(vg, avatar_cx - avatar_sz * 0.5f,
                                    avatar_cy - avatar_sz * 0.5f,
                                    avatar_sz, avatar_sz, 10.0f);
-                    nvgFillColor(vg, nvgRGBAf(0.22f, 0.24f, 0.32f, 0.95f * a));
+                    nvgFillColor(vg, dark ? nvgRGBAf(0.22f, 0.24f, 0.32f, 0.95f * a)
+                                          : nvgRGBAf(0.18f, 0.22f, 0.30f, 0.88f * a));
                     nvgFill(vg);
                     char initial[2] = { item->summary[0] ? item->summary[0] : (item->app_name[0] ? item->app_name[0] : 'N'), '\0' };
                     nvg_draw_text(vg, initial, 16.0f, true, 1.0f, 1.0f, 1.0f, 0.95f * a, avatar_cx, avatar_cy, true, true);
@@ -1581,7 +1667,9 @@ void notifications_render(aurade_notifications_t *notif) {
                 // 3) Message body (up to 3 wrapped lines with preserved line breaks)
                 float text_x = cx + text_x_rel;
                 float top_row_cy = cy + pad + 5.5f;
-                nvg_draw_text_clamped(vg, item->app_name, 11.0f, false, 0.72f, 0.76f, 0.84f, 0.85f * a,
+                nvg_draw_text_clamped(vg, item->app_name, 11.0f, false,
+                                      dark ? 0.72f : tr, dark ? 0.76f : tg, dark ? 0.84f : tb,
+                                      (dark ? 0.85f : 0.62f) * a,
                                       text_x, top_row_cy, text_w - 22.0f);
 
                 float close_x = cx + cw - pad - 4.0f;
@@ -1589,7 +1677,7 @@ void notifications_render(aurade_notifications_t *notif) {
                 if (item->close_hover) {
                     nvgBeginPath(vg);
                     nvgCircle(vg, close_x, close_y, 9.0f);
-                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.22f * a));
+                    nvgFillColor(vg, nvgRGBAf(hr, hr, hr, (dark ? 0.22f : 0.12f) * a));
                     nvgFill(vg);
                 }
                 nvgBeginPath(vg);
@@ -1597,16 +1685,18 @@ void notifications_render(aurade_notifications_t *notif) {
                 nvgLineTo(vg, close_x + 3.2f, close_y + 3.2f);
                 nvgMoveTo(vg, close_x + 3.2f, close_y - 3.2f);
                 nvgLineTo(vg, close_x - 3.2f, close_y + 3.2f);
-                nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, (item->close_hover ? 1.0f : 0.65f) * a));
+                nvgStrokeColor(vg, nvgRGBAf(tr, tg, tb, (item->close_hover ? 1.0f : 0.65f) * a));
                 nvgStrokeWidth(vg, 1.4f);
                 nvgLineCap(vg, NVG_ROUND);
                 nvgStroke(vg);
 
                 nvg_draw_text_clamped(vg, item->summary[0] ? item->summary : item->app_name,
-                                      13.2f, true, 1.0f, 1.0f, 1.0f, 0.98f * a,
+                                      13.2f, true, tr, tg, tb, 0.98f * a,
                                       text_x, cy + 36.0f, text_w);
                 if (item->body[0] != '\0') {
-                    nvg_draw_wrapped_text(vg, item->body, 11.8f, 0.88f, 0.90f, 0.94f, 0.90f * a,
+                    nvg_draw_wrapped_text(vg, item->body, 11.8f,
+                                          dark ? 0.88f : tr, dark ? 0.90f : tg, dark ? 0.94f : tb,
+                                          (dark ? 0.90f : 0.80f) * a,
                                           text_x, cy + 47.0f, text_w, 3);
                 }
 
@@ -1838,13 +1928,14 @@ static bool nc_handle_click(aurade_notifications_t *notif, double mouse_x, doubl
         double btn_x = pw - btn_w - 16.0, btn_y = y_off + 15.0;
         if (lx >= btn_x && lx <= btn_x + btn_w && ly >= btn_y && ly <= btn_y + btn_h) {
             for (int i = 0; i < notif->history_count; i++) {
-                if (notif->history[i].icon_surface) {
-                    aura_image_unref(notif->history[i].icon_surface);
-                    notif->history[i].icon_surface = NULL;
+                if (!notif->history[i].dismissing) {
+                    notif->history[i].dismissing = true;
+                    notif->history[i].dismiss_progress = 0.0;
+                    notif->history[i].dismiss_delay = (double)(i < 8 ? i : 8) * 0.035;
+                    notif->history[i].hover = false;
+                    notif->history[i].close_hover = false;
                 }
             }
-            notif->history_count = 0;
-            notif->nc_scroll_y = 0.0;
             notif->nc_clear_hover = false;
             notifications_nc_render(notif);
             if (notif->server) schedule_all_outputs(notif->server);
@@ -1866,16 +1957,15 @@ static bool nc_handle_click(aurade_notifications_t *notif, double mouse_x, doubl
                 double bx = cx + cw - 16.0;
                 double by = cy + 16.0;
                 if (hypot(lx - bx, ly - by) <= 14.0) {
-                    if (hi->icon_surface) {
-                        aura_image_unref(hi->icon_surface);
-                        hi->icon_surface = NULL;
+                    if (!hi->dismissing) {
+                        hi->dismissing = true;
+                        hi->dismiss_progress = 0.0;
+                        hi->dismiss_delay = 0.0;
+                        hi->hover = false;
+                        hi->close_hover = false;
+                        notifications_nc_render(notif);
+                        if (notif->server) schedule_all_outputs(notif->server);
                     }
-                    for (int j = i; j < notif->history_count - 1; j++) {
-                        notif->history[j] = notif->history[j + 1];
-                    }
-                    notif->history_count--;
-                    notifications_nc_render(notif);
-                    if (notif->server) schedule_all_outputs(notif->server);
                     return true;
                 } else {
                     char app_copy[64];

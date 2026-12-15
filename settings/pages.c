@@ -7,6 +7,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <gio/gdesktopappinfo.h>
+#include <json-c/json.h>
 
 const action_item_t GESTURE_ACTIONS[] = {
     { ACTION_MISSION_CONTROL, "mission_control", "Mission Control" },
@@ -3841,10 +3842,7 @@ GtkWidget *build_page_display(void) {
 // PAGE: WORKSPACES
 // -------------------------------------------------------------
 
-static GtkWidget *g_ws_cards_box = NULL;
 static GtkWidget *g_ws_spin = NULL;
-
-static void refresh_workspace_cards(void);
 
 static void on_ws_spin_changed(GtkSpinButton *spin, gpointer user_data) {
     (void)user_data;
@@ -3853,98 +3851,7 @@ static void on_ws_spin_changed(GtkSpinButton *spin, gpointer user_data) {
     if (count > 16) count = 16;
     if (count != g_config.num_workspaces) {
         g_config.num_workspaces = count;
-        refresh_workspace_cards();
         settings_schedule_save();
-    }
-}
-
-static void on_delete_space_clicked(GtkButton *btn, gpointer user_data) {
-    (void)btn; (void)user_data;
-    if (g_config.num_workspaces > 1) {
-        g_config.num_workspaces--;
-        if (g_ws_spin) gtk_spin_button_set_value(GTK_SPIN_BUTTON(g_ws_spin), g_config.num_workspaces);
-        refresh_workspace_cards();
-        settings_schedule_save();
-    }
-}
-
-static void on_add_space_clicked(GtkButton *btn, gpointer user_data) {
-    (void)btn; (void)user_data;
-    if (g_config.num_workspaces < 16) {
-        g_config.num_workspaces++;
-        if (g_ws_spin) gtk_spin_button_set_value(GTK_SPIN_BUTTON(g_ws_spin), g_config.num_workspaces);
-        refresh_workspace_cards();
-        settings_schedule_save();
-    }
-}
-
-static void refresh_workspace_cards(void) {
-    if (!g_ws_cards_box) return;
-    GtkWidget *child;
-    while ((child = gtk_widget_get_first_child(g_ws_cards_box)) != NULL) {
-        gtk_box_remove(GTK_BOX(g_ws_cards_box), child);
-    }
-
-    int count = g_config.num_workspaces;
-    if (count < 1) count = 1;
-    if (count > 16) count = 16;
-
-    for (int i = 1; i <= count; i++) {
-        GtkWidget *c = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-        gtk_widget_add_css_class(c, "workspace-card");
-        gtk_widget_set_size_request(c, 130, 110);
-
-        GtkWidget *top_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-        GtkWidget *icon = gtk_image_new_from_icon_name("video-display-symbolic");
-        gtk_box_append(GTK_BOX(top_row), icon);
-
-        char title_buf[32];
-        snprintf(title_buf, sizeof(title_buf), "Space %d", i);
-        GtkWidget *lbl_title = gtk_label_new(title_buf);
-        gtk_label_set_xalign(GTK_LABEL(lbl_title), 0.0f);
-        gtk_widget_add_css_class(lbl_title, "title");
-        gtk_widget_set_hexpand(lbl_title, TRUE);
-        gtk_box_append(GTK_BOX(top_row), lbl_title);
-        gtk_box_append(GTK_BOX(c), top_row);
-
-        GtkWidget *sub = gtk_label_new(i == 1 ? "Primary Desktop" : "Virtual Desktop");
-        gtk_label_set_xalign(GTK_LABEL(sub), 0.0f);
-        gtk_widget_add_css_class(sub, "subtitle");
-        gtk_box_append(GTK_BOX(c), sub);
-
-        GtkWidget *bottom_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-        gtk_widget_set_vexpand(bottom_box, TRUE);
-        gtk_widget_set_valign(bottom_box, GTK_ALIGN_END);
-
-        if (count > 1) {
-            GtkWidget *btn_del = gtk_button_new_with_label("Delete");
-            gtk_widget_add_css_class(btn_del, "btn-destructive");
-            g_signal_connect(btn_del, "clicked", G_CALLBACK(on_delete_space_clicked), NULL);
-            gtk_box_append(GTK_BOX(bottom_box), btn_del);
-        } else {
-            GtkWidget *lbl_min = gtk_label_new("Primary");
-            gtk_widget_add_css_class(lbl_min, "subtitle");
-            gtk_box_append(GTK_BOX(bottom_box), lbl_min);
-        }
-        gtk_box_append(GTK_BOX(c), bottom_box);
-
-        gtk_box_append(GTK_BOX(g_ws_cards_box), c);
-    }
-
-    if (count < 16) {
-        GtkWidget *c_add = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-        gtk_widget_add_css_class(c_add, "workspace-card-add");
-        gtk_widget_set_size_request(c_add, 120, 110);
-        gtk_widget_set_valign(c_add, GTK_ALIGN_CENTER);
-
-        GtkWidget *btn_plus = gtk_button_new_with_label("+ Add Space");
-        gtk_widget_add_css_class(btn_plus, "btn-primary");
-        gtk_widget_set_valign(btn_plus, GTK_ALIGN_CENTER);
-        gtk_widget_set_vexpand(btn_plus, TRUE);
-        g_signal_connect(btn_plus, "clicked", G_CALLBACK(on_add_space_clicked), NULL);
-        gtk_box_append(GTK_BOX(c_add), btn_plus);
-
-        gtk_box_append(GTK_BOX(g_ws_cards_box), c_add);
     }
 }
 
@@ -3973,25 +3880,6 @@ GtkWidget *build_page_workspaces(void) {
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(g_ws_spin), cur_ws);
     g_signal_connect(g_ws_spin, "value-changed", G_CALLBACK(on_ws_spin_changed), NULL);
     ui_add_row(c_cnt, "Number of Spaces", "Choose between 1 and 16 virtual desktops", g_ws_spin, "view-grid-symbolic", "badge-workspaces");
-
-    // Spaces Overview Card
-    GtkWidget *c_visual = ui_card(page, "SPACES OVERVIEW");
-    GtkWidget *scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
-    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroll), FALSE);
-    gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroll), 100);
-    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 140);
-
-    g_ws_cards_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-    gtk_widget_set_margin_top(g_ws_cards_box, 8);
-    gtk_widget_set_margin_bottom(g_ws_cards_box, 12);
-    gtk_widget_set_margin_start(g_ws_cards_box, 4);
-    gtk_widget_set_margin_end(g_ws_cards_box, 4);
-
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), g_ws_cards_box);
-    gtk_box_append(GTK_BOX(c_visual), scroll);
-
-    refresh_workspace_cards();
 
     // Window Tiling Card
     GtkWidget *c_tile = ui_card(page, "WINDOW TILING (HYPRLAND STYLE)");
@@ -4560,6 +4448,62 @@ static void on_launchpad_style_changed(int idx, gpointer user_data) {
              (idx == 1) ? "fullscreen" : "window");
 }
 
+static int lp_count_hidden_apps(void) {
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) return 0;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/.config/aurade/launchpad_layout.json", home);
+    struct json_object *root = json_object_from_file(path);
+    if (!root || !json_object_is_type(root, json_type_array)) {
+        if (root) json_object_put(root);
+        return 0;
+    }
+    int hidden = 0;
+    int len = json_object_array_length(root);
+    for (int i = 0; i < len; i++) {
+        struct json_object *obj = json_object_array_get_idx(root, i);
+        struct json_object *vt = NULL;
+        if (obj && json_object_is_type(obj, json_type_object) &&
+            json_object_object_get_ex(obj, "type", &vt) &&
+            json_object_get_string(vt) &&
+            strcmp(json_object_get_string(vt), "hidden") == 0) {
+            hidden++;
+        }
+    }
+    json_object_put(root);
+    return hidden;
+}
+
+static void on_restore_hidden_launchpad_clicked(GtkButton *btn, gpointer user_data) {
+    (void)user_data;
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) return;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/.config/aurade/launchpad_layout.json", home);
+    struct json_object *root = json_object_from_file(path);
+    if (root && json_object_is_type(root, json_type_array)) {
+        struct json_object *kept = json_object_new_array();
+        int len = json_object_array_length(root);
+        for (int i = 0; i < len; i++) {
+            struct json_object *obj = json_object_array_get_idx(root, i);
+            struct json_object *vt = NULL;
+            if (obj && json_object_is_type(obj, json_type_object) &&
+                json_object_object_get_ex(obj, "type", &vt) &&
+                json_object_get_string(vt) &&
+                strcmp(json_object_get_string(vt), "hidden") == 0) {
+                continue;
+            }
+            json_object_array_add(kept, json_object_get(obj));
+        }
+        json_object_to_file_ext(path, kept, JSON_C_TO_STRING_PRETTY);
+        json_object_put(kept);
+    }
+    if (root) json_object_put(root);
+
+    gtk_button_set_label(btn, "Restored ✓");
+    gtk_widget_set_sensitive(GTK_WIDGET(btn), FALSE);
+}
+
 static void on_blur_radius_changed(double val, gpointer user_data) { (void)user_data; g_config.blur_radius = (int)lround(val); }
 static void on_blur_passes_changed(double val, gpointer user_data) { (void)user_data; g_config.blur_passes = (int)lround(val); }
 static void on_blur_saturation_changed(double val, gpointer user_data) { (void)user_data; g_config.blur_saturation = val; }
@@ -4856,6 +4800,20 @@ GtkWidget *build_page_appearance(void) {
     int lp_idx = (strcmp(g_config.launchpad_style, "fullscreen") == 0) ? 1 : 0;
     GtkWidget *dd_lp = ui_dropdown(LP_STYLES, 2, lp_idx, on_launchpad_style_changed, NULL);
     ui_add_row(c_lp, "Launchpad Theme", "Choose between a floating glass window or classic fullscreen app launcher", dd_lp, "view-app-grid-symbolic", "badge-appearance");
+
+    int hidden_cnt = lp_count_hidden_apps();
+    char hidden_sub[128];
+    if (hidden_cnt > 0) {
+        snprintf(hidden_sub, sizeof(hidden_sub), "%d hidden app%s — restore all back to Launchpad",
+                 hidden_cnt, hidden_cnt == 1 ? "" : "s");
+    } else {
+        snprintf(hidden_sub, sizeof(hidden_sub), "No hidden apps right now");
+    }
+    GtkWidget *btn_restore_lp = gtk_button_new_with_label("Restore All");
+    gtk_widget_set_valign(btn_restore_lp, GTK_ALIGN_CENTER);
+    gtk_widget_set_sensitive(btn_restore_lp, hidden_cnt > 0);
+    g_signal_connect(btn_restore_lp, "clicked", G_CALLBACK(on_restore_hidden_launchpad_clicked), NULL);
+    ui_add_row(c_lp, "Hidden Icons", hidden_sub, btn_restore_lp, "view-refresh-symbolic", "badge-appearance");
 
     return page;
 }
@@ -5819,18 +5777,6 @@ static void on_pwr_low_res_auto_toggled(bool active, gpointer user_data) {
     g_config.low_resources_auto_battery = active;
 }
 
-static void on_pwr_charge_limit_changed(int idx, gpointer user_data) {
-    const char *bat_dir = (const char *)user_data;
-    static const int limits[4] = { 60, 80, 90, 100 };
-    if (!bat_dir || idx < 0 || idx > 3) return;
-    char cmd[512];
-    snprintf(cmd, sizeof(cmd),
-             "sh -c 'echo %d > \"%s/charge_control_end_threshold\" 2>/dev/null || "
-             "pkexec sh -c \"echo %d > %s/charge_control_end_threshold\"'",
-             limits[idx], bat_dir, limits[idx], bat_dir);
-    run_cmd_async(cmd);
-}
-
 static void on_pwr_dim_changed(int idx, gpointer user_data) {
     (void)user_data;
     static const int vals[6] = { 0, 2, 5, 10, 15, 30 };
@@ -6053,20 +5999,6 @@ GtkWidget *build_page_power(void) {
 
     // 3. Power Management Card
     GtkWidget *c_mgmt = ui_card(page, "POWER & BATTERY MANAGEMENT");
-
-    if (has_bat) {
-        long cur_lim = pwr_read_sysfs_long(bat_dir, "charge_control_end_threshold");
-        if (cur_lim > 0 && cur_lim <= 100) {
-            static const char *const LIMITS[] = { "60% (Max Longevity)", "80% (Balanced)", "90% (High)", "100% (Full)", NULL };
-            int sel_lim = 3;
-            if (cur_lim <= 65) sel_lim = 0;
-            else if (cur_lim <= 85) sel_lim = 1;
-            else if (cur_lim <= 95) sel_lim = 2;
-            char *dir_copy = g_strdup(bat_dir);
-            GtkWidget *dd_lim = ui_dropdown(LIMITS, 4, sel_lim, on_pwr_charge_limit_changed, dir_copy);
-            ui_add_row(c_mgmt, "Battery Charge Limit", "Stop charging at threshold to preserve battery lifespan", dd_lim, "battery-full-charged-symbolic", "badge-sound");
-        }
-    }
 
     static const char *const DIM_LABELS[] = { "Never", "2 minutes", "5 minutes", "10 minutes", "15 minutes", "30 minutes", NULL };
     static const int DIM_VALS[6] = { 0, 2, 5, 10, 15, 30 };
