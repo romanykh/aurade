@@ -398,10 +398,22 @@ static cc_layout_t cc_layout_for_page(const aurade_control_center_t *cc, cc_page
             double bsz = fmin(42.0, L.wifi_row.h - 18.0);
             L.wifi_badge = (cc_rect_t){L.wifi_row.x + 12.0, L.wifi_row.y + (L.wifi_row.h - bsz) * 0.5, bsz, bsz};
         }
-        L.bt_row = cc_css_grid_rect(st, "cc-bluetooth", 1, 1, 2, 1, pad, gap, cell_w, row_h, &max_b);
-        L.bt_badge = L.bt_row;
-        L.hotspot_row = cc_css_grid_rect(st, "cc-hotspot", 2, 1, 2, 1, pad, gap, cell_w, row_h, &max_b);
-        L.hotspot_badge = L.hotspot_row;
+        L.bt_row = cc_css_grid_rect(st, "cc-bluetooth", 1, 2, 2, 1, pad, gap, cell_w, row_h, &max_b);
+        if (L.bt_row.w > L.bt_row.h * 1.25) {
+            double bsz = fmin(42.0, L.bt_row.h - 18.0);
+            L.bt_badge = (cc_rect_t){L.bt_row.x + 12.0, L.bt_row.y + (L.bt_row.h - bsz) * 0.5, bsz, bsz};
+        } else {
+            L.bt_badge = L.bt_row;
+        }
+        // Hotspot hidden by default in Tahoe layout; can still be enabled via CSS grid-column/grid-row
+        const style_rule_t *sr_hs = st ? styles_get(st, "cc-hotspot", STYLE_STATE_NORMAL) : NULL;
+        if (sr_hs && (sr_hs->has_grid_col || sr_hs->has_grid_row) && !(sr_hs->has_display && sr_hs->display_none)) {
+            L.hotspot_row = cc_css_grid_rect(st, "cc-hotspot", 2, 1, 2, 1, pad, gap, cell_w, row_h, &max_b);
+            L.hotspot_badge = L.hotspot_row;
+        } else {
+            L.hotspot_row = (cc_rect_t){0, 0, 0, 0};
+            L.hotspot_badge = L.hotspot_row;
+        }
         L.airdrop_row = L.hotspot_row;
         L.airdrop_badge = L.hotspot_badge;
 
@@ -2508,7 +2520,7 @@ static void cc_apply_transform(aurade_control_center_t *cc, double p) {
             const aurade_styles_t *st = cc->server ? cc->server->styles : NULL;
             struct { cc_rect_t r; const char *sel; float def_rad; } tiles[13] = {
                 { L.wifi_row,          "cc-wifi",       (float)(L.wifi_row.h * 0.5) },
-                { L.bt_row,            "cc-bluetooth",  (float)(L.bt_row.w * 0.5) },
+                { L.bt_row,            "cc-bluetooth",  (float)(fmin(L.bt_row.w, L.bt_row.h) * 0.5) },
                 { L.hotspot_row,       "cc-hotspot",    (float)(L.hotspot_row.w * 0.5) },
                 { L.np,                "cc-media",      26.0f },
                 { L.focus,             "cc-dnd",        (float)(L.focus.h * 0.5) },
@@ -3161,15 +3173,32 @@ static void nvg_cc_draw_grid_main(NVGcontext *vg, const cc_layout_t *L, const cc
         nvg_draw_text_clamped(vg, cc_wifi_status(cc), 11.0f, false, fg_r, fg_g, fg_b, 0.72f, tx, bcy + 9.0f, mw);
     }
 
-    // 2. Bluetooth Circle
+    // 2. Bluetooth Pill (2x1 like Wi-Fi) or Circle (1x1 if customized via CSS)
     if (L->bt_row.w > 0) {
         const style_rule_t *sr = st ? styles_get(st, "cc-bluetooth", STYLE_STATE_NORMAL) : NULL;
         bool on = cc->bluetooth_enabled && cc->bluetooth_available;
         bool hov = (cc->hover == CC_MODULE_BLUETOOTH || cc->hover == CC_MODULE_BLUETOOTH_TOGGLE);
         bool prs = (cc->pressed == CC_MODULE_BLUETOOTH || cc->pressed == CC_MODULE_BLUETOOTH_TOGGLE);
-        nvg_cc_tahoe_glass_shape(vg, L->bt_row, (float)(L->bt_row.w * 0.5), sr, sr_card, t, hov, prs, on);
-        nvg_cc_icon(vg, CC_ICON_BLUETOOTH, (float)(L->bt_row.x + L->bt_row.w * 0.5),
-                    (float)(L->bt_row.y + L->bt_row.h * 0.5), 24.0f, on ? t->accent : cc_rgba(fg_r, fg_g, fg_b, 0.92));
+        if (L->bt_row.w > L->bt_row.h * 1.25) {
+            nvg_cc_tahoe_glass_shape(vg, L->bt_row, (float)(L->bt_row.h * 0.5), sr, sr_card, t, hov, prs, false);
+            float bcx = (float)(L->bt_badge.x + L->bt_badge.w * 0.5);
+            float bcy = (float)(L->bt_badge.y + L->bt_badge.h * 0.5);
+            float br = (float)(L->bt_badge.w * 0.5);
+            nvgBeginPath(vg);
+            nvgCircle(vg, bcx, bcy, br);
+            nvgFillColor(vg, on ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.96f) : badge_off);
+            nvgFill(vg);
+            cc_color_t ic = on ? t->accent : cc_rgba(fg_r, fg_g, fg_b, 0.85);
+            nvg_cc_icon(vg, CC_ICON_BLUETOOTH, bcx, bcy, 19.0f, ic);
+            float tx = (float)(L->bt_badge.x + L->bt_badge.w + 10.0);
+            float mw = (float)(L->bt_row.x + L->bt_row.w - tx - 14.0);
+            nvg_draw_text_clamped(vg, "Bluetooth", 13.0f, true, fg_r, fg_g, fg_b, 0.96f, tx, bcy - 8.0f, mw);
+            nvg_draw_text_clamped(vg, cc_bluetooth_status(cc), 11.0f, false, fg_r, fg_g, fg_b, 0.72f, tx, bcy + 9.0f, mw);
+        } else {
+            nvg_cc_tahoe_glass_shape(vg, L->bt_row, (float)(L->bt_row.w * 0.5), sr, sr_card, t, hov, prs, on);
+            nvg_cc_icon(vg, CC_ICON_BLUETOOTH, (float)(L->bt_row.x + L->bt_row.w * 0.5),
+                        (float)(L->bt_row.y + L->bt_row.h * 0.5), 24.0f, on ? t->accent : cc_rgba(fg_r, fg_g, fg_b, 0.92));
+        }
     }
 
     // 3. Hotspot Circle
@@ -3316,9 +3345,79 @@ static void nvg_cc_draw_grid_main(NVGcontext *vg, const cc_layout_t *L, const cc
         float cx = (float)(L->footer_battery.x + L->footer_battery.w * 0.5);
         float cy = (float)(L->footer_battery.y + L->footer_battery.h * 0.5);
         int pct = cc->battery_available ? cc->battery_percent : 100;
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+
+        // Horizontal battery icon with live charge level and percentage inside
+        float bw = 34.0f, bh = 18.0f, br = 4.5f;
+        float bx = cx - bw * 0.5f - 1.5f;
+        float by = cy - bh * 0.5f;
+
+        // Outer translucent battery shell
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, bx, by, bw, bh, br);
+        nvgFillColor(vg, t->dark ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.16f) : nvgRGBAf(0.0f, 0.0f, 0.0f, 0.12f));
+        nvgFill(vg);
+
+        // Positive terminal nub on the right
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, bx + bw + 1.5f, cy - 3.5f, 2.5f, 7.0f, 1.2f);
+        nvgFillColor(vg, nvgRGBAf(fg_r, fg_g, fg_b, 0.55f));
+        nvgFill(vg);
+
+        // Proportional charge fill clipped cleanly inside the battery body
+        float fill_w = (bw - 2.0f) * ((float)pct / 100.0f);
+        if (fill_w > 1.0f) {
+            NVGcolor fill_c;
+            if (cc->battery_charging) {
+                fill_c = nvgRGBAf(0.22f, 0.84f, 0.44f, 0.92f);
+            } else if (pct <= 20) {
+                fill_c = nvgRGBAf(0.95f, 0.28f, 0.26f, 0.92f);
+            } else {
+                fill_c = t->dark ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.88f) : nvgRGBAf(0.14f, 0.16f, 0.20f, 0.85f);
+            }
+            nvgSave(vg);
+            nvgIntersectScissor(vg, bx + 1.0f, by + 1.0f, fill_w, bh - 2.0f);
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, bx + 1.0f, by + 1.0f, bw - 2.0f, bh - 2.0f, br - 1.0f);
+            nvgFillColor(vg, fill_c);
+            nvgFill(vg);
+            nvgRestore(vg);
+        }
+
+        // Crisp battery outline
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, bx + 0.5f, by + 0.5f, bw - 1.0f, bh - 1.0f, br);
+        nvgStrokeColor(vg, nvgRGBAf(fg_r, fg_g, fg_b, 0.55f));
+        nvgStrokeWidth(vg, 1.1f);
+        nvgStroke(vg);
+
+        // Percentage number centered right inside the battery icon with two-pass split contrast
+        // (dark ink over the bright charge fill, crisp bright ink over the unfilled glass)
         char btxt[16];
-        snprintf(btxt, sizeof(btxt), "%d%%", pct);
-        nvg_draw_text(vg, btxt, 13.0f, true, fg_r, fg_g, fg_b, 0.95f, cx, cy, true, true);
+        snprintf(btxt, sizeof(btxt), "%d", pct);
+        float tx_c = bx + bw * 0.5f;
+        float ty_c = cy + 0.3f;
+        float fill_text_r = (t->dark || cc->battery_charging || pct <= 20) ? 0.06f : 1.0f;
+        float fill_text_g = (t->dark || cc->battery_charging || pct <= 20) ? 0.08f : 1.0f;
+        float fill_text_b = (t->dark || cc->battery_charging || pct <= 20) ? 0.11f : 1.0f;
+        if (pct <= 20 && !cc->battery_charging) {
+            fill_text_r = fill_text_g = fill_text_b = 1.0f;
+        }
+
+        if (fill_w > 0.5f) {
+            nvgSave(vg);
+            nvgIntersectScissor(vg, bx + 1.0f, by, fill_w, bh);
+            nvg_draw_text(vg, btxt, 11.0f, true, fill_text_r, fill_text_g, fill_text_b, 0.98f, tx_c, ty_c, true, true);
+            nvgRestore(vg);
+        }
+        float rem_w = (bw - 2.0f) - fill_w;
+        if (rem_w > 0.5f) {
+            nvgSave(vg);
+            nvgIntersectScissor(vg, bx + 1.0f + fill_w, by, rem_w, bh);
+            nvg_draw_text(vg, btxt, 11.0f, true, fg_r, fg_g, fg_b, 0.98f, tx_c, ty_c, true, true);
+            nvgRestore(vg);
+        }
     }
 
     if (L->footer_settings.w > 0) {
@@ -4594,8 +4693,17 @@ bool control_center_handle_click(aurade_control_center_t *cc, double x, double y
             if (cc->server) schedule_all_outputs(cc->server);
             return true;
         case CC_MODULE_SCREENSHOT:
-            run_cmd_async("aurade-screenshot 2>/dev/null");
-            dismiss_control_center(cc);
+            // Hide Control Center instantly (no closing animation) so it never appears in the screenshot
+            if (cc->server) {
+                cc->server->gesture_animating = false;
+                cc->server->gesture_in_progress = false;
+                cc->server->gesture_is_closing = false;
+                cc->server->gesture_mode = GESTURE_MODE_IDLE;
+                cc->server->gesture_progress = 0.0;
+            }
+            control_center_update_progress(cc, 0.0);
+            if (cc->server) schedule_all_outputs(cc->server);
+            run_cmd_async("sleep 0.06 && aurade-screenshot 2>/dev/null");
             return true;
         case CC_MODULE_USER:
             app_launch_settings("user");

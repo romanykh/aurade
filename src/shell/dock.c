@@ -2207,10 +2207,10 @@ void dock_render(aurade_dock_t *dock) {
         draw_pill_w = (double)dock->screen_width - ml - mr;
     }
 
-    double rim_overhang = 44.0;
+    double rim_overhang = 24.0;
     double table_bottom_w = used + rim_overhang * 2.0;
     double table_bottom_x = pill_x - rim_overhang;
-    double perspective_slant = 34.0;
+    double perspective_slant = 22.0;
     double table_top_x = table_bottom_x + perspective_slant;
     double table_top_w = table_bottom_w - perspective_slant * 2.0;
     double shelf_top_y = pill_local_y + pill_h - front_rim_h - shelf_depth;
@@ -2246,9 +2246,10 @@ void dock_render(aurade_dock_t *dock) {
     double mp_draw_x = -1.0;
     double left_sep_x = -1.0;
     if (has_mp_dock && mp_pos == MUSIC_PILL_POS_DOCK_LEFT) {
-        mp_draw_x = pill_x + DOCK_PAD;
-        left_sep_x = mp_draw_x + mp_w + DOCK_GAP * 0.5;
+        double edge_pad = (!is_3d && !is_plank) ? 6.0 : DOCK_PAD;
+        mp_draw_x = pill_x + edge_pad;
         cur_x = base_pill_x + DOCK_PAD + mp_w + DOCK_GAP + 8.0;
+        left_sep_x = (mp_draw_x + mp_w + cur_x) * 0.5;
     }
 
     double pinned_sep_x = -1.0;
@@ -2272,9 +2273,9 @@ void dock_render(aurade_dock_t *dock) {
 
     double right_sep_x = -1.0;
     if (has_mp_dock && mp_pos == MUSIC_PILL_POS_DOCK_RIGHT) {
-        right_sep_x = cur_x + 2.0;
-        cur_x += 10.0;
-        mp_draw_x = cur_x;
+        double last_icon_right = cur_x - DOCK_GAP;
+        mp_draw_x = (!is_3d && !is_plank) ? ((pill_x + used) - 6.0 - mp_w) : (cur_x + 10.0);
+        right_sep_x = (last_icon_right + mp_draw_x) * 0.5;
     }
 
     glass_element_t gd = dock->server ? dock->server->config.glass_dock : (glass_element_t){ 0.85, 1.0, true };
@@ -2335,12 +2336,12 @@ void dock_render(aurade_dock_t *dock) {
                 double refl_base_y = shelf_rim_y - 16.0;
                 double shelf_cx = table_bottom_x + table_bottom_w * 0.5;
                 double half_top_w = fmax(table_top_w * 0.5, 1.0);
-                double max_slope = (perspective_slant / fmax(shelf_depth, 1.0)) * 0.85;
+                double max_slope = (perspective_slant / fmax(shelf_depth, 1.0)) * 0.75;
                 nvgSave(vg);
                 nvgIntersectScissor(vg, bx0, sy0, (float)table_bottom_w, (float)shelf_depth);
 
                 if (has_mp_dock && mp_draw_x >= 0.0 && dock->server && dock->server->music_pill) {
-                    double rmp_h = fmin((double)base, 50.0);
+                    double rmp_h = (double)base;
                     if (rmp_h < 36.0) rmp_h = 36.0;
                     double rmp_y = refl_base_y - rmp_h;
                     double rmp_cx = mp_draw_x + mp_w * 0.5;
@@ -2632,7 +2633,7 @@ void dock_render(aurade_dock_t *dock) {
                         nvgFill(vg);
                     }
                 }
-                double mp_h = is_3d ? fmin((double)base, 50.0) : (pill_h - 12.0);
+                double mp_h = is_3d ? (double)base : (pill_h - 12.0);
                 if (mp_h < 36.0) mp_h = 36.0;
                 double mp_local_y = is_3d ? (icon_bottom - mp_h) : (pill_local_y + (pill_h - mp_h) * 0.5);
                 double mp_screen_y = (dock->screen_height - dock->buffer_height) + mp_local_y;

@@ -1279,48 +1279,54 @@ bool music_pill_handle_topbar_click(aurade_music_pill_t *pill, double x, double 
 }
 
 
+static void music_pill_dock_button_centers(double w, double h, double *cx1, double *cx2, double *cx3) {
+    double art_sz = h - 12.0;
+    if (art_sz < 24.0) art_sz = 24.0;
+    double area_x0 = 7.0 + art_sz + 4.0;
+    double area_x1 = w - 6.0;
+    double mid = (area_x0 + area_x1) * 0.5;
+    double step = fmin(28.0, (area_x1 - area_x0) / 3.1);
+    if (cx1) *cx1 = mid - step;
+    if (cx2) *cx2 = mid;
+    if (cx3) *cx3 = mid + step;
+}
+
 void music_pill_render_dock(aurade_music_pill_t *pill, NVGcontext *vg, double x, double y, double w, double h) {
     if (!pill || !pill->active || !vg || w <= 4.0 || h <= 4.0) return;
 
     bool is_3d = (pill->server && strcmp(pill->server->config.dock_theme, DOCK_THEME_TABLE_3D) == 0);
     float fx = (float)x, fy = (float)y, fw = (float)w, fh = (float)h;
-    float rad = is_3d ? 10.5f : fminf(14.0f, fh * 0.45f);
+    float rad = is_3d ? fminf(13.0f, fh * 0.24f) : fminf(16.0f, fh * 0.45f);
 
     if (is_3d) {
-        // Realistic skeuomorphic Aqua / brushed smoked-glass mini player resting on the 3D shelf
-        nvg_draw_drop_shadow(vg, fx, fy + 2.5f, fw, fh, rad, 10.0f, 0.55f);
+        // Translucent frosted glass mini-player matching icon height on the 3D mirror dock
+        nvg_draw_drop_shadow(vg, fx, fy + 2.0f, fw, fh, rad, 10.0f, 0.36f);
 
-        // Dark anodized metallic / smoked glass body with 3D vertical bevel gradient
+        // Smoked translucent glass body
         nvgBeginPath(vg);
         nvgRoundedRect(vg, fx, fy, fw, fh, rad);
         nvgFillPaint(vg, nvgLinearGradient(vg, fx, fy, fx, fy + fh,
-                                           nvgRGBAf(0.28f, 0.30f, 0.35f, 0.90f),
-                                           nvgRGBAf(0.08f, 0.09f, 0.12f, 0.95f)));
+                                           nvgRGBAf(0.24f, 0.27f, 0.34f, pill->hover_dock_pill ? 0.52f : 0.44f),
+                                           nvgRGBAf(0.08f, 0.10f, 0.14f, pill->hover_dock_pill ? 0.64f : 0.56f)));
         nvgFill(vg);
 
-        // Glossy Aqua upper reflection band
+        // Subtle glass top specular sheen
         nvgSave(vg);
-        nvgIntersectScissor(vg, fx + 1.0f, fy + 1.0f, fw - 2.0f, fh * 0.48f);
+        nvgIntersectScissor(vg, fx + 1.0f, fy + 1.0f, fw - 2.0f, fh * 0.45f);
         nvgBeginPath(vg);
         nvgRoundedRect(vg, fx + 1.0f, fy + 1.0f, fw - 2.0f, fh - 2.0f, rad - 1.0f);
-        nvgFillPaint(vg, nvgLinearGradient(vg, fx, fy, fx, fy + fh * 0.48f,
-                                           nvgRGBAf(1.0f, 1.0f, 1.0f, pill->hover_dock_pill ? 0.22f : 0.16f),
-                                           nvgRGBAf(1.0f, 1.0f, 1.0f, 0.02f)));
+        nvgFillPaint(vg, nvgLinearGradient(vg, fx, fy, fx, fy + fh * 0.45f,
+                                           nvgRGBAf(1.0f, 1.0f, 1.0f, pill->hover_dock_pill ? 0.22f : 0.15f),
+                                           nvgRGBAf(1.0f, 1.0f, 1.0f, 0.0f)));
         nvgFill(vg);
         nvgRestore(vg);
 
-        // Outer dark beveled edge + crisp inner top glass highlight
+        // Crisp Liquid Glass refractive border
         nvgBeginPath(vg);
         nvgRoundedRect(vg, fx + 0.5f, fy + 0.5f, fw - 1.0f, fh - 1.0f, rad);
-        nvgStrokeColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.62f));
-        nvgStrokeWidth(vg, 1.0f);
-        nvgStroke(vg);
-
-        nvgBeginPath(vg);
-        nvgRoundedRect(vg, fx + 1.5f, fy + 1.5f, fw - 3.0f, fh - 3.0f, rad - 1.0f);
-        nvgStrokePaint(vg, nvgLinearGradient(vg, fx, fy, fx, fy + fh,
-                                             nvgRGBAf(1.0f, 1.0f, 1.0f, 0.34f),
-                                             nvgRGBAf(1.0f, 1.0f, 1.0f, 0.06f)));
+        nvgStrokePaint(vg, nvgLinearGradient(vg, fx, fy, fx + fw * 0.35f, fy + fh,
+                                             nvgRGBAf(1.0f, 1.0f, 1.0f, 0.40f),
+                                             nvgRGBAf(1.0f, 1.0f, 1.0f, 0.12f)));
         nvgStrokeWidth(vg, 1.0f);
         nvgStroke(vg);
     } else {
@@ -1335,15 +1341,15 @@ void music_pill_render_dock(aurade_music_pill_t *pill, NVGcontext *vg, double x,
     }
 
     // Album art thumbnail on the left
-    double art_sz = h - 14.0;
+    double art_sz = h - 12.0;
     if (art_sz < 24.0) art_sz = 24.0;
-    float ax = fx + 8.0f;
+    float ax = fx + 7.0f;
     float ay = fy + (fh - (float)art_sz) * 0.5f;
     float as = (float)art_sz;
-    float arad = is_3d ? 6.5f : 8.0f;
+    float arad = is_3d ? 8.0f : 8.0f;
 
     if (is_3d) {
-        nvg_draw_drop_shadow(vg, ax, ay + 1.0f, as, as, arad, 4.0f, 0.45f);
+        nvg_draw_drop_shadow(vg, ax, ay + 1.0f, as, as, arad, 4.0f, 0.35f);
     }
 
     if (pill->art_surface) {
@@ -1369,18 +1375,18 @@ void music_pill_render_dock(aurade_music_pill_t *pill, NVGcontext *vg, double x,
     }
 
     if (is_3d) {
-        // Classic jewel-case glossy diagonal reflection on album cover
+        // Subtle glossy diagonal glass reflection on album cover
         nvgSave(vg);
         nvgIntersectScissor(vg, ax, ay, as, as);
         nvgBeginPath(vg);
         nvgMoveTo(vg, ax, ay);
         nvgLineTo(vg, ax + as, ay);
-        nvgLineTo(vg, ax + as, ay + as * 0.34f);
-        nvgLineTo(vg, ax, ay + as * 0.56f);
+        nvgLineTo(vg, ax + as, ay + as * 0.32f);
+        nvgLineTo(vg, ax, ay + as * 0.54f);
         nvgClosePath(vg);
-        nvgFillPaint(vg, nvgLinearGradient(vg, ax, ay, ax, ay + as * 0.56f,
-                                           nvgRGBAf(1.0f, 1.0f, 1.0f, 0.30f),
-                                           nvgRGBAf(1.0f, 1.0f, 1.0f, 0.02f)));
+        nvgFillPaint(vg, nvgLinearGradient(vg, ax, ay, ax, ay + as * 0.54f,
+                                           nvgRGBAf(1.0f, 1.0f, 1.0f, 0.24f),
+                                           nvgRGBAf(1.0f, 1.0f, 1.0f, 0.0f)));
         nvgFill(vg);
         nvgRestore(vg);
 
@@ -1391,28 +1397,27 @@ void music_pill_render_dock(aurade_music_pill_t *pill, NVGcontext *vg, double x,
         nvgStroke(vg);
     }
 
-    // Media transport buttons matching music_pill_handle_dock_motion hitboxes:
-    // cx1 = 8 + art_sz + 18, cx2 = cx1 + 26, cx3 = cx2 + 26
+    // Centered media transport buttons matching music_pill_handle_dock_motion
+    double b1 = 0, b2 = 0, b3 = 0;
+    music_pill_dock_button_centers(w, h, &b1, &b2, &b3);
     float cy = fy + fh * 0.5f;
-    float cx1 = fx + 8.0f + as + 18.0f;
-    float cx2 = cx1 + 26.0f;
-    float cx3 = cx2 + 26.0f;
+    float cx1 = fx + (float)b1;
+    float cx2 = fx + (float)b2;
+    float cx3 = fx + (float)b3;
 
     float cxs[3] = { cx1, cx2, cx3 };
     for (int i = 0; i < 3; i++) {
         bool hov = (pill->dock_hover_control == i + 1);
         if (is_3d) {
-            float br = (i == 1) ? 13.0f : 10.5f;
-            // Tactile recessed glossy button disc
+            float br = (i == 1) ? 13.5f : 11.0f;
+            // Subtle translucent glass disc behind each button
             nvgBeginPath(vg);
             nvgCircle(vg, cxs[i], cy, br);
-            nvgFillPaint(vg, nvgLinearGradient(vg, cxs[i], cy - br, cxs[i], cy + br,
-                                               nvgRGBAf(1.0f, 1.0f, 1.0f, hov ? 0.30f : (i == 1 ? 0.18f : 0.10f)),
-                                               nvgRGBAf(0.0f, 0.0f, 0.0f, hov ? 0.22f : 0.32f)));
+            nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, hov ? 0.26f : (i == 1 ? 0.14f : 0.08f)));
             nvgFill(vg);
             nvgStrokePaint(vg, nvgLinearGradient(vg, cxs[i], cy - br, cxs[i], cy + br,
-                                                 nvgRGBAf(1.0f, 1.0f, 1.0f, hov ? 0.52f : 0.26f),
-                                                 nvgRGBAf(0.0f, 0.0f, 0.0f, 0.38f)));
+                                                 nvgRGBAf(1.0f, 1.0f, 1.0f, hov ? 0.48f : 0.24f),
+                                                 nvgRGBAf(1.0f, 1.0f, 1.0f, 0.06f)));
             nvgStrokeWidth(vg, 0.9f);
             nvgStroke(vg);
         } else if (hov) {
@@ -1423,32 +1428,17 @@ void music_pill_render_dock(aurade_music_pill_t *pill, NVGcontext *vg, double x,
         }
     }
 
-    // Subtle green LED playback dot on the 3D metallic chassis when playing
-    if (is_3d && pill->playing) {
-        float lx = fx + fw - 8.5f, ly = fy + 7.5f;
-        nvgBeginPath(vg);
-        nvgCircle(vg, lx, ly, 4.0f);
-        nvgFillPaint(vg, nvgRadialGradient(vg, lx, ly, 0.5f, 4.0f,
-                                           nvgRGBAf(0.30f, 0.95f, 0.48f, 0.55f),
-                                           nvgRGBAf(0.30f, 0.95f, 0.48f, 0.0f)));
-        nvgFill(vg);
-        nvgBeginPath(vg);
-        nvgCircle(vg, lx, ly, 1.7f);
-        nvgFillColor(vg, nvgRGBAf(0.42f, 1.0f, 0.56f, 0.96f));
-        nvgFill(vg);
-    }
-
-    // Prev icon
-    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, pill->dock_hover_control == 1 ? 1.0f : 0.88f));
+    // Prev icon (centered on cx1)
+    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, pill->dock_hover_control == 1 ? 1.0f : 0.90f));
     nvgBeginPath(vg);
-    nvgMoveTo(vg, cx1 - 4.5f, cy);
-    nvgLineTo(vg, cx1 + 1.5f, cy - 4.5f);
-    nvgLineTo(vg, cx1 + 1.5f, cy + 4.5f);
+    nvgRect(vg, cx1 - 4.8f, cy - 4.5f, 1.8f, 9.0f);
+    nvgMoveTo(vg, cx1 - 2.6f, cy);
+    nvgLineTo(vg, cx1 + 4.0f, cy - 4.5f);
+    nvgLineTo(vg, cx1 + 4.0f, cy + 4.5f);
     nvgClosePath(vg);
-    nvgRect(vg, cx1 - 6.5f, cy - 4.5f, 1.8f, 9.0f);
     nvgFill(vg);
 
-    // Play / Pause icon
+    // Play / Pause icon (centered on cx2)
     nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, pill->dock_hover_control == 2 ? 1.0f : 0.96f));
     nvgBeginPath(vg);
     if (pill->playing) {
@@ -1462,14 +1452,14 @@ void music_pill_render_dock(aurade_music_pill_t *pill, NVGcontext *vg, double x,
     }
     nvgFill(vg);
 
-    // Next icon
-    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, pill->dock_hover_control == 3 ? 1.0f : 0.88f));
+    // Next icon (centered on cx3)
+    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, pill->dock_hover_control == 3 ? 1.0f : 0.90f));
     nvgBeginPath(vg);
-    nvgMoveTo(vg, cx3 + 4.5f, cy);
-    nvgLineTo(vg, cx3 - 1.5f, cy - 4.5f);
-    nvgLineTo(vg, cx3 - 1.5f, cy + 4.5f);
+    nvgMoveTo(vg, cx3 + 2.6f, cy);
+    nvgLineTo(vg, cx3 - 4.0f, cy - 4.5f);
+    nvgLineTo(vg, cx3 - 4.0f, cy + 4.5f);
     nvgClosePath(vg);
-    nvgRect(vg, cx3 + 4.7f, cy - 4.5f, 1.8f, 9.0f);
+    nvgRect(vg, cx3 + 3.0f, cy - 4.5f, 1.8f, 9.0f);
     nvgFill(vg);
 }
 
@@ -1481,10 +1471,8 @@ bool music_pill_handle_dock_motion(aurade_music_pill_t *pill, double x, double y
     int hover_ctrl = 0;
     if (inside) {
         double lx = x - pill->dock_pill_x;
-        double art_sz = pill->dock_pill_h - 14.0;
-        double cx1 = 8.0 + art_sz + 18.0;
-        double cx2 = cx1 + 26.0;
-        double cx3 = cx2 + 26.0;
+        double cx1 = 0, cx2 = 0, cx3 = 0;
+        music_pill_dock_button_centers(pill->dock_pill_w, pill->dock_pill_h, &cx1, &cx2, &cx3);
         if (fabs(lx - cx1) <= 12.0) hover_ctrl = 1;
         else if (fabs(lx - cx2) <= 14.0) hover_ctrl = 2;
         else if (fabs(lx - cx3) <= 12.0) hover_ctrl = 3;

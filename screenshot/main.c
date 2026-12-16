@@ -58,6 +58,35 @@ typedef struct {
 } shot_ocr_word_t;
 
 #define SHOT_MAX_PINNED 4
+#define SHOT_MAX_STROKES 128
+
+typedef struct {
+    double x, y;
+} shot_pt_t;
+
+typedef struct {
+    shot_pt_t *pts;
+    int count;
+    int cap;
+    double size;
+    double r, g, b;
+    bool is_arrow;
+} shot_stroke_t;
+
+typedef struct {
+    double r, g, b;
+} shot_rgb_t;
+
+static const shot_rgb_t SHOT_BRUSH_COLORS[] = {
+    { 1.00, 0.23, 0.19 }, // Red
+    { 1.00, 0.84, 0.04 }, // Yellow
+    { 0.19, 0.82, 0.35 }, // Green
+    { 0.04, 0.52, 1.00 }, // Blue
+    { 0.75, 0.35, 0.95 }, // Purple
+    { 1.00, 1.00, 1.00 }, // White
+    { 0.11, 0.11, 0.12 }, // Black
+};
+#define SHOT_BRUSH_COLOR_COUNT ((int)(sizeof(SHOT_BRUSH_COLORS) / sizeof(SHOT_BRUSH_COLORS[0])))
 
 typedef struct {
     const char *code;
@@ -107,8 +136,21 @@ typedef struct {
     GtkWidget *darea;
 
     cairo_surface_t *freeze_surf;
+    cairo_surface_t *freeze_surf_cursor;
     int freeze_w, freeze_h;
     int width, height;
+    bool show_cursor;
+
+    // Freehand annotation / drawing state
+    bool draw_mode;
+    int draw_tool; // 0 = brush, 1 = arrow
+    bool drawing_stroke;
+    shot_stroke_t strokes[SHOT_MAX_STROKES];
+    int stroke_count;
+    int brush_color_idx;
+    double brush_size;
+    double dbar_x, dbar_y, dbar_w, dbar_h;
+    int hover_draw_btn; // 20=brush, 21=arrow, 1..7 colors, 10=size-, 11=size+, 12=undo
 
     shot_mode_t mode;
     shot_target_t target;
@@ -410,6 +452,186 @@ static void draw_text_scan_icon(cairo_t *cr, double cx, double cy, double sz,
 static void draw_translate_icon(cairo_t *cr, double cx, double cy, double sz,
                                 double r, double g, double b, double a) {
     draw_text(cr, "文A", SHOT_FONT, sz * 0.72, true, r, g, b, a, cx, cy, true, true);
+}
+
+static void draw_cursor_icon(cairo_t *cr, double cx, double cy, double sz,
+                             double r, double g, double b, double a) {
+    double s = sz * 0.48;
+    cairo_save(cr);
+    cairo_translate(cr, cx - s * 0.45, cy - s * 0.85);
+    cairo_move_to(cr, 0.0, 0.0);
+    cairo_line_to(cr, 0.0, s * 1.55);
+    cairo_line_to(cr, s * 0.42, s * 1.15);
+    cairo_line_to(cr, s * 0.74, s * 1.75);
+    cairo_line_to(cr, s * 1.00, s * 1.62);
+    cairo_line_to(cr, s * 0.68, s * 1.02);
+    cairo_line_to(cr, s * 1.22, s * 1.02);
+    cairo_close_path(cr);
+    cairo_set_source_rgba(cr, r, g, b, a);
+    cairo_fill(cr);
+    cairo_restore(cr);
+}
+
+static void draw_brush_icon(cairo_t *cr, double cx, double cy, double sz,
+                            double r, double g, double b, double a) {
+    double s = sz * 0.42;
+    cairo_save(cr);
+    cairo_translate(cr, cx, cy);
+    cairo_rotate(cr, -M_PI / 4.0);
+    cairo_set_source_rgba(cr, r, g, b, a);
+    cairo_set_line_width(cr, 1.5);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_move_to(cr, -s * 0.65, -s * 0.34);
+    cairo_line_to(cr,  s * 0.85, -s * 0.34);
+    cairo_line_to(cr,  s * 0.85,  s * 0.34);
+    cairo_line_to(cr, -s * 0.65,  s * 0.34);
+    cairo_close_path(cr);
+    cairo_stroke(cr);
+    cairo_move_to(cr, -s * 0.65, -s * 0.34);
+    cairo_line_to(cr, -s * 1.15,  0.0);
+    cairo_line_to(cr, -s * 0.65,  s * 0.34);
+    cairo_close_path(cr);
+    cairo_fill(cr);
+    cairo_restore(cr);
+}
+
+static void draw_arrow_tool_icon(cairo_t *cr, double cx, double cy, double sz,
+                                 double r, double g, double b, double a) {
+    double s = sz * 0.42;
+    cairo_save(cr);
+    cairo_set_source_rgba(cr, r, g, b, a);
+    cairo_set_line_width(cr, 1.7);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    // Shaft from bottom-left to top-right
+    cairo_move_to(cr, cx - s * 0.85, cy + s * 0.85);
+    cairo_line_to(cr, cx + s * 0.70, cy - s * 0.70);
+    cairo_stroke(cr);
+    // Arrowhead
+    cairo_move_to(cr, cx + s * 0.05, cy - s * 0.85);
+    cairo_line_to(cr, cx + s * 0.88, cy - s * 0.88);
+    cairo_line_to(cr, cx + s * 0.85, cy - s * 0.05);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+}
+
+static void draw_undo_icon(cairo_t *cr, double cx, double cy, double sz,
+                           double r, double g, double b, double a) {
+    double s = sz * 0.38;
+    cairo_save(cr);
+    cairo_set_source_rgba(cr, r, g, b, a);
+    cairo_set_line_width(cr, 1.7);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_move_to(cr, cx - s * 0.85, cy - s * 0.30);
+    cairo_line_to(cr, cx + s * 0.25, cy - s * 0.30);
+    cairo_arc(cr, cx + s * 0.25, cy + s * 0.35, s * 0.65, -M_PI * 0.5, M_PI * 0.5);
+    cairo_line_to(cr, cx - s * 0.35, cy + s * 1.00);
+    cairo_stroke(cr);
+    cairo_move_to(cr, cx - s * 0.35, cy - s * 0.85);
+    cairo_line_to(cr, cx - s * 0.95, cy - s * 0.30);
+    cairo_line_to(cr, cx - s * 0.35, cy + s * 0.25);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+}
+
+static cairo_surface_t *active_freeze_surf(const shot_app_t *st) {
+    if (!st) return NULL;
+    if (st->show_cursor && st->freeze_surf_cursor) return st->freeze_surf_cursor;
+    return st->freeze_surf;
+}
+
+static void stroke_push_pt(shot_stroke_t *s, double x, double y) {
+    if (!s) return;
+    if (s->count > 0) {
+        double dx = x - s->pts[s->count - 1].x;
+        double dy = y - s->pts[s->count - 1].y;
+        if (dx * dx + dy * dy < 2.25) return;
+    }
+    if (s->count >= s->cap) {
+        int ncap = s->cap > 0 ? s->cap * 2 : 64;
+        shot_pt_t *np = realloc(s->pts, (size_t)ncap * sizeof(shot_pt_t));
+        if (!np) return;
+        s->pts = np;
+        s->cap = ncap;
+    }
+    s->pts[s->count].x = x;
+    s->pts[s->count].y = y;
+    s->count++;
+}
+
+static void undo_last_stroke(shot_app_t *st) {
+    if (!st || st->stroke_count <= 0) return;
+    st->stroke_count--;
+    free(st->strokes[st->stroke_count].pts);
+    st->strokes[st->stroke_count].pts = NULL;
+    st->strokes[st->stroke_count].count = 0;
+    st->strokes[st->stroke_count].cap = 0;
+}
+
+static void free_all_strokes(shot_app_t *st) {
+    if (!st) return;
+    for (int i = 0; i < st->stroke_count; i++) {
+        free(st->strokes[i].pts);
+        st->strokes[i].pts = NULL;
+        st->strokes[i].count = 0;
+        st->strokes[i].cap = 0;
+    }
+    st->stroke_count = 0;
+}
+
+static void draw_all_strokes(cairo_t *cr, const shot_app_t *st, double ox, double oy, double sx, double sy) {
+    if (!st || st->stroke_count <= 0) return;
+    double scale_w = (sx + sy) * 0.5;
+    cairo_save(cr);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    for (int i = 0; i < st->stroke_count; i++) {
+        const shot_stroke_t *s = &st->strokes[i];
+        if (s->count <= 0) continue;
+        cairo_set_source_rgba(cr, s->r, s->g, s->b, 0.96);
+        if (s->is_arrow && s->count >= 2) {
+            double x0 = s->pts[0].x * sx - ox, y0 = s->pts[0].y * sy - oy;
+            double x1 = s->pts[1].x * sx - ox, y1 = s->pts[1].y * sy - oy;
+            double dx = x1 - x0, dy = y1 - y0;
+            double len = hypot(dx, dy);
+            double lw = s->size * scale_w;
+            if (len < 2.0) {
+                cairo_arc(cr, x0, y0, lw * 0.5, 0, 2.0 * M_PI);
+                cairo_fill(cr);
+            } else {
+                double ang = atan2(dy, dx);
+                double head_len = fmax(13.0 * scale_w, lw * 3.2);
+                if (head_len > len * 0.65) head_len = len * 0.65;
+                double head_ang = 0.48;
+                double sx1 = x1 - cos(ang) * (head_len * 0.72);
+                double sy1 = y1 - sin(ang) * (head_len * 0.72);
+                cairo_set_line_width(cr, lw);
+                cairo_move_to(cr, x0, y0);
+                cairo_line_to(cr, sx1, sy1);
+                cairo_stroke(cr);
+                // Crisp filled arrowhead
+                cairo_move_to(cr, x1, y1);
+                cairo_line_to(cr, x1 - head_len * cos(ang - head_ang), y1 - head_len * sin(ang - head_ang));
+                cairo_line_to(cr, x1 - head_len * cos(ang + head_ang), y1 - head_len * sin(ang + head_ang));
+                cairo_close_path(cr);
+                cairo_fill(cr);
+            }
+        } else if (s->count == 1) {
+            cairo_arc(cr, s->pts[0].x * sx - ox, s->pts[0].y * sy - oy,
+                      (s->size * scale_w) * 0.5, 0, 2.0 * M_PI);
+            cairo_fill(cr);
+        } else {
+            cairo_set_line_width(cr, s->size * scale_w);
+            cairo_move_to(cr, s->pts[0].x * sx - ox, s->pts[0].y * sy - oy);
+            for (int k = 1; k < s->count; k++) {
+                cairo_line_to(cr, s->pts[k].x * sx - ox, s->pts[k].y * sy - oy);
+            }
+            cairo_stroke(cr);
+        }
+    }
+    cairo_restore(cr);
 }
 
 // ---------------------------------------------------------------------------
@@ -1230,7 +1452,8 @@ static void start_translate(shot_app_t *st, bool allow_auto_flip) {
 // ---------------------------------------------------------------------------
 
 static void save_screenshot_and_quit(shot_app_t *st, int rx, int ry, int rw, int rh) {
-    if (!st || !st->freeze_surf || rw <= 0 || rh <= 0) return;
+    cairo_surface_t *src_surf = active_freeze_surf(st);
+    if (!st || !src_surf || rw <= 0 || rh <= 0) return;
 
     double sx = (double)st->freeze_w / (double)st->width;
     double sy = (double)st->freeze_h / (double)st->height;
@@ -1262,9 +1485,11 @@ static void save_screenshot_and_quit(shot_app_t *st, int rx, int ry, int rw, int
     cairo_surface_t *out = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
     if (cairo_surface_status(out) == CAIRO_STATUS_SUCCESS) {
         cairo_t *cr = cairo_create(out);
-        cairo_set_source_surface(cr, st->freeze_surf, -px, -py);
+        cairo_set_source_surface(cr, src_surf, -px, -py);
         cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
         cairo_paint(cr);
+        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+        draw_all_strokes(cr, st, (double)px, (double)py, sx, sy);
         cairo_destroy(cr);
         if (cairo_surface_write_to_png(out, path) == CAIRO_STATUS_SUCCESS) {
             char cmd[2048];
@@ -1413,11 +1638,39 @@ static int toolbar_button_at(shot_app_t *st, double x, double y) {
     if (x >= cur_x && x <= cur_x + 34.0) return 5;
     cur_x += 34.0 + 4.0;
     if (x >= cur_x && x <= cur_x + 34.0) return 8;
+    if (st->mode == SHOT_MODE_STILL) {
+        cur_x += 34.0 + 4.0;
+        if (x >= cur_x && x <= cur_x + 34.0) return 9;
+        cur_x += 34.0 + 4.0;
+        if (x >= cur_x && x <= cur_x + 34.0) return 10;
+    }
     cur_x += 34.0 + 17.0;
     if (x >= cur_x && x <= cur_x + 104.0) return 6;
     cur_x += 104.0 + 8.0;
     if (x >= cur_x && x <= st->bar_x + st->bar_w - 4.0) return 7;
     return 0;
+}
+
+static int drawbar_button_at(shot_app_t *st, double x, double y) {
+    if (!st->draw_mode || st->mode != SHOT_MODE_STILL || st->dbar_w <= 0.0) return 0;
+    if (x < st->dbar_x || x > st->dbar_x + st->dbar_w ||
+        y < st->dbar_y || y > st->dbar_y + st->dbar_h) return 0;
+    double cx = st->dbar_x + 10.0;
+    if (x >= cx && x <= cx + 28.0) return 20; // brush tool
+    cx += 30.0;
+    if (x >= cx && x <= cx + 28.0) return 21; // arrow tool
+    cx += 28.0 + 15.0; // divider
+    for (int i = 0; i < SHOT_BRUSH_COLOR_COUNT; i++) {
+        if (x >= cx && x <= cx + 24.0) return i + 1;
+        cx += 28.0;
+    }
+    cx += 13.0; // divider
+    if (x >= cx && x <= cx + 26.0) return 10; // size -
+    cx += 26.0 + 44.0;
+    if (x >= cx && x <= cx + 26.0) return 11; // size +
+    cx += 26.0 + 17.0; // divider
+    if (x >= cx && x <= st->dbar_x + st->dbar_w - 8.0) return 12; // undo
+    return -1; // inside drawbar background
 }
 
 static int ctx_button_at(shot_app_t *st, double x, double y) {
@@ -1642,14 +1895,16 @@ static void on_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height, gp
     st->width = width;
     st->height = height;
 
-    // 0. Frozen desktop background
-    if (st->freeze_surf && st->freeze_w > 0 && st->freeze_h > 0) {
+    // 0. Frozen desktop background (with or without cursor) + live annotation strokes
+    cairo_surface_t *bg_surf = active_freeze_surf(st);
+    if (bg_surf && st->freeze_w > 0 && st->freeze_h > 0) {
         cairo_save(cr);
         cairo_scale(cr, (double)width / (double)st->freeze_w, (double)height / (double)st->freeze_h);
-        cairo_set_source_surface(cr, st->freeze_surf, 0, 0);
+        cairo_set_source_surface(cr, bg_surf, 0, 0);
         cairo_paint(cr);
         cairo_restore(cr);
     }
+    draw_all_strokes(cr, st, 0.0, 0.0, 1.0, 1.0);
 
     // 1. Dark overlay mask with cutout
     if (st->target == SHOT_TARGET_SELECTION && st->has_selection &&
@@ -1802,7 +2057,7 @@ static void on_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height, gp
     pthread_mutex_unlock(&st->ocr_lock);
 
     // 2. Bottom Floating Control Bar
-    double bw = 454.0, bh = 48.0;
+    double bw = (st->mode == SHOT_MODE_STILL) ? 530.0 : 454.0, bh = 48.0;
     double bx = (width - bw) / 2.0;
     double by = height - bh - 104.0;
     st->bar_x = bx; st->bar_y = by; st->bar_w = bw; st->bar_h = bh;
@@ -1879,6 +2134,31 @@ static void on_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height, gp
             cairo_set_source_rgba(cr, 0.65, 0.56, 1.0, 0.55); cairo_set_line_width(cr, 1.0); cairo_stroke(cr);
         }
         draw_translate_icon(cr, sys_x + 17.0, seg_y + seg_h / 2.0, 16.0, st->tr_visible ? 0.75 : 1.0, st->tr_visible ? 0.70 : 1.0, 1.0, st->tr_visible ? 1.0 : 0.82);
+
+        double cur_btn_x = cur_x + 76.0;
+        if (st->hover_button == 9) {
+            draw_rounded_rect(cr, cur_btn_x, seg_y, 34.0, seg_h, 8.0); cairo_set_source_rgba(cr, 1, 1, 1, 0.14); cairo_fill(cr);
+        }
+        if (st->show_cursor) {
+            draw_rounded_rect(cr, cur_btn_x, seg_y, 34.0, seg_h, 8.0);
+            cairo_set_source_rgba(cr, 0.18, 0.56, 0.98, 0.28); cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, 0.45, 0.76, 1.0, 0.58); cairo_set_line_width(cr, 1.0); cairo_stroke(cr);
+        }
+        draw_cursor_icon(cr, cur_btn_x + 17.0, seg_y + seg_h / 2.0, 16.0,
+                         st->show_cursor ? 0.58 : 1.0, st->show_cursor ? 0.85 : 1.0, 1.0, st->show_cursor ? 1.0 : 0.80);
+
+        double draw_btn_x = cur_x + 114.0;
+        if (st->hover_button == 10) {
+            draw_rounded_rect(cr, draw_btn_x, seg_y, 34.0, seg_h, 8.0); cairo_set_source_rgba(cr, 1, 1, 1, 0.14); cairo_fill(cr);
+        }
+        if (st->draw_mode) {
+            const shot_rgb_t *bc = &SHOT_BRUSH_COLORS[clamp_int(st->brush_color_idx, 0, SHOT_BRUSH_COLOR_COUNT - 1)];
+            draw_rounded_rect(cr, draw_btn_x, seg_y, 34.0, seg_h, 8.0);
+            cairo_set_source_rgba(cr, bc->r, bc->g, bc->b, 0.28); cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, bc->r, bc->g, bc->b, 0.72); cairo_set_line_width(cr, 1.0); cairo_stroke(cr);
+        }
+        draw_brush_icon(cr, draw_btn_x + 17.0, seg_y + seg_h / 2.0, 16.0,
+                        1.0, 1.0, 1.0, st->draw_mode ? 1.0 : 0.82);
     } else {
         if (st->hover_button == 5) { draw_rounded_rect(cr, mic_x, seg_y, 34.0, seg_h, 8.0); cairo_set_source_rgba(cr, 1, 1, 1, 0.12); cairo_fill(cr); }
         if (st->record_mic) { draw_rounded_rect(cr, mic_x, seg_y, 34.0, seg_h, 8.0); cairo_set_source_rgba(cr, 0.18, 0.82, 0.40, 0.22); cairo_fill(cr); }
@@ -1888,7 +2168,7 @@ static void on_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height, gp
         draw_sys_audio_icon(cr, sys_x + 17.0, seg_y + seg_h / 2.0, 16.0, st->record_sys_audio);
     }
 
-    cur_x += 72.0 + 8.0;
+    cur_x += (st->mode == SHOT_MODE_STILL ? 148.0 : 72.0) + 8.0;
     cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
     cairo_rectangle(cr, cur_x, by + 12.0, 1.0, 24.0); cairo_fill(cr);
     cur_x += 9.0;
@@ -1917,6 +2197,112 @@ static void on_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height, gp
         cairo_set_source_rgba(cr, 1, 1, 1, 0.18); cairo_fill(cr);
     }
     draw_close_cross(cr, close_cx, close_cy, 14.0, st->hover_button == 7 ? 1.0 : 0.70);
+
+    // 2b. Floating Draw / Annotation Sub-Toolbar (Brush/Arrow + Colors + Brush Size + Undo)
+    st->dbar_w = 0.0; st->dbar_h = 0.0;
+    if (st->mode == SHOT_MODE_STILL && st->draw_mode) {
+        double dw = 480.0, dh = 42.0;
+        double dx = (width - dw) / 2.0;
+        double dy = by - dh - 10.0;
+        st->dbar_x = dx; st->dbar_y = dy; st->dbar_w = dw; st->dbar_h = dh;
+
+        draw_drop_shadow(cr, dx, dy, dw, dh, 21.0, 14.0, 0.45);
+        draw_rounded_rect(cr, dx, dy, dw, dh, 21.0);
+        cairo_set_source_rgba(cr, 0.11, 0.12, 0.16, 0.95);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18);
+        cairo_set_line_width(cr, 1.0);
+        cairo_stroke(cr);
+
+        double cx = dx + 10.0;
+        double mid_y = dy + dh * 0.5;
+
+        // Brush tool button (20)
+        draw_rounded_rect(cr, cx, dy + 7.0, 28.0, 28.0, 8.0);
+        if (st->draw_tool == 0) {
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22); cairo_fill(cr);
+        } else if (st->hover_draw_btn == 20) {
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.10); cairo_fill(cr);
+        }
+        draw_brush_icon(cr, cx + 14.0, mid_y, 15.0, 1.0, 1.0, 1.0, st->draw_tool == 0 ? 1.0 : 0.65);
+        cx += 30.0;
+
+        // Arrow tool button (21)
+        draw_rounded_rect(cr, cx, dy + 7.0, 28.0, 28.0, 8.0);
+        if (st->draw_tool == 1) {
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22); cairo_fill(cr);
+        } else if (st->hover_draw_btn == 21) {
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.10); cairo_fill(cr);
+        }
+        draw_arrow_tool_icon(cr, cx + 14.0, mid_y, 15.0, 1.0, 1.0, 1.0, st->draw_tool == 1 ? 1.0 : 0.65);
+        cx += 28.0;
+
+        // Divider
+        cx += 7.0;
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
+        cairo_rectangle(cr, cx, dy + 10.0, 1.0, dh - 20.0); cairo_fill(cr);
+        cx += 8.0;
+        for (int i = 0; i < SHOT_BRUSH_COLOR_COUNT; i++) {
+            const shot_rgb_t *c = &SHOT_BRUSH_COLORS[i];
+            bool sel = (st->brush_color_idx == i);
+            bool hov = (st->hover_draw_btn == i + 1);
+            double scx = cx + 12.0;
+            if (sel || hov) {
+                cairo_arc(cr, scx, mid_y, 11.0, 0, 2.0 * M_PI);
+                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, sel ? 0.92 : 0.35);
+                cairo_set_line_width(cr, sel ? 1.8 : 1.1);
+                cairo_stroke(cr);
+            }
+            cairo_arc(cr, scx, mid_y, sel ? 7.8 : 8.2, 0, 2.0 * M_PI);
+            cairo_set_source_rgba(cr, c->r, c->g, c->b, 1.0);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22);
+            cairo_set_line_width(cr, 0.8);
+            cairo_stroke(cr);
+            cx += 28.0;
+        }
+
+        // Divider
+        cx += 5.0;
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
+        cairo_rectangle(cr, cx, dy + 10.0, 1.0, dh - 20.0); cairo_fill(cr);
+        cx += 8.0;
+
+        // Brush size minus (-)
+        draw_rounded_rect(cr, cx, dy + 7.0, 26.0, 28.0, 8.0);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, st->hover_draw_btn == 10 ? 0.18 : 0.08);
+        cairo_fill(cr);
+        draw_text(cr, "−", SHOT_FONT, 15.0, true, 1.0, 1.0, 1.0, 0.92, cx + 13.0, mid_y, true, true);
+        cx += 26.0;
+
+        // Live brush size preview dot + px value
+        char sz_txt[16];
+        snprintf(sz_txt, sizeof(sz_txt), "%dpx", (int)lround(st->brush_size));
+        draw_text(cr, sz_txt, SHOT_FONT, 11.5, true, 1.0, 1.0, 1.0, 0.90, cx + 22.0, mid_y, true, true);
+        cx += 44.0;
+
+        // Brush size plus (+)
+        draw_rounded_rect(cr, cx, dy + 7.0, 26.0, 28.0, 8.0);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, st->hover_draw_btn == 11 ? 0.18 : 0.08);
+        cairo_fill(cr);
+        draw_text(cr, "+", SHOT_FONT, 15.0, true, 1.0, 1.0, 1.0, 0.92, cx + 13.0, mid_y, true, true);
+        cx += 26.0;
+
+        // Divider
+        cx += 8.0;
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
+        cairo_rectangle(cr, cx, dy + 10.0, 1.0, dh - 20.0); cairo_fill(cr);
+        cx += 9.0;
+
+        // Undo ("Назад") button
+        bool can_undo = (st->stroke_count > 0);
+        double uw = dx + dw - cx - 8.0;
+        draw_rounded_rect(cr, cx, dy + 7.0, uw, 28.0, 10.0);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, can_undo ? (st->hover_draw_btn == 12 ? 0.22 : 0.10) : 0.04);
+        cairo_fill(cr);
+        draw_undo_icon(cr, cx + 16.0, mid_y, 14.0, 1.0, 1.0, 1.0, can_undo ? 0.95 : 0.35);
+        draw_text(cr, "Undo", SHOT_FONT, 11.5, true, 1.0, 1.0, 1.0, can_undo ? 0.95 : 0.35, cx + 44.0, mid_y, true, true);
+    }
 
     // 3. Contextual Action Pill
     pthread_mutex_lock(&st->ocr_lock);
@@ -2189,6 +2575,23 @@ static void on_motion(GtkEventControllerMotion *ctrl, double x, double y, gpoint
     st->cur_x = clamp_double(x, 0.0, st->width - 1.0);
     st->cur_y = clamp_double(y, 0.0, st->height - 1.0);
 
+    if (st->drawing_stroke && st->stroke_count > 0) {
+        shot_stroke_t *s = &st->strokes[st->stroke_count - 1];
+        if (s->is_arrow) {
+            if (s->count < 2) {
+                stroke_push_pt(s, st->cur_x, st->cur_y);
+            } else {
+                s->pts[1].x = st->cur_x;
+                s->pts[1].y = st->cur_y;
+            }
+        } else {
+            stroke_push_pt(s, st->cur_x, st->cur_y);
+        }
+        set_cursor_name(st, "crosshair");
+        queue_redraw(st);
+        return;
+    }
+
     if (st->selecting_text) {
         int nw = ocr_word_at(st, st->cur_x, st->cur_y, true);
         if (nw >= 0 && nw != st->sel_word_end) {
@@ -2266,7 +2669,7 @@ static void on_motion(GtkEventControllerMotion *ctrl, double x, double y, gpoint
 
     int prev_tr = st->hover_tr_btn, prev_ctx = st->hover_ctx_btn;
     int prev_bar = st->hover_button, prev_wrd = st->hover_word_idx;
-    int prev_lrow = st->hover_lang_row;
+    int prev_lrow = st->hover_lang_row, prev_dbar = st->hover_draw_btn;
     bool prev_lpin = st->hover_lang_pin;
 
     bool mpin = false;
@@ -2277,17 +2680,21 @@ static void on_motion(GtkEventControllerMotion *ctrl, double x, double y, gpoint
     int tb_tr = (lrow >= 0) ? 0 : tr_button_at(st, x, y);
     st->hover_tr_btn = tb_tr > 0 ? tb_tr : 0;
     st->hover_ctx_btn = (lrow >= 0 || tb_tr != 0) ? 0 : ctx_button_at(st, x, y);
-    st->hover_button  = (lrow >= 0 || tb_tr != 0 || st->hover_ctx_btn != 0) ? 0 : toolbar_button_at(st, x, y);
-    st->hover_word_idx = (lrow >= 0 || tb_tr != 0 || st->hover_ctx_btn != 0 || st->hover_button != 0)
+    int dbtn = (lrow >= 0 || tb_tr != 0 || st->hover_ctx_btn != 0) ? 0 : drawbar_button_at(st, x, y);
+    st->hover_draw_btn = dbtn > 0 ? dbtn : 0;
+    st->hover_button  = (lrow >= 0 || tb_tr != 0 || st->hover_ctx_btn != 0 || dbtn != 0) ? 0 : toolbar_button_at(st, x, y);
+    st->hover_word_idx = (lrow >= 0 || tb_tr != 0 || st->hover_ctx_btn != 0 || dbtn != 0 || st->hover_button != 0 || st->draw_mode)
                          ? -1 : ocr_word_at(st, x, y, false);
 
     if (prev_tr != st->hover_tr_btn || prev_ctx != st->hover_ctx_btn ||
         prev_bar != st->hover_button || prev_wrd != st->hover_word_idx ||
-        prev_lrow != st->hover_lang_row || prev_lpin != st->hover_lang_pin) {
+        prev_lrow != st->hover_lang_row || prev_lpin != st->hover_lang_pin ||
+        prev_dbar != st->hover_draw_btn) {
         queue_redraw(st);
     }
 
-    if (lrow >= 0 || tb_tr != 0 || st->hover_ctx_btn != 0 || st->hover_button != 0) set_cursor_name(st, "default");
+    if (lrow >= 0 || tb_tr != 0 || st->hover_ctx_btn != 0 || dbtn != 0 || st->hover_button != 0) set_cursor_name(st, "default");
+    else if (st->draw_mode) set_cursor_name(st, "crosshair");
     else if (st->hover_word_idx >= 0) set_cursor_name(st, "text");
     else if (st->target == SHOT_TARGET_SELECTION && st->has_selection &&
              get_handle_at(st, x, y) == HANDLE_MOVE && !st->ocr_done) set_cursor_name(st, "grab");
@@ -2372,20 +2779,45 @@ static void on_pressed(GtkGestureClick *gest, int n_press, double x, double y, g
         return;
     }
 
+    int dbtn = drawbar_button_at(st, x, y);
+    if (dbtn != 0) {
+        if (dbtn == 20) {
+            st->draw_tool = 0;
+        } else if (dbtn == 21) {
+            st->draw_tool = 1;
+        } else if (dbtn >= 1 && dbtn <= SHOT_BRUSH_COLOR_COUNT) {
+            st->brush_color_idx = dbtn - 1;
+        } else if (dbtn == 10) {
+            st->brush_size = clamp_double(st->brush_size - 2.0, 2.0, 28.0);
+        } else if (dbtn == 11) {
+            st->brush_size = clamp_double(st->brush_size + 2.0, 2.0, 28.0);
+        } else if (dbtn == 12) {
+            undo_last_stroke(st);
+        }
+        queue_redraw(st);
+        return;
+    }
+
     int btn = toolbar_button_at(st, x, y);
     if (btn != 0) {
         switch (btn) {
             case 1: st->mode = SHOT_MODE_STILL; break;
-            case 2: reset_ocr_state(st); st->mode = SHOT_MODE_VIDEO; break;
+            case 2: reset_ocr_state(st); st->draw_mode = false; st->mode = SHOT_MODE_VIDEO; break;
             case 3: reset_ocr_state(st); st->target = SHOT_TARGET_FULLSCREEN; break;
             case 4: reset_ocr_state(st); st->target = SHOT_TARGET_SELECTION; break;
             case 5:
                 if (st->mode == SHOT_MODE_VIDEO) st->record_mic = !st->record_mic;
-                else start_ocr(st, false);
+                else { st->draw_mode = false; start_ocr(st, false); }
                 break;
             case 8:
                 if (st->mode == SHOT_MODE_VIDEO) st->record_sys_audio = !st->record_sys_audio;
-                else start_translate(st, true);
+                else { st->draw_mode = false; start_translate(st, true); }
+                break;
+            case 9:
+                st->show_cursor = !st->show_cursor;
+                break;
+            case 10:
+                st->draw_mode = !st->draw_mode;
                 break;
             case 6:
                 perform_action(st);
@@ -2395,6 +2827,32 @@ static void on_pressed(GtkGestureClick *gest, int n_press, double x, double y, g
                 return;
         }
         queue_redraw(st);
+        return;
+    }
+
+    if (st->mode == SHOT_MODE_STILL && st->draw_mode) {
+        if (st->stroke_count < SHOT_MAX_STROKES) {
+            shot_stroke_t *s = &st->strokes[st->stroke_count++];
+            memset(s, 0, sizeof(*s));
+            const shot_rgb_t *c = &SHOT_BRUSH_COLORS[clamp_int(st->brush_color_idx, 0, SHOT_BRUSH_COLOR_COUNT - 1)];
+            s->r = c->r; s->g = c->g; s->b = c->b;
+            s->size = st->brush_size > 1.0 ? st->brush_size : 5.0;
+            s->is_arrow = (st->draw_tool == 1);
+            stroke_push_pt(s, x, y);
+            if (s->is_arrow) {
+                if (s->cap < 2) {
+                    shot_pt_t *np = realloc(s->pts, 2 * sizeof(shot_pt_t));
+                    if (np) { s->pts = np; s->cap = 2; }
+                }
+                if (s->pts && s->cap >= 2) {
+                    s->pts[1].x = x; s->pts[1].y = y;
+                    s->count = 2;
+                }
+            }
+            st->drawing_stroke = true;
+            set_cursor_name(st, "crosshair");
+            queue_redraw(st);
+        }
         return;
     }
 
@@ -2451,6 +2909,11 @@ static void on_pressed(GtkGestureClick *gest, int n_press, double x, double y, g
 static void on_released(GtkGestureClick *gest, int n_press, double x, double y, gpointer data) {
     (void)gest; (void)n_press; (void)x; (void)y;
     shot_app_t *st = data;
+    if (st->drawing_stroke) {
+        st->drawing_stroke = false;
+        queue_redraw(st);
+        return;
+    }
     if (st->selecting_text) {
         st->selecting_text = false;
         queue_redraw(st);
@@ -2483,6 +2946,11 @@ static gboolean on_scroll(GtkEventControllerScroll *ctrl, double dx, double dy, 
         queue_redraw(st);
         return TRUE;
     }
+    if (st->mode == SHOT_MODE_STILL && st->draw_mode) {
+        st->brush_size = clamp_double(st->brush_size - dy * 1.5, 2.0, 28.0);
+        queue_redraw(st);
+        return TRUE;
+    }
     return FALSE;
 }
 
@@ -2492,6 +2960,11 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint 
     shot_app_t *st = data;
     bool mod_ctrl = (state & GDK_CONTROL_MASK) != 0;
 
+    if (mod_ctrl && (keyval == GDK_KEY_z || keyval == GDK_KEY_Z)) {
+        undo_last_stroke(st);
+        queue_redraw(st);
+        return TRUE;
+    }
     if (mod_ctrl && (keyval == GDK_KEY_c || keyval == GDK_KEY_C)) {
         if (st->ocr_done && (st->ocr_word_count > 0 || st->ocr_fallback_text[0])) {
             copy_current_ocr(st);
@@ -2525,6 +2998,21 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint 
     }
     if (st->mode == SHOT_MODE_STILL && (keyval == GDK_KEY_y || keyval == GDK_KEY_Y || keyval == GDK_KEY_g || keyval == GDK_KEY_G)) {
         start_translate(st, true); queue_redraw(st); return TRUE;
+    }
+    if (st->mode == SHOT_MODE_STILL && st->draw_mode && !mod_ctrl && (keyval == GDK_KEY_a || keyval == GDK_KEY_A)) {
+        st->draw_tool = (st->draw_tool == 1) ? 0 : 1; queue_redraw(st); return TRUE;
+    }
+    if (st->mode == SHOT_MODE_STILL && (keyval == GDK_KEY_b || keyval == GDK_KEY_B || keyval == GDK_KEY_d || keyval == GDK_KEY_D)) {
+        st->draw_mode = !st->draw_mode; queue_redraw(st); return TRUE;
+    }
+    if (st->mode == SHOT_MODE_STILL && !mod_ctrl && (keyval == GDK_KEY_c || keyval == GDK_KEY_C)) {
+        st->show_cursor = !st->show_cursor; queue_redraw(st); return TRUE;
+    }
+    if (st->mode == SHOT_MODE_STILL && st->draw_mode && keyval == GDK_KEY_bracketleft) {
+        st->brush_size = clamp_double(st->brush_size - 2.0, 2.0, 28.0); queue_redraw(st); return TRUE;
+    }
+    if (st->mode == SHOT_MODE_STILL && st->draw_mode && keyval == GDK_KEY_bracketright) {
+        st->brush_size = clamp_double(st->brush_size + 2.0, 2.0, 28.0); queue_redraw(st); return TRUE;
     }
     if (keyval == GDK_KEY_1) { st->mode = SHOT_MODE_STILL; queue_redraw(st); return TRUE; }
     if (keyval == GDK_KEY_2) { reset_ocr_state(st); st->mode = SHOT_MODE_VIDEO; queue_redraw(st); return TRUE; }
@@ -2611,8 +3099,8 @@ static bool ppm_read_token(FILE *fp, char *buf, size_t cap) {
     return n > 0;
 }
 
-static cairo_surface_t *capture_freeze_surface_ppm(void) {
-    FILE *fp = popen("grim -t ppm - 2>/dev/null", "r");
+static cairo_surface_t *capture_freeze_surface_ppm(bool include_cursor) {
+    FILE *fp = popen(include_cursor ? "grim -c -t ppm - 2>/dev/null" : "grim -t ppm - 2>/dev/null", "r");
     if (!fp) return NULL;
 
     char magic[16] = {0}, w_s[32] = {0}, h_s[32] = {0}, max_s[32] = {0};
@@ -2704,17 +3192,24 @@ int main(int argc, char **argv) {
     st.sel_word_end = -1;
     st.hover_word_idx = -1;
     st.hover_lang_row = -1;
+    st.brush_size = 5.0;
+    st.brush_color_idx = 0;
     langs_load_prefs(&st);
     pthread_mutex_init(&st.ocr_lock, NULL);
 
-    // Freeze desktop BEFORE mapping the overlay window via raw PPM pipe (zero zlib/disk I/O).
-    st.freeze_surf = capture_freeze_surface_ppm();
+    // Freeze desktop BEFORE mapping the overlay window via raw PPM pipe (both without and with cursor).
+    st.freeze_surf = capture_freeze_surface_ppm(false);
+    st.freeze_surf_cursor = capture_freeze_surface_ppm(true);
     if (st.freeze_surf && cairo_surface_status(st.freeze_surf) == CAIRO_STATUS_SUCCESS) {
         st.freeze_w = cairo_image_surface_get_width(st.freeze_surf);
         st.freeze_h = cairo_image_surface_get_height(st.freeze_surf);
     } else {
         if (st.freeze_surf) cairo_surface_destroy(st.freeze_surf);
         st.freeze_surf = NULL;
+    }
+    if (st.freeze_surf_cursor && cairo_surface_status(st.freeze_surf_cursor) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(st.freeze_surf_cursor);
+        st.freeze_surf_cursor = NULL;
     }
 
     GtkApplication *app = gtk_application_new("org.aurade.Screenshot", G_APPLICATION_NON_UNIQUE);
@@ -2723,7 +3218,9 @@ int main(int argc, char **argv) {
     g_object_unref(app);
 
     if (st.feedback_timer_id) g_source_remove(st.feedback_timer_id);
+    free_all_strokes(&st);
     if (st.freeze_surf) cairo_surface_destroy(st.freeze_surf);
+    if (st.freeze_surf_cursor) cairo_surface_destroy(st.freeze_surf_cursor);
     pthread_mutex_destroy(&st.ocr_lock);
     if (lock_fd >= 0) { flock(lock_fd, LOCK_UN); close(lock_fd); }
     return status;

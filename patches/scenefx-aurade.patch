@@ -341,7 +341,7 @@ index 6de3590..edad420 100644
  }
  
 diff --git a/render/fx_renderer/shaders/tex.frag b/render/fx_renderer/shaders/tex.frag
-index 8d7a166..494923f 100644
+index 8d7a166..2f783ba 100644
 --- a/render/fx_renderer/shaders/tex.frag
 +++ b/render/fx_renderer/shaders/tex.frag
 @@ -43,12 +43,18 @@ uniform float clip_radius_top_left;
@@ -379,22 +379,22 @@ index 8d7a166..494923f 100644
 +		// 3D Mirrored Dock Shelf Reflection (live reflection of windows + wallpaper above the shelf)
 +		vec2 rel = gl_FragCoord.xy - elem_pos;
 +		float v = clamp(rel.y / max(elem_sz.y, 1.0), 0.0, 1.0);
-+		float slant = 34.0 * (1.0 - v);
++		float slant = 22.0 * (1.0 - v);
 +		float left_edge = slant;
 +		float right_edge = elem_sz.x - slant;
-+		// Exact tangent-arc rounded top corners (R = 14px) matching nvgArcTo(..., 14.0)
++		// Exact tangent-arc rounded top corners (R = 14px) matching nvgArcTo(..., 14.0) for (22, 26) slant
 +		float cr = 14.0;
 +		float edge_alpha = smoothstep(left_edge - 0.9, left_edge + 0.9, rel.x) *
 +			smoothstep(right_edge + 0.9, right_edge - 0.9, rel.x) *
 +			smoothstep(-0.5, 0.8, rel.y);
-+		float tl_cx = 34.0 + cr * 0.3385;
-+		float tr_cx = elem_sz.x - 34.0 - cr * 0.3385;
++		float tl_cx = 22.0 + cr * 0.4638;
++		float tr_cx = elem_sz.x - 22.0 - cr * 0.4638;
 +		vec2 pl = vec2(rel.x - tl_cx, rel.y - cr);
-+		if (pl.x < 0.0 && pl.y < 0.0 && (0.7944 * pl.x - 0.6074 * pl.y) > 0.0) {
++		if (pl.x < 0.0 && pl.y < 0.0 && (0.6459 * pl.x - 0.7634 * pl.y) > 0.0) {
 +			edge_alpha = min(edge_alpha, smoothstep(cr + 0.8, cr - 0.8, length(pl)));
 +		}
 +		vec2 pr = vec2(rel.x - tr_cx, rel.y - cr);
-+		if (pr.x > 0.0 && pr.y < 0.0 && (-0.7944 * pr.x - 0.6074 * pr.y) > 0.0) {
++		if (pr.x > 0.0 && pr.y < 0.0 && (-0.6459 * pr.x - 0.7634 * pr.y) > 0.0) {
 +			edge_alpha = min(edge_alpha, smoothstep(cr + 0.8, cr - 0.8, length(pr)));
 +		}
 +		if (edge_alpha <= 0.001) {
