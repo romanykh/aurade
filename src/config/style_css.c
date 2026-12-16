@@ -404,7 +404,81 @@ static void apply_property(aurade_styles_t *st, style_rule_t *rule, const char *
         else if (strcasecmp(val, "bottom-right") == 0) { rule->position = STYLE_POS_BOTTOM_RIGHT; rule->has_position = true; }
         else if (strcasecmp(val, "top") == 0)          { rule->position = STYLE_POS_TOP;          rule->has_position = true; }
         else if (strcasecmp(val, "bottom") == 0)       { rule->position = STYLE_POS_BOTTOM;       rule->has_position = true; }
+        else if (strcasecmp(val, "left") == 0)         { rule->position = STYLE_POS_LEFT;         rule->has_position = true; }
+        else if (strcasecmp(val, "right") == 0)        { rule->position = STYLE_POS_RIGHT;        rule->has_position = true; }
         else if (strcasecmp(val, "center") == 0)       { rule->position = STYLE_POS_CENTER;       rule->has_position = true; }
+    } else if (strcasecmp(prop, "zoom") == 0 || strcasecmp(prop, "magnification") == 0 || strcasecmp(prop, "dock-zoom") == 0) {
+        rule->has_zoom = true;
+        if (strcasecmp(val, "none") == 0 || strcasecmp(val, "false") == 0 ||
+            strcasecmp(val, "off") == 0 || strcmp(val, "0") == 0) {
+            rule->zoom_enabled = false;
+        } else {
+            rule->zoom_enabled = true;
+        }
+    } else if (strcasecmp(prop, "icon") == 0) {
+        const char *p = val;
+        if (strncasecmp(p, "url(", 4) == 0) p += 4;
+        while (*p && (isspace((unsigned char)*p) || *p == '"' || *p == '\'')) p++;
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "%s", p);
+        size_t len = strlen(tmp);
+        while (len > 0 && (isspace((unsigned char)tmp[len - 1]) || tmp[len - 1] == ')' ||
+                           tmp[len - 1] == '"' || tmp[len - 1] == '\'')) {
+            tmp[--len] = '\0';
+        }
+        if (tmp[0]) {
+            snprintf(rule->icon_path, sizeof(rule->icon_path), "%s", tmp);
+            rule->has_icon = true;
+        }
+    } else if (strcasecmp(prop, "icon-size") == 0) {
+        if (parse_float_unit(val, &fv) && fv >= 16.0f && fv <= 128.0f) {
+            rule->icon_size = fv;
+            rule->has_icon_size = true;
+        }
+    } else if (strcasecmp(prop, "layout") == 0) {
+        snprintf(rule->layout, sizeof(rule->layout), "%s", val);
+        rule->has_layout = true;
+    } else if (strcasecmp(prop, "grid-columns") == 0 || strcasecmp(prop, "columns") == 0) {
+        int c = atoi(val);
+        if (c >= 1 && c <= 8) { rule->grid_cols = c; rule->has_grid_cols = true; }
+    } else if (strcasecmp(prop, "grid-column") == 0) {
+        int col = 1, span = 1;
+        const char *sp = strcasestr(val, "span");
+        if (sscanf(val, "%d", &col) == 1 && col >= 1 && col <= 8) {
+            if (sp) {
+                int s = atoi(sp + 4);
+                if (s >= 1 && s <= 8) span = s;
+            }
+            rule->grid_col = col;
+            rule->grid_col_span = span;
+            rule->has_grid_col = true;
+        }
+    } else if (strcasecmp(prop, "grid-row") == 0) {
+        int row = 1, span = 1;
+        const char *sp = strcasestr(val, "span");
+        if (sscanf(val, "%d", &row) == 1 && row >= 1 && row <= 12) {
+            if (sp) {
+                int s = atoi(sp + 4);
+                if (s >= 1 && s <= 8) span = s;
+            }
+            rule->grid_row = row;
+            rule->grid_row_span = span;
+            rule->has_grid_row = true;
+        }
+    } else if (strcasecmp(prop, "gap") == 0) {
+        if (parse_float_unit(val, &fv) && fv >= 0.0f && fv <= 48.0f) {
+            rule->gap = fv;
+            rule->has_gap = true;
+        }
+    } else if (strcasecmp(prop, "shape") == 0) {
+        snprintf(rule->shape, sizeof(rule->shape), "%s", val);
+        rule->has_shape = true;
+    } else if (strcasecmp(prop, "slider-style") == 0) {
+        rule->has_slider_style = true;
+        rule->slider_thin = (strcasecmp(val, "thin") == 0 || strcasecmp(val, "tahoe") == 0 || strcasecmp(val, "line") == 0);
+    } else if (strcasecmp(prop, "order") == 0) {
+        rule->order = atoi(val);
+        rule->has_order = true;
     } else if (strcasecmp(prop, "transition-duration") == 0 || strcasecmp(prop, "animation-duration") == 0) {
         double sec = 0.2;
         if (parse_duration_sec(val, &sec)) { rule->duration_sec = sec; rule->has_duration = true; }

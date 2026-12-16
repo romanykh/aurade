@@ -4929,13 +4929,20 @@ static void on_dock_mag_radius_changed(double val, gpointer user_data) { (void)u
 
 static void on_dock_theme_changed(int idx, gpointer user_data) {
     (void)user_data;
-    if (idx == 0) strncpy(g_config.dock_theme, DOCK_THEME_MODERN, sizeof(g_config.dock_theme) - 1);
-    else if (idx == 1) strncpy(g_config.dock_theme, DOCK_THEME_TABLE_3D, sizeof(g_config.dock_theme) - 1);
-    else if (idx == 2) strncpy(g_config.dock_theme, DOCK_THEME_PLANK, sizeof(g_config.dock_theme) - 1);
+    if (idx == 0) snprintf(g_config.dock_theme, sizeof(g_config.dock_theme), "%s", DOCK_THEME_MODERN);
+    else if (idx == 1) snprintf(g_config.dock_theme, sizeof(g_config.dock_theme), "%s", DOCK_THEME_TABLE_3D);
+    else if (idx == 2) snprintf(g_config.dock_theme, sizeof(g_config.dock_theme), "%s", DOCK_THEME_PLANK);
+}
+
+static void on_dock_position_changed(int idx, gpointer user_data) {
+    (void)user_data;
+    if (idx == 1) snprintf(g_config.dock_position, sizeof(g_config.dock_position), "%s", DOCK_POS_LEFT);
+    else if (idx == 2) snprintf(g_config.dock_position, sizeof(g_config.dock_position), "%s", DOCK_POS_RIGHT);
+    else snprintf(g_config.dock_position, sizeof(g_config.dock_position), "%s", DOCK_POS_BOTTOM);
 }
 
 GtkWidget *build_page_dock(void) {
-    GtkWidget *page = ui_page_container("Dock", "Autohide, intellihide, icon sizing, and magnification.");
+    GtkWidget *page = ui_page_container("Dock", "Position, autohide, intellihide, icon sizing, and magnification.");
 
     // Theme & Style Card
     GtkWidget *c_look = ui_card(page, "THEME & STYLE");
@@ -4945,6 +4952,13 @@ GtkWidget *build_page_dock(void) {
     else if (strcmp(g_config.dock_theme, DOCK_THEME_PLANK) == 0) sel_theme = 2;
     GtkWidget *dd_th = ui_dropdown(DOCK_THEMES, 3, sel_theme, on_dock_theme_changed, NULL);
     ui_add_row(c_look, "Dock Theme", "Choose between modern floating pill, classic 3D glass table shelf, or Plank shelf", dd_th, "preferences-desktop-theme-symbolic", "badge-appearance");
+
+    static const char *const DOCK_POSITIONS[] = { "Bottom", "Left", "Right", NULL };
+    int sel_pos = 0;
+    if (strcasecmp(g_config.dock_position, DOCK_POS_LEFT) == 0) sel_pos = 1;
+    else if (strcasecmp(g_config.dock_position, DOCK_POS_RIGHT) == 0) sel_pos = 2;
+    GtkWidget *dd_pos = ui_dropdown(DOCK_POSITIONS, 3, sel_pos, on_dock_position_changed, NULL);
+    ui_add_row(c_look, "Dock Position", "Place the dock on the bottom, left, or right edge of the screen", dd_pos, "view-paged-symbolic", "badge-dock");
 
     // Behaviour Card
     GtkWidget *c_behave = ui_card(page, "BEHAVIOUR");

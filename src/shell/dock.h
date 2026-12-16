@@ -11,7 +11,9 @@ typedef struct {
     aura_image_t *icon_surface;
     double current_scale;
     double center_x;
+    double center_y;
     double rest_center_x;
+    double rest_center_y;
     double slot_shift;
     double width;
     bool is_running;
@@ -40,12 +42,19 @@ typedef struct {
     bool is_separator;
 } dock_menu_row_t;
 
+typedef enum {
+    DOCK_POS_ENUM_BOTTOM = 0,
+    DOCK_POS_ENUM_LEFT   = 1,
+    DOCK_POS_ENUM_RIGHT  = 2,
+} dock_pos_t;
+
 typedef struct aurade_dock {
     aurade_server_t *server;
     nvg_buffer_t *nvg_buf;
     struct wlr_scene_buffer *scene_buffer;
 
     int screen_width, screen_height;
+    int buffer_width;
     int buffer_height;
 
     // Dock pill in screen coordinates (for hit-testing).
@@ -62,6 +71,7 @@ typedef struct aurade_dock {
     bool enabled;
     bool needs_render;
     struct wlr_scene_blur *blur_node;
+    double pill_local_x;
     double pill_local_y;
     double pill_r;
 
@@ -82,12 +92,21 @@ typedef struct aurade_dock {
     bool is_dragging;
     bool drag_orig_pinned;
     double drag_start_x, drag_start_y;
-    double drag_current_x;
+    double drag_current_x, drag_current_y;
 
     // External drag-to-pin hover state (e.g. from Launchpad)
     bool ext_drag_active;
     int ext_drag_insert_idx;
     double ext_drag_gap_anim;
+
+    // Scroll state (used when many icons overflow the screen height/width)
+    double scroll_offset;
+    double scroll_target;
+    double scroll_max;
+
+    // Custom Launchpad icon override (via CSS dock-launchpad { icon: ...; icon-size: ...; })
+    char lp_custom_icon_path[256];
+    aura_image_t *lp_custom_icon;
 
     // Right-click context menu
     nvg_buffer_t *menu_nvg_buf;
@@ -106,8 +125,12 @@ void dock_handle_motion(aurade_dock_t *dock, double mouse_x, double mouse_y);
 bool dock_handle_press(aurade_dock_t *dock, double x, double y);
 bool dock_handle_release(aurade_dock_t *dock, double x, double y);
 bool dock_handle_click(aurade_dock_t *dock, double x, double y);
+bool dock_handle_scroll(aurade_dock_t *dock, double delta_x, double delta_y);
 bool dock_pointer_owns(aurade_dock_t *dock, double x, double y);
 int dock_reserved_bottom(const aurade_dock_t *dock);
+int dock_reserved_left(const aurade_dock_t *dock);
+int dock_reserved_right(const aurade_dock_t *dock);
+dock_pos_t dock_effective_pos(const aurade_dock_t *dock);
 void dock_update_running_state(aurade_dock_t *dock);
 void dock_refresh(aurade_server_t *server);
 void dock_render(aurade_dock_t *dock);

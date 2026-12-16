@@ -28,6 +28,8 @@ typedef enum {
     CC_MODULE_USER,
     CC_MODULE_ACCESSIBILITY,
     CC_MODULE_SETTINGS,
+    CC_MODULE_DARK_MODE,
+    CC_MODULE_SCREENSHOT,
 } cc_module_t;
 
 typedef enum {
@@ -135,11 +137,14 @@ typedef struct {
     int audio_app_count;
 } cc_probe_snapshot_t;
 
+#define CC_MAX_TILE_BLURS 14
+
 typedef struct aurade_control_center {
     aurade_server_t *server;
     nvg_buffer_t *nvg_buf;
     struct wlr_scene_buffer *scene_buffer;
     struct wlr_scene_blur *blur_node;
+    struct wlr_scene_blur *tile_blurs[CC_MAX_TILE_BLURS];
 
     int screen_width, screen_height;
     bool active;
@@ -305,6 +310,7 @@ void control_center_handle_motion(aurade_control_center_t *cc, double x, double 
 void control_center_handle_release(aurade_control_center_t *cc, double x, double y);
 bool control_center_handle_key(aurade_control_center_t *cc, uint32_t keyval, bool pressed);
 void control_center_render(aurade_control_center_t *cc);
+bool control_center_uses_outer_blur(const aurade_control_center_t *cc);
 void control_center_destroy(aurade_control_center_t *cc);
 
 /* Geometry helpers (also used by tools/cc_preview.c). */

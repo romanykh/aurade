@@ -8,6 +8,9 @@
 #include "../gestures/physics.h"
 
 #define MAX_CUSTOM_SHORTCUTS 32
+#define DOCK_POS_BOTTOM     "bottom"
+#define DOCK_POS_LEFT       "left"
+#define DOCK_POS_RIGHT      "right"
 
 typedef struct {
     char name[64];
@@ -114,6 +117,7 @@ typedef struct {
     double dock_max_scale;
     double dock_mag_radius;
     char dock_theme[32];            // "modern", "table_3d", "plank"
+    char dock_position[16];         // "bottom", "left", "right"
     double dock_opacity;            // 0.0 (transparent) to 1.0 (solid)
     int dock_pinned_count;
     struct {

@@ -211,6 +211,9 @@ typedef struct {
 
 typedef struct {
     bool show_now_playing;
+    bool css_grid_mode;
+    bool floating_container;
+    bool slider_thin;
     // Connectivity (left column)
     cc_rect_t conn;
     cc_rect_t wifi_row, wifi_badge;
@@ -226,6 +229,8 @@ typedef struct {
     cc_rect_t screen_kbd_tile, screen_kbd_badge;
     cc_rect_t kbd_tile, kbd_badge;
     cc_rect_t mirror_tile, mirror_badge;
+    cc_rect_t darkmode_tile;
+    cc_rect_t screenshot_tile;
 
     // Display
     cc_rect_t display, display_track, display_detail;
@@ -258,6 +263,60 @@ static uint64_t cc_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000);
+}
+
+static cc_rect_t cc_css_grid_rect(const aurade_styles_t *st, const char *sel,
+                                  int def_col, int def_cspan, int def_row, int def_rspan,
+                                  double pad, double gap, double cell_w, double row_h,
+                                  double *max_bottom) {
+    const style_rule_t *r = st ? styles_get(st, sel, STYLE_STATE_NORMAL) : NULL;
+    if (r && r->has_display && r->display_none) {
+        return (cc_rect_t){0, 0, 0, 0};
+    }
+    int col = (r && r->has_grid_col) ? r->grid_col : def_col;
+    int cspan = (r && r->has_grid_col) ? r->grid_col_span : def_cspan;
+    int row = (r && r->has_grid_row) ? r->grid_row : def_row;
+    int rspan = (r && r->has_grid_row) ? r->grid_row_span : def_rspan;
+    if (col < 1) col = 1;
+    if (cspan < 1) cspan = 1;
+    if (row < 1) row = 1;
+    if (rspan < 1) rspan = 1;
+    double x = pad + (col - 1) * (cell_w + gap);
+    double y = pad + (row - 1) * (row_h + gap);
+    double w = cspan * cell_w + (cspan - 1) * gap;
+    double h = rspan * row_h + (rspan - 1) * gap;
+    if (r && r->has_height && r->height > 12.0f) h = (double)r->height;
+    if (max_bottom && y + h > *max_bottom) *max_bottom = y + h;
+    return (cc_rect_t){x, y, w, h};
+}
+
+static bool cc_uses_css_grid(const aurade_control_center_t *cc) {
+    if (!cc || !cc->server) return true;
+    const aurade_styles_t *st = (cc->server->styles && cc->server->styles->enabled) ? cc->server->styles : NULL;
+    if (!st) return true;
+    const style_rule_t *sr_cc = styles_get(st, "control-center", STYLE_STATE_NORMAL);
+    if (sr_cc && sr_cc->has_layout) {
+        if (strcasecmp(sr_cc->layout, "classic") == 0 || strcasecmp(sr_cc->layout, "boxed") == 0)
+            return false;
+        if (strcasecmp(sr_cc->layout, "floating") == 0 ||
+            strcasecmp(sr_cc->layout, "tahoe") == 0 ||
+            strcasecmp(sr_cc->layout, "grid") == 0) {
+            return true;
+        }
+    }
+    static const char *const mods[] = {
+        "cc-wifi", "cc-bluetooth", "cc-hotspot", "cc-media", "cc-dnd",
+        "cc-connect", "cc-osk", "cc-display", "cc-sound", "cc-darkmode",
+        "cc-battery", "cc-settings", "cc-screenshot", NULL
+    };
+    for (int i = 0; mods[i]; i++) {
+        const style_rule_t *r = styles_get(st, mods[i], STYLE_STATE_NORMAL);
+        if (r && (r->has_grid_col || r->has_grid_row)) return true;
+    }
+    // Boxed CSS themes (e.g. ChromeOS Quick Settings) that set an opaque control-center background
+    // without requesting tahoe/grid layout keep the classic boxed container.
+    if (sr_cc && sr_cc->has_bg && sr_cc->bg.a >= 0.05f) return false;
+    return true;
 }
 
 static cc_layout_t cc_layout_for_page(const aurade_control_center_t *cc, cc_page_t page) {
@@ -313,6 +372,91 @@ static cc_layout_t cc_layout_for_page(const aurade_control_center_t *cc, cc_page
         if (y < 140.0) y = 140.0;
         if (y > CC_MAX_PANEL_H) y = CC_MAX_PANEL_H;
         L.panel_h = y;
+        return L;
+    }
+
+    if (cc_uses_css_grid(cc)) {
+        const aurade_styles_t *st = (cc->server && cc->server->styles && cc->server->styles->enabled)
+                                    ? cc->server->styles : NULL;
+        const style_rule_t *sr_cc = st ? styles_get(st, "control-center", STYLE_STATE_NORMAL) : NULL;
+        const style_rule_t *sr_sl = st ? styles_get(st, "cc-slider", STYLE_STATE_NORMAL) : NULL;
+        L.css_grid_mode = true;
+        bool explicit_box = (sr_cc && ((sr_cc->has_bg && sr_cc->bg.a >= 0.02f) ||
+            (sr_cc->has_layout && strcasecmp(sr_cc->layout, "grid") == 0)));
+        L.floating_container = !explicit_box;
+        L.slider_thin = (sr_sl && sr_sl->has_slider_style) ? sr_sl->slider_thin : L.floating_container;
+
+        int cols = (sr_cc && sr_cc->has_grid_cols) ? sr_cc->grid_cols : 4;
+        double gap = (sr_cc && sr_cc->has_gap) ? (double)sr_cc->gap : 12.0;
+        double pad = (sr_cc && sr_cc->has_pad_left) ? (double)sr_cc->pad_left : 10.0;
+        double cell_w = (CC_WIDTH - pad * 2.0 - gap * (cols - 1)) / (double)cols;
+        double row_h = cell_w;
+        double max_b = pad;
+
+        L.wifi_row = cc_css_grid_rect(st, "cc-wifi", 1, 2, 1, 1, pad, gap, cell_w, row_h, &max_b);
+        if (L.wifi_row.w > 0) {
+            double bsz = fmin(42.0, L.wifi_row.h - 18.0);
+            L.wifi_badge = (cc_rect_t){L.wifi_row.x + 12.0, L.wifi_row.y + (L.wifi_row.h - bsz) * 0.5, bsz, bsz};
+        }
+        L.bt_row = cc_css_grid_rect(st, "cc-bluetooth", 1, 1, 2, 1, pad, gap, cell_w, row_h, &max_b);
+        L.bt_badge = L.bt_row;
+        L.hotspot_row = cc_css_grid_rect(st, "cc-hotspot", 2, 1, 2, 1, pad, gap, cell_w, row_h, &max_b);
+        L.hotspot_badge = L.hotspot_row;
+        L.airdrop_row = L.hotspot_row;
+        L.airdrop_badge = L.hotspot_badge;
+
+        L.np = cc_css_grid_rect(st, "cc-media", 3, 2, 1, 2, pad, gap, cell_w, row_h, &max_b);
+        L.show_now_playing = (L.np.w > 0 && L.np.h > 0);
+        if (L.show_now_playing) {
+            double by = L.np.y + L.np.h - 36.0;
+            double cx = L.np.x + L.np.w * 0.5;
+            L.np_prev = (cc_rect_t){cx - 52.0, by, 28.0, 28.0};
+            L.np_play = (cc_rect_t){cx - 16.0, by - 2.0, 32.0, 32.0};
+            L.np_next = (cc_rect_t){cx + 24.0, by, 28.0, 28.0};
+        }
+
+        L.focus = cc_css_grid_rect(st, "cc-dnd", 1, 2, 3, 1, pad, gap, cell_w, row_h, &max_b);
+        if (L.focus.w > 0) {
+            double bsz = fmin(40.0, L.focus.h - 20.0);
+            L.focus_badge = (cc_rect_t){L.focus.x + 12.0, L.focus.y + (L.focus.h - bsz) * 0.5, bsz, bsz};
+        }
+        L.aura_connect_tile = cc_css_grid_rect(st, "cc-connect", 3, 1, 3, 1, pad, gap, cell_w, row_h, &max_b);
+        L.aura_connect_badge = L.aura_connect_tile;
+        L.screen_kbd_tile = cc_css_grid_rect(st, "cc-osk", 4, 1, 3, 1, pad, gap, cell_w, row_h, &max_b);
+        L.screen_kbd_badge = L.screen_kbd_tile;
+
+        L.display = cc_css_grid_rect(st, "cc-display", 1, 4, 4, 1, pad, gap, cell_w, row_h, &max_b);
+        if (L.display.w > 0) {
+            if (L.slider_thin) {
+                L.display_track = (cc_rect_t){L.display.x + 42.0, L.display.y + L.display.h - 32.0, L.display.w - 84.0, 24.0};
+                L.display_detail = (cc_rect_t){0, 0, 0, 0};
+            } else {
+                double det = 28.0;
+                L.display_track = (cc_rect_t){L.display.x + 12.0, L.display.y + 28.0, L.display.w - 24.0 - det - 8.0, 28.0};
+                L.display_detail = (cc_rect_t){L.display.x + L.display.w - 12.0 - det, L.display.y + 28.0, det, det};
+            }
+        }
+
+        L.sound = cc_css_grid_rect(st, "cc-sound", 1, 4, 5, 1, pad, gap, cell_w, row_h, &max_b);
+        if (L.sound.w > 0) {
+            if (L.slider_thin) {
+                double det = 30.0;
+                L.sound_detail = (cc_rect_t){L.sound.x + L.sound.w - 16.0 - det, L.sound.y + L.sound.h - 35.0, det, det};
+                L.sound_track = (cc_rect_t){L.sound.x + 42.0, L.sound.y + L.sound.h - 32.0, L.sound.w - 84.0 - det - 12.0, 24.0};
+            } else {
+                double det = 28.0;
+                L.sound_track = (cc_rect_t){L.sound.x + 12.0, L.sound.y + 28.0, L.sound.w - 24.0 - det - 8.0, 28.0};
+                L.sound_detail = (cc_rect_t){L.sound.x + L.sound.w - 12.0 - det, L.sound.y + 28.0, det, det};
+            }
+        }
+
+        L.darkmode_tile = cc_css_grid_rect(st, "cc-darkmode", 1, 1, 6, 1, pad, gap, cell_w, row_h, &max_b);
+        L.footer_battery = cc_css_grid_rect(st, "cc-battery", 2, 1, 6, 1, pad, gap, cell_w, row_h, &max_b);
+        L.footer_settings = cc_css_grid_rect(st, "cc-settings", 3, 1, 6, 1, pad, gap, cell_w, row_h, &max_b);
+        L.screenshot_tile = cc_css_grid_rect(st, "cc-screenshot", 4, 1, 6, 1, pad, gap, cell_w, row_h, &max_b);
+
+        L.panel_h = max_b + pad;
+        if (L.panel_h > CC_MAX_PANEL_H) L.panel_h = CC_MAX_PANEL_H;
         return L;
     }
 
@@ -1879,6 +2023,33 @@ static void media_command(aurade_control_center_t *cc, const char *command) {
 static int cc_module_at(const cc_layout_t *L, double x, double y) {
     if (x < 0 || y < 0 || x > CC_WIDTH || y > L->panel_h) return CC_MODULE_NONE;
 
+    if (L->css_grid_mode) {
+        if (cc_hit(x, y, L->wifi_row)) {
+            if (cc_hit(x, y, L->wifi_badge)) return CC_MODULE_WIFI_TOGGLE;
+            return CC_MODULE_WIFI;
+        }
+        if (cc_hit(x, y, L->bt_row)) return CC_MODULE_BLUETOOTH;
+        if (cc_hit(x, y, L->hotspot_row)) return CC_MODULE_HOTSPOT;
+        if (cc_hit(x, y, L->focus)) return CC_MODULE_FOCUS;
+        if (cc_hit(x, y, L->aura_connect_tile)) return CC_MODULE_AURA_CONNECT;
+        if (cc_hit(x, y, L->screen_kbd_tile)) return CC_MODULE_SCREEN_KEYBOARD;
+        if (cc_hit(x, y, L->display_detail)) return CC_MODULE_DISPLAY_DETAIL;
+        if (cc_hit(x, y, L->display_track) || cc_hit(x, y, L->display)) return CC_MODULE_DISPLAY;
+        if (cc_hit(x, y, L->sound_detail)) return CC_MODULE_SOUND_DETAIL;
+        if (cc_hit(x, y, L->sound_track) || cc_hit(x, y, L->sound)) return CC_MODULE_SOUND;
+        if (L->show_now_playing && cc_hit(x, y, L->np)) {
+            if (cc_hit(x, y, L->np_prev)) return CC_MODULE_PREV;
+            if (cc_hit(x, y, L->np_play)) return CC_MODULE_PLAY;
+            if (cc_hit(x, y, L->np_next)) return CC_MODULE_NEXT;
+            return CC_MODULE_NP_CARD;
+        }
+        if (cc_hit(x, y, L->darkmode_tile)) return CC_MODULE_DARK_MODE;
+        if (cc_hit(x, y, L->footer_battery)) return CC_MODULE_BATTERY;
+        if (cc_hit(x, y, L->footer_settings)) return CC_MODULE_SETTINGS;
+        if (cc_hit(x, y, L->screenshot_tile)) return CC_MODULE_SCREENSHOT;
+        return CC_MODULE_NONE;
+    }
+
     if (cc_hit(x, y, L->conn)) {
         if (cc_hit(x, y, L->wifi_badge)) return CC_MODULE_WIFI_TOGGLE;
         if (cc_hit(x, y, L->wifi_row)) return CC_MODULE_WIFI;
@@ -1916,7 +2087,8 @@ static void cc_panel_origin(const aurade_control_center_t *cc, double *ox, doubl
     double px = (cc->screen_width - CC_MARGIN_RIGHT) - CC_WIDTH;
     double py = TOPBAR_HEIGHT + CC_MARGIN_TOP;
     const style_rule_t *sr_cc = (cc && cc->server) ? styles_get(cc->server->styles, "control-center", STYLE_STATE_NORMAL) : NULL;
-    bool bottom = (cc && cc->server && cc->server->topbar && topbar_is_bottom(cc->server->topbar));
+    bool topbar_bottom = (cc && cc->server && cc->server->topbar && topbar_is_bottom(cc->server->topbar));
+    bool bottom = topbar_bottom;
     if (sr_cc && sr_cc->has_position) {
         if (sr_cc->position == STYLE_POS_BOTTOM_RIGHT || sr_cc->position == STYLE_POS_BOTTOM_LEFT || sr_cc->position == STYLE_POS_BOTTOM) {
             bottom = true;
@@ -1936,8 +2108,10 @@ static void cc_panel_origin(const aurade_control_center_t *cc, double *ox, doubl
         double mb = (sr_cc && sr_cc->has_margin_bottom) ? (double)sr_cc->margin_bottom : 72.0;
         py = cc->screen_height - ph - mb;
         if (py < 8.0) py = 8.0;
-    } else if (sr_cc && sr_cc->has_margin_top) {
-        py = TOPBAR_HEIGHT + (double)sr_cc->margin_top;
+    } else {
+        double top_off = topbar_bottom ? 0.0 : TOPBAR_HEIGHT;
+        double mt = (sr_cc && sr_cc->has_margin_top) ? (double)sr_cc->margin_top : CC_MARGIN_TOP;
+        py = top_off + mt;
     }
     if (ox) *ox = px;
     if (oy) *oy = py;
@@ -2188,6 +2362,14 @@ aurade_control_center_t *control_center_create(aurade_server_t *server) {
         wlr_scene_blur_set_corner_radius(cc->blur_node, CC_RADIUS);
         wlr_scene_blur_set_liquid_glass(cc->blur_node, server->config.glass_control_center.liquid_glass);
     }
+    for (int i = 0; i < CC_MAX_TILE_BLURS; i++) {
+        cc->tile_blurs[i] = wlr_scene_blur_create(server->overlay_tree, 64, 64);
+        if (cc->tile_blurs[i]) {
+            wlr_scene_node_place_below(&cc->tile_blurs[i]->node, &cc->scene_buffer->node);
+            wlr_scene_node_set_enabled(&cc->tile_blurs[i]->node, false);
+            wlr_scene_blur_set_liquid_glass(cc->tile_blurs[i], server->config.glass_control_center.liquid_glass);
+        }
+    }
 
     control_center_render(cc);
     cc_schedule_refresh(cc, 100);
@@ -2314,9 +2496,77 @@ static void cc_apply_transform(aurade_control_center_t *cc, double p) {
         wlr_scene_blur_set_alpha(cc->blur_node, (float)opacity);
         wlr_scene_blur_set_liquid_glass(cc->blur_node, gcc.liquid_glass);
         bool cc_glass = (gcc.blur > 0.01 || gcc.liquid_glass);
+        bool outer_blur = control_center_uses_outer_blur(cc);
         wlr_scene_blur_set_strength(cc->blur_node, (float)(gcc.blur * opacity));
-        wlr_scene_node_set_enabled(&cc->blur_node->node, cc->active && (opacity > 0.05) && cc_glass);
+        wlr_scene_node_set_enabled(&cc->blur_node->node,
+                                   cc->active && (opacity > 0.05) && cc_glass && outer_blur);
+
+        // Per-tile hardware Liquid Glass blur for floating CSS grid layouts (macOS 26 Tahoe)
+        bool show_tile_blurs = cc->active && (opacity > 0.05) && cc_glass && !outer_blur;
+        if (show_tile_blurs) {
+            cc_layout_t L = cc_layout_for_page(cc, CC_PAGE_MAIN);
+            const aurade_styles_t *st = cc->server ? cc->server->styles : NULL;
+            struct { cc_rect_t r; const char *sel; float def_rad; } tiles[13] = {
+                { L.wifi_row,          "cc-wifi",       (float)(L.wifi_row.h * 0.5) },
+                { L.bt_row,            "cc-bluetooth",  (float)(L.bt_row.w * 0.5) },
+                { L.hotspot_row,       "cc-hotspot",    (float)(L.hotspot_row.w * 0.5) },
+                { L.np,                "cc-media",      26.0f },
+                { L.focus,             "cc-dnd",        (float)(L.focus.h * 0.5) },
+                { L.aura_connect_tile, "cc-connect",    (float)(L.aura_connect_tile.w * 0.5) },
+                { L.screen_kbd_tile,   "cc-osk",        (float)(L.screen_kbd_tile.w * 0.5) },
+                { L.display,           "cc-display",    26.0f },
+                { L.sound,             "cc-sound",      26.0f },
+                { L.darkmode_tile,     "cc-darkmode",   (float)(L.darkmode_tile.w * 0.5) },
+                { L.footer_battery,    "cc-battery",    (float)(L.footer_battery.w * 0.5) },
+                { L.footer_settings,   "cc-settings",   (float)(L.footer_settings.w * 0.5) },
+                { L.screenshot_tile,   "cc-screenshot", (float)(L.screenshot_tile.w * 0.5) },
+            };
+            for (int i = 0; i < CC_MAX_TILE_BLURS; i++) {
+                struct wlr_scene_blur *tb = cc->tile_blurs[i];
+                if (!tb) continue;
+                if (i >= 13 || tiles[i].r.w <= 1.0 || tiles[i].r.h <= 1.0) {
+                    wlr_scene_node_set_enabled(&tb->node, false);
+                    continue;
+                }
+                const style_rule_t *tsr = st ? styles_get(st, tiles[i].sel, STYLE_STATE_NORMAL) : NULL;
+                float tr = tiles[i].def_rad;
+                if (tsr && tsr->has_border_radius) tr = tsr->border_radius;
+                if (tsr && tsr->has_shape) {
+                    if (strcasecmp(tsr->shape, "circle") == 0 || strcasecmp(tsr->shape, "pill") == 0) {
+                        tr = (float)(fmin(tiles[i].r.w, tiles[i].r.h) * 0.5);
+                    }
+                }
+                int tx = (int)lround(node_x + sx * (CC_SHADOW_PAD + tiles[i].r.x));
+                int ty = (int)lround(node_y + sy * (CC_SHADOW_PAD + tiles[i].r.y));
+                int tw = (int)lround(tiles[i].r.w * sx);
+                int th = (int)lround(tiles[i].r.h * sy);
+                if (tw < 4) tw = 4;
+                if (th < 4) th = 4;
+                int irad = (int)lround(tr * fmin(sx, sy));
+                int mmax = (tw < th ? tw : th) / 2;
+                if (irad > mmax) irad = mmax;
+                if (irad < 0) irad = 0;
+                wlr_scene_blur_set_size(tb, tw, th);
+                wlr_scene_blur_set_corner_radius(tb, irad);
+                wlr_scene_node_set_position(&tb->node, tx, ty);
+                wlr_scene_blur_set_alpha(tb, (float)opacity);
+                wlr_scene_blur_set_liquid_glass(tb, gcc.liquid_glass);
+                wlr_scene_blur_set_strength(tb, (float)(gcc.blur * opacity));
+                wlr_scene_node_set_enabled(&tb->node, true);
+            }
+        } else {
+            for (int i = 0; i < CC_MAX_TILE_BLURS; i++) {
+                if (cc->tile_blurs[i]) wlr_scene_node_set_enabled(&cc->tile_blurs[i]->node, false);
+            }
+        }
     }
+}
+
+bool control_center_uses_outer_blur(const aurade_control_center_t *cc) {
+    if (!cc) return false;
+    if (cc->current_page != CC_PAGE_MAIN) return true;
+    cc_layout_t L = cc_layout_for_page(cc, CC_PAGE_MAIN);
+    return !L.floating_container;
 }
 
 void control_center_update_progress(aurade_control_center_t *cc, double progress) {
@@ -2329,6 +2579,12 @@ void control_center_update_progress(aurade_control_center_t *cc, double progress
         if (cc->blur_node) {
             wlr_scene_node_set_enabled(&cc->blur_node->node, false);
             wlr_scene_blur_set_alpha(cc->blur_node, 1.0f);
+        }
+        for (int i = 0; i < CC_MAX_TILE_BLURS; i++) {
+            if (cc->tile_blurs[i]) {
+                wlr_scene_node_set_enabled(&cc->tile_blurs[i]->node, false);
+                wlr_scene_blur_set_alpha(cc->tile_blurs[i], 1.0f);
+            }
         }
         cc->active = false;
         cc->hover = CC_MODULE_NONE;
@@ -2374,6 +2630,12 @@ void control_center_end(aurade_control_center_t *cc, bool opened) {
         if (cc->blur_node) {
             wlr_scene_node_set_enabled(&cc->blur_node->node, false);
             wlr_scene_blur_set_alpha(cc->blur_node, 1.0f);
+        }
+        for (int i = 0; i < CC_MAX_TILE_BLURS; i++) {
+            if (cc->tile_blurs[i]) {
+                wlr_scene_node_set_enabled(&cc->tile_blurs[i]->node, false);
+                wlr_scene_blur_set_alpha(cc->tile_blurs[i], 1.0f);
+            }
         }
         if (cc->server && cc->server->topbar) topbar_render(cc->server->topbar);
     } else {
@@ -2740,8 +3002,362 @@ static const char *cc_hotspot_status(const aurade_control_center_t *cc) {
     return "Off";
 }
 
+static void nvg_cc_tahoe_glass_shape(NVGcontext *vg, cc_rect_t r, float rad,
+                                     const style_rule_t *sr, const style_rule_t *sr_card,
+                                     const cc_theme_t *t,
+                                     bool hovered, bool pressed, bool solid_active) {
+    float x = (float)r.x, y = (float)r.y, w = (float)r.w, h = (float)r.h;
+    if (w <= 1.0f || h <= 1.0f) return;
+    if (sr && sr->has_border_radius) rad = sr->border_radius;
+    else if (sr_card && sr_card->has_border_radius) rad = sr_card->border_radius;
+    if (sr && sr->has_shape) {
+        if (strcasecmp(sr->shape, "circle") == 0 || strcasecmp(sr->shape, "pill") == 0) {
+            rad = fminf(w, h) * 0.5f;
+        }
+    }
+    if (rad > fminf(w, h) * 0.5f) rad = fminf(w, h) * 0.5f;
+
+    nvg_draw_drop_shadow(vg, x, y + 2.0f, w, h, rad, 14.0f, solid_active ? 0.16f : 0.22f);
+
+    const style_rule_t *bg_sr = (sr && (sr->has_bg || sr->has_bg_grad)) ? sr
+                              : ((sr_card && (sr_card->has_bg || sr_card->has_bg_grad)) ? sr_card : NULL);
+
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, x, y, w, h, rad);
+    if (solid_active) {
+        float dim = pressed ? 0.88f : (hovered ? 0.96f : 1.0f);
+        nvgFillColor(vg, nvgRGBAf(dim, dim, dim, 0.96f));
+    } else if (bg_sr && bg_sr->has_bg_grad) {
+        nvgFillPaint(vg, nvgLinearGradient(vg, x, y, x, y + h,
+                                           nvgRGBAf(bg_sr->bg_grad_start.r, bg_sr->bg_grad_start.g, bg_sr->bg_grad_start.b, bg_sr->bg_grad_start.a),
+                                           nvgRGBAf(bg_sr->bg_grad_end.r, bg_sr->bg_grad_end.g, bg_sr->bg_grad_end.b, bg_sr->bg_grad_end.a)));
+    } else if (bg_sr && bg_sr->has_bg) {
+        float boost = pressed ? 0.12f : (hovered ? 0.06f : 0.0f);
+        nvgFillColor(vg, nvgRGBAf(fminf(1.0f, bg_sr->bg.r + boost), fminf(1.0f, bg_sr->bg.g + boost),
+                                  fminf(1.0f, bg_sr->bg.b + boost), fminf(1.0f, bg_sr->bg.a + boost * 0.5f)));
+    } else {
+        float alpha = pressed ? 0.44f : (hovered ? 0.38f : 0.34f);
+        nvgFillColor(vg, t->dark ? nvgRGBAf(0.11f, 0.13f, 0.17f, alpha)
+                                 : nvgRGBAf(0.95f, 0.96f, 0.99f, alpha + 0.14f));
+    }
+    nvgFill(vg);
+
+    // Crisp Liquid Glass refractive rim (subtle diagonal specular highlight, no white fog cap)
+    const style_rule_t *bd_sr = (sr && sr->has_border_color) ? sr
+                              : ((sr_card && sr_card->has_border_color) ? sr_card : NULL);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, rad);
+    if (bd_sr && !solid_active) {
+        nvgStrokePaint(vg, nvgLinearGradient(vg, x, y, x + w * 0.35f, y + h,
+                                             nvgRGBAf(bd_sr->border_color.r, bd_sr->border_color.g, bd_sr->border_color.b,
+                                                      fminf(1.0f, bd_sr->border_color.a * 1.25f)),
+                                             nvgRGBAf(bd_sr->border_color.r, bd_sr->border_color.g, bd_sr->border_color.b,
+                                                      bd_sr->border_color.a * 0.35f)));
+        nvgStrokeWidth(vg, bd_sr->has_border_width ? bd_sr->border_width : 1.0f);
+    } else {
+        nvgStrokePaint(vg, nvgLinearGradient(vg, x, y, x + w * 0.35f, y + h,
+                                             nvgRGBAf(1.0f, 1.0f, 1.0f, solid_active ? 0.65f : 0.36f),
+                                             nvgRGBAf(1.0f, 1.0f, 1.0f, solid_active ? 0.20f : 0.10f)));
+        nvgStrokeWidth(vg, 1.0f);
+    }
+    nvgStroke(vg);
+}
+
+static void nvg_cc_draw_tahoe_slider(NVGcontext *vg, cc_rect_t card, cc_rect_t track, cc_rect_t detail,
+                                     const style_rule_t *sr, const style_rule_t *sr_card,
+                                     const cc_theme_t *t,
+                                     cc_icon_kind_t icon_kind, cc_icon_kind_t detail_icon,
+                                     const char *title, double value, bool muted, bool available,
+                                     bool detail_hover, bool detail_press) {
+    nvg_cc_tahoe_glass_shape(vg, card, 26.0f, sr, sr_card, t, false, false, false);
+    float fg_r = t->dark ? 1.0f : 0.10f;
+    float fg_g = t->dark ? 1.0f : 0.12f;
+    float fg_b = t->dark ? 1.0f : 0.16f;
+    nvg_draw_text(vg, title, 12.5f, true, fg_r, fg_g, fg_b, 0.94f,
+                  (float)(card.x + 20.0), (float)(card.y + 18.0), false, true);
+
+    double v = available ? value : 0.0;
+    if (v < 0.0) v = 0.0;
+    if (v > 1.0) v = 1.0;
+
+    float cy = (float)(track.y + track.h * 0.5);
+    float tx = (float)track.x;
+    float tw = (float)track.w;
+    float th = 4.5f;
+
+    // Small icon left, larger icon right of track
+    nvg_cc_icon(vg, icon_kind, (float)(card.x + 23.0), cy, 12.5f, cc_rgba(fg_r, fg_g, fg_b, muted ? 0.45 : 0.88));
+    nvg_cc_icon(vg, icon_kind, (float)(tx + tw + 17.0), cy, 16.0f, cc_rgba(fg_r, fg_g, fg_b, muted ? 0.45 : 0.92));
+
+    // Track background
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, tx, cy - th * 0.5f, tw, th, th * 0.5f);
+    nvgFillColor(vg, t->dark ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.24f) : nvgRGBAf(0.0f, 0.0f, 0.0f, 0.16f));
+    nvgFill(vg);
+
+    // Filled track
+    float fill_w = (float)(tw * v);
+    if (fill_w > 1.0f && !muted) {
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, tx, cy - th * 0.5f, fill_w, th, th * 0.5f);
+        nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.96f));
+        nvgFill(vg);
+    }
+
+    // White circular knob
+    float kx = tx + fill_w;
+    float kr = 9.0f;
+    nvg_draw_drop_shadow(vg, kx - kr, cy - kr + 1.0f, kr * 2.0f, kr * 2.0f, kr, 6.0f, 0.32f);
+    nvgBeginPath(vg);
+    nvgCircle(vg, kx, cy, kr);
+    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.98f));
+    nvgFill(vg);
+
+    if (detail.w > 1.0 && detail.h > 1.0) {
+        float dcx = (float)(detail.x + detail.w * 0.5);
+        float dcy = (float)(detail.y + detail.h * 0.5);
+        float dr = (float)(detail.w * 0.5);
+        nvgBeginPath(vg);
+        nvgCircle(vg, dcx, dcy, dr);
+        nvgFillColor(vg, t->dark
+            ? nvgRGBAf(1.0f, 1.0f, 1.0f, detail_press ? 0.32f : (detail_hover ? 0.24f : 0.16f))
+            : nvgRGBAf(0.0f, 0.0f, 0.0f, detail_press ? 0.18f : (detail_hover ? 0.12f : 0.08f)));
+        nvgFill(vg);
+        nvgStrokeColor(vg, t->dark ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.28f) : nvgRGBAf(0.0f, 0.0f, 0.0f, 0.14f));
+        nvgStrokeWidth(vg, 1.0f);
+        nvgStroke(vg);
+        nvg_cc_icon(vg, detail_icon, dcx, dcy, 14.0f, cc_rgba(fg_r, fg_g, fg_b, 0.94));
+    }
+}
+
+static void nvg_cc_draw_grid_main(NVGcontext *vg, const cc_layout_t *L, const cc_theme_t *t,
+                                  const aurade_control_center_t *cc) {
+    const aurade_styles_t *st = (cc->server && cc->server->styles && cc->server->styles->enabled)
+                                ? cc->server->styles : NULL;
+    const style_rule_t *sr_card = st ? styles_get(st, "control-center-card", STYLE_STATE_NORMAL) : NULL;
+    float fg_r = t->dark ? 1.0f : 0.08f;
+    float fg_g = t->dark ? 1.0f : 0.10f;
+    float fg_b = t->dark ? 1.0f : 0.14f;
+    NVGcolor badge_off = t->dark ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.18f) : nvgRGBAf(0.0f, 0.0f, 0.0f, 0.09f);
+
+    // 1. Wi-Fi Pill
+    if (L->wifi_row.w > 0) {
+        const style_rule_t *sr = st ? styles_get(st, "cc-wifi", STYLE_STATE_NORMAL) : NULL;
+        bool hov = (cc->hover == CC_MODULE_WIFI || cc->hover == CC_MODULE_WIFI_TOGGLE);
+        bool prs = (cc->pressed == CC_MODULE_WIFI || cc->pressed == CC_MODULE_WIFI_TOGGLE);
+        nvg_cc_tahoe_glass_shape(vg, L->wifi_row, (float)(L->wifi_row.h * 0.5), sr, sr_card, t, hov, prs, false);
+        float bcx = (float)(L->wifi_badge.x + L->wifi_badge.w * 0.5);
+        float bcy = (float)(L->wifi_badge.y + L->wifi_badge.h * 0.5);
+        float br = (float)(L->wifi_badge.w * 0.5);
+        nvgBeginPath(vg);
+        nvgCircle(vg, bcx, bcy, br);
+        nvgFillColor(vg, cc->wifi_enabled ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.96f) : badge_off);
+        nvgFill(vg);
+        cc_color_t ic = cc->wifi_enabled ? t->accent : cc_rgba(fg_r, fg_g, fg_b, 0.85);
+        nvg_cc_icon(vg, CC_ICON_WIFI, bcx, bcy, 19.0f, ic);
+        float tx = (float)(L->wifi_badge.x + L->wifi_badge.w + 10.0);
+        float mw = (float)(L->wifi_row.x + L->wifi_row.w - tx - 14.0);
+        nvg_draw_text_clamped(vg, "Wi-Fi", 13.0f, true, fg_r, fg_g, fg_b, 0.96f, tx, bcy - 8.0f, mw);
+        nvg_draw_text_clamped(vg, cc_wifi_status(cc), 11.0f, false, fg_r, fg_g, fg_b, 0.72f, tx, bcy + 9.0f, mw);
+    }
+
+    // 2. Bluetooth Circle
+    if (L->bt_row.w > 0) {
+        const style_rule_t *sr = st ? styles_get(st, "cc-bluetooth", STYLE_STATE_NORMAL) : NULL;
+        bool on = cc->bluetooth_enabled && cc->bluetooth_available;
+        bool hov = (cc->hover == CC_MODULE_BLUETOOTH || cc->hover == CC_MODULE_BLUETOOTH_TOGGLE);
+        bool prs = (cc->pressed == CC_MODULE_BLUETOOTH || cc->pressed == CC_MODULE_BLUETOOTH_TOGGLE);
+        nvg_cc_tahoe_glass_shape(vg, L->bt_row, (float)(L->bt_row.w * 0.5), sr, sr_card, t, hov, prs, on);
+        nvg_cc_icon(vg, CC_ICON_BLUETOOTH, (float)(L->bt_row.x + L->bt_row.w * 0.5),
+                    (float)(L->bt_row.y + L->bt_row.h * 0.5), 24.0f, on ? t->accent : cc_rgba(fg_r, fg_g, fg_b, 0.92));
+    }
+
+    // 3. Hotspot Circle
+    if (L->hotspot_row.w > 0) {
+        const style_rule_t *sr = st ? styles_get(st, "cc-hotspot", STYLE_STATE_NORMAL) : NULL;
+        bool on = cc->hotspot_enabled;
+        bool hov = (cc->hover == CC_MODULE_HOTSPOT);
+        bool prs = (cc->pressed == CC_MODULE_HOTSPOT);
+        nvg_cc_tahoe_glass_shape(vg, L->hotspot_row, (float)(L->hotspot_row.w * 0.5), sr, sr_card, t, hov, prs, on);
+        nvg_cc_icon(vg, CC_ICON_HOTSPOT, (float)(L->hotspot_row.x + L->hotspot_row.w * 0.5),
+                    (float)(L->hotspot_row.y + L->hotspot_row.h * 0.5), 24.0f, on ? t->accent : cc_rgba(fg_r, fg_g, fg_b, 0.92));
+    }
+
+    // 4. Media / Now Playing 2x2 Card
+    if (L->show_now_playing && L->np.w > 0) {
+        const style_rule_t *sr = st ? styles_get(st, "cc-media", STYLE_STATE_NORMAL) : NULL;
+        nvg_cc_tahoe_glass_shape(vg, L->np, 26.0f, sr, sr_card, t, false, false, false);
+        cc_rect_t art = {L->np.x + 14.0, L->np.y + 14.0, 46.0, 46.0};
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, (float)art.x, (float)art.y, (float)art.w, (float)art.h, 12.0f);
+        nvgFillPaint(vg, nvgLinearGradient(vg, (float)art.x, (float)art.y, (float)(art.x + art.w), (float)(art.y + art.h),
+                                           nvg_cc_col(t->accent), nvgRGBAf(0.18f, 0.14f, 0.42f, 0.95f)));
+        nvgFill(vg);
+        nvg_cc_icon(vg, CC_ICON_NOTE, (float)(art.x + art.w * 0.5), (float)(art.y + art.h * 0.5), 22.0f, cc_rgba(1.0, 1.0, 1.0, 0.96));
+
+        float tx = (float)(L->np.x + 14.0);
+        float mw = (float)(L->np.w - 28.0);
+        nvg_draw_text_clamped(vg, cc->np_title[0] ? cc->np_title : "Not Playing", 13.0f, true,
+                              fg_r, fg_g, fg_b, 0.96f, tx, (float)(art.y + art.h + 18.0), mw);
+        nvg_draw_text_clamped(vg, cc->np_artist[0] ? cc->np_artist : "Music", 11.0f, false,
+                              fg_r, fg_g, fg_b, 0.70f, tx, (float)(art.y + art.h + 34.0), mw);
+
+        cc_rect_t mbtns[3] = { L->np_prev, L->np_play, L->np_next };
+        cc_icon_kind_t micons[3] = { CC_ICON_PREV, cc->np_playing ? CC_ICON_PAUSE : CC_ICON_PLAY, CC_ICON_NEXT };
+        cc_module_t mmods[3] = { CC_MODULE_PREV, CC_MODULE_PLAY, CC_MODULE_NEXT };
+        float msizes[3] = { 16.0f, 20.0f, 16.0f };
+        for (int i = 0; i < 3; i++) {
+            bool h = cc->hover == (int)mmods[i], pr = cc->pressed == (int)mmods[i];
+            float mcx = (float)(mbtns[i].x + mbtns[i].w * 0.5);
+            float mcy = (float)(mbtns[i].y + mbtns[i].h * 0.5);
+            if (h || pr) {
+                nvgBeginPath(vg);
+                nvgCircle(vg, mcx, mcy, (float)(mbtns[i].w * 0.55));
+                nvgFillColor(vg, nvgRGBAf(fg_r, fg_g, fg_b, pr ? 0.22f : 0.14f));
+                nvgFill(vg);
+            }
+            nvg_cc_icon(vg, micons[i], mcx, mcy, msizes[i], cc_rgba(fg_r, fg_g, fg_b, h ? 1.0 : 0.92));
+        }
+    }
+
+    // 5. Focus / DND Pill
+    if (L->focus.w > 0) {
+        const style_rule_t *sr = st ? styles_get(st, "cc-dnd", STYLE_STATE_NORMAL) : NULL;
+        bool dnd_on = cc->dnd_enabled && cc->dnd_available;
+        nvg_cc_tahoe_glass_shape(vg, L->focus, (float)(L->focus.h * 0.5), sr, sr_card, t,
+                                 cc->hover == CC_MODULE_FOCUS, cc->pressed == CC_MODULE_FOCUS, false);
+        float bcx = (float)(L->focus_badge.x + L->focus_badge.w * 0.5);
+        float bcy = (float)(L->focus_badge.y + L->focus_badge.h * 0.5);
+        float br = (float)(L->focus_badge.w * 0.5);
+        nvgBeginPath(vg);
+        nvgCircle(vg, bcx, bcy, br);
+        nvgFillColor(vg, dnd_on ? nvgRGBAf(0.45f, 0.34f, 0.96f, 0.95f) : badge_off);
+        nvgFill(vg);
+        nvg_cc_icon(vg, CC_ICON_MOON, bcx, bcy, 18.0f, dnd_on ? cc_rgba(1.0, 1.0, 1.0, 0.96) : cc_rgba(fg_r, fg_g, fg_b, 0.92));
+        float tx = (float)(L->focus_badge.x + L->focus_badge.w + 10.0);
+        float mw = (float)(L->focus.x + L->focus.w - tx - 12.0);
+        nvg_draw_text_clamped(vg, dnd_on ? "Focus On" : "Focus", 13.0f, true, fg_r, fg_g, fg_b, 0.95f, tx, bcy, mw);
+    }
+
+    // 6. Aura Connect Circle
+    if (L->aura_connect_tile.w > 0) {
+        const style_rule_t *sr = st ? styles_get(st, "cc-connect", STYLE_STATE_NORMAL) : NULL;
+        nvg_cc_tahoe_glass_shape(vg, L->aura_connect_tile, (float)(L->aura_connect_tile.w * 0.5), sr, sr_card, t,
+                                 cc->hover == CC_MODULE_AURA_CONNECT, cc->pressed == CC_MODULE_AURA_CONNECT, false);
+        nvg_cc_icon(vg, CC_ICON_AURA_CONNECT, (float)(L->aura_connect_tile.x + L->aura_connect_tile.w * 0.5),
+                    (float)(L->aura_connect_tile.y + L->aura_connect_tile.h * 0.5), 22.0f, cc_rgba(fg_r, fg_g, fg_b, 0.95));
+    }
+
+    // 7. Screen Keyboard Circle
+    if (L->screen_kbd_tile.w > 0) {
+        const style_rule_t *sr = st ? styles_get(st, "cc-osk", STYLE_STATE_NORMAL) : NULL;
+        nvg_cc_tahoe_glass_shape(vg, L->screen_kbd_tile, (float)(L->screen_kbd_tile.w * 0.5), sr, sr_card, t,
+                                 cc->hover == CC_MODULE_SCREEN_KEYBOARD, cc->pressed == CC_MODULE_SCREEN_KEYBOARD,
+                                 cc->screen_keyboard_enabled);
+        nvg_cc_icon(vg, CC_ICON_SCREEN_KEYBOARD, (float)(L->screen_kbd_tile.x + L->screen_kbd_tile.w * 0.5),
+                    (float)(L->screen_kbd_tile.y + L->screen_kbd_tile.h * 0.5), 22.0f,
+                    cc->screen_keyboard_enabled ? t->accent : cc_rgba(fg_r, fg_g, fg_b, 0.95));
+    }
+
+    // 8. Display & Sound Sliders
+    if (L->display.w > 0) {
+        const style_rule_t *sr = st ? styles_get(st, "cc-display", STYLE_STATE_NORMAL) : NULL;
+        if (L->slider_thin) {
+            nvg_cc_draw_tahoe_slider(vg, L->display, L->display_track, L->display_detail, sr, sr_card, t,
+                                     CC_ICON_SUN, CC_ICON_DISPLAY_BADGE, "Display",
+                                     cc->brightness, false, cc->brightness_available,
+                                     cc->hover == CC_MODULE_DISPLAY_DETAIL, cc->pressed == CC_MODULE_DISPLAY_DETAIL);
+        } else {
+            nvg_cc_draw_slider_card(vg, L->display, L->display_track, L->display_detail, t,
+                                    CC_ICON_SUN, CC_ICON_DISPLAY_BADGE, "Display",
+                                    cc->brightness, false, cc->brightness_available,
+                                    cc->hover == CC_MODULE_DISPLAY_DETAIL, cc->pressed == CC_MODULE_DISPLAY_DETAIL);
+        }
+    }
+    if (L->sound.w > 0) {
+        const style_rule_t *sr = st ? styles_get(st, "cc-sound", STYLE_STATE_NORMAL) : NULL;
+        if (L->slider_thin) {
+            nvg_cc_draw_tahoe_slider(vg, L->sound, L->sound_track, L->sound_detail, sr, sr_card, t,
+                                     CC_ICON_SPEAKER, CC_ICON_AIRPLAY_AUDIO, "Sound",
+                                     cc->volume, cc->volume_muted, cc->volume_available,
+                                     cc->hover == CC_MODULE_SOUND_DETAIL, cc->pressed == CC_MODULE_SOUND_DETAIL);
+        } else {
+            nvg_cc_draw_slider_card(vg, L->sound, L->sound_track, L->sound_detail, t,
+                                    CC_ICON_SPEAKER, CC_ICON_AIRPLAY_AUDIO, "Sound",
+                                    cc->volume, cc->volume_muted, cc->volume_available,
+                                    cc->hover == CC_MODULE_SOUND_DETAIL, cc->pressed == CC_MODULE_SOUND_DETAIL);
+        }
+    }
+
+    // 9. Bottom Row Quick Circles (Dark/Light, Battery, Settings, Screenshot)
+    if (L->darkmode_tile.w > 0) {
+        const style_rule_t *sr = st ? styles_get(st, "cc-darkmode", STYLE_STATE_NORMAL) : NULL;
+        nvg_cc_tahoe_glass_shape(vg, L->darkmode_tile, (float)(L->darkmode_tile.w * 0.5), sr, sr_card, t,
+                                 cc->hover == CC_MODULE_DARK_MODE, cc->pressed == CC_MODULE_DARK_MODE, !t->dark);
+        float cx = (float)(L->darkmode_tile.x + L->darkmode_tile.w * 0.5);
+        float cy = (float)(L->darkmode_tile.y + L->darkmode_tile.h * 0.5);
+        NVGcolor ic = !t->dark ? nvg_cc_col(t->accent) : nvgRGBAf(fg_r, fg_g, fg_b, 0.94f);
+        nvgBeginPath(vg);
+        nvgCircle(vg, cx, cy, 10.0f);
+        nvgStrokeColor(vg, ic);
+        nvgStrokeWidth(vg, 1.8f);
+        nvgStroke(vg);
+        nvgBeginPath(vg);
+        nvgArc(vg, cx, cy, 10.0f, -NVG_PI * 0.5f, NVG_PI * 0.5f, NVG_CW);
+        nvgClosePath(vg);
+        nvgFillColor(vg, ic);
+        nvgFill(vg);
+    }
+
+    if (L->footer_battery.w > 0) {
+        const style_rule_t *sr = st ? styles_get(st, "cc-battery", STYLE_STATE_NORMAL) : NULL;
+        nvg_cc_tahoe_glass_shape(vg, L->footer_battery, (float)(L->footer_battery.w * 0.5), sr, sr_card, t,
+                                 cc->hover == CC_MODULE_BATTERY, cc->pressed == CC_MODULE_BATTERY, false);
+        float cx = (float)(L->footer_battery.x + L->footer_battery.w * 0.5);
+        float cy = (float)(L->footer_battery.y + L->footer_battery.h * 0.5);
+        int pct = cc->battery_available ? cc->battery_percent : 100;
+        char btxt[16];
+        snprintf(btxt, sizeof(btxt), "%d%%", pct);
+        nvg_draw_text(vg, btxt, 13.0f, true, fg_r, fg_g, fg_b, 0.95f, cx, cy, true, true);
+    }
+
+    if (L->footer_settings.w > 0) {
+        const style_rule_t *sr = st ? styles_get(st, "cc-settings", STYLE_STATE_NORMAL) : NULL;
+        nvg_cc_tahoe_glass_shape(vg, L->footer_settings, (float)(L->footer_settings.w * 0.5), sr, sr_card, t,
+                                 cc->hover == CC_MODULE_SETTINGS, cc->pressed == CC_MODULE_SETTINGS, false);
+        nvg_cc_icon(vg, CC_ICON_GEAR, (float)(L->footer_settings.x + L->footer_settings.w * 0.5),
+                    (float)(L->footer_settings.y + L->footer_settings.h * 0.5), 22.0f, cc_rgba(fg_r, fg_g, fg_b, 0.94));
+    }
+
+    if (L->screenshot_tile.w > 0) {
+        const style_rule_t *sr = st ? styles_get(st, "cc-screenshot", STYLE_STATE_NORMAL) : NULL;
+        nvg_cc_tahoe_glass_shape(vg, L->screenshot_tile, (float)(L->screenshot_tile.w * 0.5), sr, sr_card, t,
+                                 cc->hover == CC_MODULE_SCREENSHOT, cc->pressed == CC_MODULE_SCREENSHOT, false);
+        float cx = (float)(L->screenshot_tile.x + L->screenshot_tile.w * 0.5);
+        float cy = (float)(L->screenshot_tile.y + L->screenshot_tile.h * 0.5);
+        nvgStrokeColor(vg, nvgRGBAf(fg_r, fg_g, fg_b, 0.94f));
+        nvgStrokeWidth(vg, 1.8f);
+        nvgLineCap(vg, NVG_ROUND);
+        // Viewfinder corners + center lens
+        float s = 10.5f, arm = 4.0f;
+        nvgBeginPath(vg);
+        nvgMoveTo(vg, cx - s, cy - s + arm); nvgLineTo(vg, cx - s, cy - s); nvgLineTo(vg, cx - s + arm, cy - s);
+        nvgMoveTo(vg, cx + s - arm, cy - s); nvgLineTo(vg, cx + s, cy - s); nvgLineTo(vg, cx + s, cy - s + arm);
+        nvgMoveTo(vg, cx - s, cy + s - arm); nvgLineTo(vg, cx - s, cy + s); nvgLineTo(vg, cx - s + arm, cy + s);
+        nvgMoveTo(vg, cx + s - arm, cy + s); nvgLineTo(vg, cx + s, cy + s); nvgLineTo(vg, cx + s, cy + s - arm);
+        nvgStroke(vg);
+        nvgBeginPath(vg);
+        nvgCircle(vg, cx, cy, 4.2f);
+        nvgStroke(vg);
+    }
+}
+
 static void nvg_cc_draw_main(NVGcontext *vg, const cc_layout_t *L, const cc_theme_t *t,
                              const aurade_control_center_t *cc) {
+    if (L->css_grid_mode) {
+        nvg_cc_draw_grid_main(vg, L, t, cc);
+        return;
+    }
     // Connectivity card
     nvg_cc_card(vg, L->conn, t->card, t->card_border);
     nvg_cc_draw_conn_item(vg, L->wifi_row, L->wifi_badge, t, CC_ICON_WIFI, "Wi-Fi", cc_wifi_status(cc),
@@ -3412,14 +4028,18 @@ static bool cc_render_nvg(aurade_control_center_t *cc) {
         if (cc->active) cc_apply_transform(cc, cc->progress);
     }
 
-    nvg_draw_drop_shadow(vg, (float)CC_SHADOW_PAD, (float)CC_SHADOW_PAD, (float)CC_WIDTH, (float)panel_h,
-                         (float)CC_RADIUS, 20.0f, (float)theme.shadow);
+    bool hide_outer = (L.floating_container && cc->current_page == CC_PAGE_MAIN);
+    if (!hide_outer) {
+        nvg_draw_drop_shadow(vg, (float)CC_SHADOW_PAD, (float)CC_SHADOW_PAD, (float)CC_WIDTH, (float)panel_h,
+                             (float)CC_RADIUS, 20.0f, (float)theme.shadow);
+    }
 
     nvgSave(vg);
     nvgTranslate(vg, (float)CC_SHADOW_PAD, (float)CC_SHADOW_PAD);
-    nvg_cc_panel(vg, (float)CC_WIDTH, (float)panel_h, &theme);
-
-    nvgScissor(vg, 0.0f, 0.0f, (float)CC_WIDTH, (float)panel_h);
+    if (!hide_outer) {
+        nvg_cc_panel(vg, (float)CC_WIDTH, (float)panel_h, &theme);
+        nvgScissor(vg, 0.0f, 0.0f, (float)CC_WIDTH, (float)panel_h);
+    }
     if (cc->page_anim < 0.999 && cc->prev_page != cc->current_page) {
         float p = (float)cc->page_anim;
         float ease = 1.0f - powf(1.0f - p, 3.0f);
@@ -3960,6 +4580,23 @@ bool control_center_handle_click(aurade_control_center_t *cc, double x, double y
             app_launch_settings("power");
             dismiss_control_center(cc);
             return true;
+        case CC_MODULE_DARK_MODE:
+            cc->dark_mode = !cc->dark_mode;
+            cc->dark_mode_available = true;
+            if (cc->server) {
+                cc->server->config.dark_mode = cc->dark_mode;
+                config_save(&cc->server->config, NULL);
+            }
+            run_cmd_async(cc->dark_mode
+                ? "gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' 2>/dev/null"
+                : "gsettings set org.gnome.desktop.interface color-scheme 'prefer-light' 2>/dev/null");
+            control_center_render(cc);
+            if (cc->server) schedule_all_outputs(cc->server);
+            return true;
+        case CC_MODULE_SCREENSHOT:
+            run_cmd_async("aurade-screenshot 2>/dev/null");
+            dismiss_control_center(cc);
+            return true;
         case CC_MODULE_USER:
             app_launch_settings("user");
             dismiss_control_center(cc);
@@ -4173,6 +4810,12 @@ void control_center_destroy(aurade_control_center_t *cc) {
     if (cc->blur_node) {
         wlr_scene_node_destroy(&cc->blur_node->node);
         cc->blur_node = NULL;
+    }
+    for (int i = 0; i < CC_MAX_TILE_BLURS; i++) {
+        if (cc->tile_blurs[i]) {
+            wlr_scene_node_destroy(&cc->tile_blurs[i]->node);
+            cc->tile_blurs[i] = NULL;
+        }
     }
     free(cc);
 }

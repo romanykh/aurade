@@ -1326,14 +1326,16 @@ void workspace_relayout_tiling(aurade_server_t *server, int workspace) {
     int screen_h = server->screen_height > 0 ? server->screen_height : 1080;
     int top_margin = topbar_reserved_top(server->topbar);
     int bottom_margin = dock_reserved_bottom(server->dock);
+    int left_margin = dock_reserved_left(server->dock);
+    int right_margin = dock_reserved_right(server->dock);
 
     int gap = server->config.tiling_gap;
     if (gap < 0) gap = 0;
     if (gap > 48) gap = 48;
 
-    int rx = gap;
+    int rx = left_margin + gap;
     int ry = top_margin + gap;
-    int rw = screen_w - 2 * gap;
+    int rw = screen_w - left_margin - right_margin - 2 * gap;
     int rh = screen_h - top_margin - bottom_margin - 2 * gap;
     if (rw < 240) rw = 240;
     if (rh < 180) rh = 180;
@@ -1577,15 +1579,18 @@ void view_tile(aurade_view_t *view, bool left_half) {
     int screen_h = view->server->screen_height > 0 ? view->server->screen_height : 1080;
     int top_margin = topbar_reserved_top(view->server->topbar);
     int bottom_margin = dock_reserved_bottom(view->server->dock);
+    int left_margin = dock_reserved_left(view->server->dock);
+    int right_margin = dock_reserved_right(view->server->dock);
 
     int old_x = view->x;
     int old_y = view->y;
     int old_w = view->width;
     int old_h = view->height;
 
-    int target_x = left_half ? 0 : screen_w / 2;
+    int avail_w = screen_w - left_margin - right_margin;
+    int target_x = left_half ? left_margin : (left_margin + avail_w / 2);
     int target_y = top_margin;
-    int target_w = screen_w / 2;
+    int target_w = avail_w / 2;
     int target_h = screen_h - top_margin - bottom_margin;
 
     view->maximized = false;
@@ -1681,10 +1686,12 @@ void view_toggle_maximize(aurade_view_t *view) {
         view->maximized = true;
         view->is_tiled = false;
 
-        // fluid windows maximise below the menu bar and above the Dock.
-        target_x = 0;
+        // fluid windows maximise below the menu bar and clear of the Dock.
+        int left_res = dock_reserved_left(server->dock);
+        int right_res = dock_reserved_right(server->dock);
+        target_x = left_res;
         target_y = top_res;
-        target_w = screen_w;
+        target_w = screen_w - left_res - right_res;
         target_h = screen_h - top_res - bottom_margin;
     }
 

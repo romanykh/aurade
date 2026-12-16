@@ -427,6 +427,7 @@ static bool write_fresh_conf(const aurade_config_t *cfg, const char *tmp_path) {
     fprintf(f, "    max_scale = %.2f                  # макс. масштаб збільшення (1.00..2.20)\n", cfg->dock_max_scale);
     fprintf(f, "    mag_radius = %.0f                 # радіус ефекту збільшення (40..300)\n", cfg->dock_mag_radius);
     fprintf(f, "    theme = %s                        # modern | table_3d | plank\n", cfg->dock_theme[0] ? cfg->dock_theme : "modern");
+    fprintf(f, "    position = %s                     # bottom | left | right\n", cfg->dock_position[0] ? cfg->dock_position : "bottom");
     fprintf(f, "    opacity = %.2f                    # прозорість доку (0.00..1.00)\n", cfg->dock_opacity);
     fprintf(f, "    # Закріплені додатки:  pin = Назва, команда\n");
     write_pins(f, cfg);

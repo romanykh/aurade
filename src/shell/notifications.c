@@ -1,4 +1,5 @@
 #include "notifications.h"
+#include "dock.h"
 #include "topbar.h"
 #include "control_center.h"
 #include "launchpad.h"
@@ -1042,6 +1043,21 @@ static void notifications_render_dnd_pulse(aurade_notifications_t *notif) {
     wlr_scene_node_raise_to_top(&notif->dnd_scene_buffer->node);
 }
 
+static int notif_toast_right_offset(const aurade_notifications_t *notif) {
+    if (!notif || !notif->server || !notif->server->dock) return 0;
+    const aurade_dock_t *dock = notif->server->dock;
+    if (!dock->enabled || dock_effective_pos(dock) != DOCK_POS_ENUM_RIGHT) return 0;
+    if (dock->pill_width > 0.0) return (int)ceil(dock->pill_width + 10.0);
+    int base = notif->server->config.dock_icon_size > 0 ? notif->server->config.dock_icon_size : 52;
+    return base + 28;
+}
+
+static int notif_toast_screen_x(const aurade_notifications_t *notif) {
+    const style_rule_t *sr_n = (notif && notif->server) ? styles_get(notif->server->styles, "notification", STYLE_STATE_NORMAL) : NULL;
+    int mr = (int)roundf((sr_n && sr_n->has_margin_right) ? sr_n->margin_right : 8.0f);
+    return notif->screen_width - NOTIF_BUFFER_W - mr - notif_toast_right_offset(notif);
+}
+
 static void notifications_add(aurade_notifications_t *notif, const notif_cmd_t *cmd) {
     if (!notif) return;
 
@@ -1538,7 +1554,7 @@ void notifications_render(aurade_notifications_t *notif) {
         if (vg) {
             const style_rule_t *sr_n = notif->server ? styles_get(notif->server->styles, "notification", STYLE_STATE_NORMAL) : NULL;
             float nr = (sr_n && sr_n->has_border_radius) ? sr_n->border_radius : 16.0f;
-            int pos_x = notif->screen_width - NOTIF_BUFFER_W - (int)roundf((sr_n && sr_n->has_margin_right) ? sr_n->margin_right : 8.0f);
+            int pos_x = notif_toast_screen_x(notif);
             int pos_y = 28 + (int)roundf((sr_n && sr_n->has_margin_top) ? sr_n->margin_top : 8.0f);
             if (sr_n && sr_n->has_position) {
                 if (sr_n->position == STYLE_POS_TOP_LEFT || sr_n->position == STYLE_POS_BOTTOM_LEFT) {
@@ -1721,7 +1737,7 @@ bool notifications_pointer_owns(aurade_notifications_t *notif, double x, double 
     if (notifications_nc_pointer_owns(notif, x, y)) return true;
     if (notif->count <= 0) return false;
 
-    int screen_x = notif->screen_width - NOTIF_BUFFER_W - 8;
+    int screen_x = notif_toast_screen_x(notif);
     int screen_y = 36;
 
     for (int i = 0; i < notif->count; i++) {
@@ -1819,7 +1835,7 @@ bool notifications_handle_motion(aurade_notifications_t *notif, double mouse_x, 
     notif->mouse_x = mouse_x;
     notif->mouse_y = mouse_y;
 
-    int screen_x = notif->screen_width - NOTIF_BUFFER_W - 8;
+    int screen_x = notif_toast_screen_x(notif);
     int screen_y = 36;
     bool state_changed = false;
 
@@ -1985,7 +2001,7 @@ bool notifications_handle_click(aurade_notifications_t *notif, double mouse_x, d
     if (nc_handle_click(notif, mouse_x, mouse_y)) return true;
     if (notif->count <= 0) return false;
 
-    int screen_x = notif->screen_width - NOTIF_BUFFER_W - 8;
+    int screen_x = notif_toast_screen_x(notif);
     int screen_y = 36;
 
     for (int i = 0; i < notif->count; i++) {

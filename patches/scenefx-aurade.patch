@@ -50,25 +50,27 @@ index cbd312d..6f53561 100644
  	struct fx_texture_attribs *attribs);
  
 diff --git a/include/scenefx/render/pass.h b/include/scenefx/render/pass.h
-index 8fe8f37..e8e6562 100644
+index 8fe8f37..ab3e85f 100644
 --- a/include/scenefx/render/pass.h
 +++ b/include/scenefx/render/pass.h
-@@ -35,6 +35,10 @@ struct fx_render_texture_options {
+@@ -35,6 +35,11 @@ struct fx_render_texture_options {
  	struct fx_corner_fradii corners;
  	bool discard_transparent;
  	struct clipped_fregion clipped_region;
 +	bool liquid_glass;
++	bool mirror_reflection;
 +	float lg_bezel_width;
 +	float lg_refraction;
 +	float lg_dispersion;
  
  	/* Pixels whose alpha is at or below this value are discarded when
  	 * discard_transparent is set, and are ignored otherwise. */
-@@ -76,6 +80,10 @@ struct fx_render_blur_pass_options {
+@@ -76,6 +81,11 @@ struct fx_render_blur_pass_options {
  	float blur_strength;
  	struct fx_corner_fradii corners;
  	struct clipped_fregion clipped_region;
 +	bool liquid_glass;
++	bool mirror_reflection;
 +	float lg_bezel_width;
 +	float lg_refraction;
 +	float lg_dispersion;
@@ -76,7 +78,7 @@ index 8fe8f37..e8e6562 100644
  	/* Pixels whose alpha is at or below this value are not blurred. Only used
  	 * when ignore_transparent is true (a transparency mask source is set). */
 diff --git a/include/scenefx/types/wlr_scene.h b/include/scenefx/types/wlr_scene.h
-index c7e1f17..22b350a 100644
+index c7e1f17..caf1c0a 100644
 --- a/include/scenefx/types/wlr_scene.h
 +++ b/include/scenefx/types/wlr_scene.h
 @@ -144,6 +144,9 @@ struct wlr_scene {
@@ -89,20 +91,22 @@ index c7e1f17..22b350a 100644
  	} WLR_PRIVATE;
  };
  
-@@ -206,6 +209,8 @@ struct wlr_scene_blur {
+@@ -206,6 +209,9 @@ struct wlr_scene_blur {
  	/* Pixels whose alpha is at or below this value are not blurred. Only
  	 * used when a transparency mask source is set. Default is 0.0f. */
  	float ignore_alpha_threshold;
 +
 +	bool liquid_glass;
++	bool mirror_reflection;
  };
  
  /** A scene-graph node telling SceneFX to render the optimized blur */
-@@ -730,6 +735,11 @@ void wlr_scene_blur_set_strength(struct wlr_scene_blur *blur, float strength);
+@@ -730,6 +736,12 @@ void wlr_scene_blur_set_strength(struct wlr_scene_blur *blur, float strength);
  void wlr_scene_blur_set_clipped_region(struct wlr_scene_blur *blur,
  		struct clipped_region clipped_region);
  
 +void wlr_scene_blur_set_liquid_glass(struct wlr_scene_blur *blur, bool enable);
++void wlr_scene_blur_set_mirror_reflection(struct wlr_scene_blur *blur, bool enable);
 +
 +void wlr_scene_set_liquid_glass_params(struct wlr_scene *scene,
 +		float bezel_width, float refraction, float dispersion);
@@ -110,7 +114,7 @@ index c7e1f17..22b350a 100644
  /**
   * If this node represents a wlr_scene_optimized_blur node, that node will
   * be returned. It is not legal to feed a node that does not represent
-@@ -787,6 +797,14 @@ void wlr_scene_buffer_set_buffer(struct wlr_scene_buffer *scene_buffer,
+@@ -787,6 +799,14 @@ void wlr_scene_buffer_set_buffer(struct wlr_scene_buffer *scene_buffer,
  void wlr_scene_buffer_set_buffer_with_damage(struct wlr_scene_buffer *scene_buffer,
  	struct wlr_buffer *buffer, const pixman_region32_t *region);
  
@@ -126,25 +130,27 @@ index c7e1f17..22b350a 100644
   * Options for wlr_scene_buffer_set_buffer_with_options().
   */
 diff --git a/render/fx_renderer/fx_pass.c b/render/fx_renderer/fx_pass.c
-index b3b1a13..5accd5e 100644
+index b3b1a13..6b461ff 100644
 --- a/render/fx_renderer/fx_pass.c
 +++ b/render/fx_renderer/fx_pass.c
-@@ -360,7 +360,8 @@ void fx_render_pass_add_texture(struct fx_gles_render_pass *pass,
+@@ -360,7 +360,9 @@ void fx_render_pass_add_texture(struct fx_gles_render_pass *pass,
  	struct tex_shader *shader = NULL;
  
  	bool use_effects = !fx_corner_fradii_is_empty(&fx_options->corners)
 -		|| clipped_fregion_is_valid(&fx_options->clipped_region);
 +		|| clipped_fregion_is_valid(&fx_options->clipped_region)
-+		|| fx_options->liquid_glass;
++		|| fx_options->liquid_glass
++		|| fx_options->mirror_reflection;
  	switch (texture->target) {
  	case GL_TEXTURE_2D:
  		if (texture->has_alpha) {
-@@ -492,6 +493,17 @@ void fx_render_pass_add_texture(struct fx_gles_render_pass *pass,
+@@ -492,6 +494,18 @@ void fx_render_pass_add_texture(struct fx_gles_render_pass *pass,
  		glUniform2f(shader->effects.clip_size, clipped_region_box.width, clipped_region_box.height);
  		glUniform2f(shader->effects.clip_position, clipped_region_box.x, clipped_region_box.y);
  		uniform_corner_radii_set(&shader->effects.clip_radius, &clipped_region_corners);
 +
-+		glUniform1i(shader->effects.liquid_glass, fx_options->liquid_glass ? 1 : 0);
++		glUniform1i(shader->effects.liquid_glass,
++			fx_options->mirror_reflection ? 2 : (fx_options->liquid_glass ? 1 : 0));
 +		glUniform2f(shader->effects.screen_size,
 +			(float)pass->buffer->buffer->width,
 +			(float)pass->buffer->buffer->height);
@@ -157,7 +163,7 @@ index b3b1a13..5accd5e 100644
  	}
  
  	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
-@@ -1018,7 +1030,15 @@ static struct fx_framebuffer *get_main_buffer_blur(struct fx_gles_render_pass *p
+@@ -1018,7 +1032,15 @@ static struct fx_framebuffer *get_main_buffer_blur(struct fx_gles_render_pass *p
  	pixman_region32_init(&damage);
  	pixman_region32_copy(&damage, fx_options->tex_options.base.clip);
  
@@ -174,7 +180,42 @@ index b3b1a13..5accd5e 100644
  	// Make sure that the region doesn't expand past the buffer bounds
  	pixman_region32_intersect_rect(&damage, &damage,
  			0, 0, buffer_bounds.width, buffer_bounds.height);
-@@ -1144,6 +1164,25 @@ void fx_render_pass_add_blur(struct fx_gles_render_pass *pass,
+@@ -1133,7 +1155,33 @@ void fx_render_pass_add_blur(struct fx_gles_render_pass *pass,
+ 	TRACY_ZONE_TEXT_f("Use Optimized Blur: %d", fx_options->use_optimized_blur);
+ 	TRACY_ZONE_TEXT_f("Optimized Blur Successfully Used: %d",
+ 			buffer && fx_options->use_optimized_blur);
+-	if (!fx_options->use_optimized_blur || has_strength) {
++	if (fx_options->mirror_reflection) {
++		// Copy the live unblurred scene region ABOVE the mirror shelf so the shader
++		// can sample a crisp, vertically flipped reflection of windows & desktop!
++		struct fx_framebuffer *src_buf = pass->buffer;
++		struct fx_framebuffer *dst_buf =
++			(src_buf == pass->fx_offscreen_buffers->effects_buffer)
++			? pass->fx_offscreen_buffers->effects_buffer_swapped
++			: pass->fx_offscreen_buffers->effects_buffer;
++		pixman_region32_t mr_region;
++		pixman_region32_init(&mr_region);
++		if (fx_options->tex_options.base.clip) {
++			pixman_box32_t *ext = pixman_region32_extents(fx_options->tex_options.base.clip);
++			int top_y = ext->y1 - 76;
++			if (top_y < 0) top_y = 0;
++			int left_x = ext->x1 - 16;
++			if (left_x < 0) left_x = 0;
++			int right_x = ext->x2 + 16;
++			if (right_x > src_buf->buffer->width) right_x = src_buf->buffer->width;
++			int bot_y = ext->y2;
++			if (bot_y > src_buf->buffer->height) bot_y = src_buf->buffer->height;
++			pixman_region32_union_rect(&mr_region, &mr_region,
++				left_x, top_y, right_x - left_x, bot_y - top_y);
++		}
++		fx_render_pass_read_to_buffer(pass, &mr_region, dst_buf, src_buf);
++		pixman_region32_fini(&mr_region);
++		buffer = dst_buf;
++	} else if (!fx_options->use_optimized_blur || has_strength) {
+ 		// Render the blur into its own buffer
+ 		struct fx_render_blur_pass_options blur_options = *fx_options;
+ 		if (fx_options->use_optimized_blur && has_strength) {
+@@ -1144,6 +1192,25 @@ void fx_render_pass_add_blur(struct fx_gles_render_pass *pass,
  			blur_options.current_buffer = pass->buffer;
  		}
  		buffer = get_main_buffer_blur(pass, &blur_options);
@@ -200,11 +241,12 @@ index b3b1a13..5accd5e 100644
  	}
  	if (!buffer) {
  		goto finish;
-@@ -1182,6 +1221,10 @@ void fx_render_pass_add_blur(struct fx_gles_render_pass *pass,
+@@ -1182,6 +1249,11 @@ void fx_render_pass_add_blur(struct fx_gles_render_pass *pass,
  	// since we're capturing from the fbo, transform will always be normal
  	tex_options->base.transform = WL_OUTPUT_TRANSFORM_NORMAL;
  	tex_options->clipped_region = fx_options->clipped_region;
 +	tex_options->liquid_glass = fx_options->liquid_glass;
++	tex_options->mirror_reflection = fx_options->mirror_reflection;
 +	tex_options->lg_bezel_width = fx_options->lg_bezel_width;
 +	tex_options->lg_refraction = fx_options->lg_refraction;
 +	tex_options->lg_dispersion = fx_options->lg_dispersion;
@@ -299,7 +341,7 @@ index 6de3590..edad420 100644
  }
  
 diff --git a/render/fx_renderer/shaders/tex.frag b/render/fx_renderer/shaders/tex.frag
-index 8d7a166..d1228be 100644
+index 8d7a166..494923f 100644
 --- a/render/fx_renderer/shaders/tex.frag
 +++ b/render/fx_renderer/shaders/tex.frag
 @@ -43,12 +43,18 @@ uniform float clip_radius_top_left;
@@ -322,7 +364,7 @@ index 8d7a166..d1228be 100644
  #if SOURCE == SOURCE_TEXTURE_RGBA || SOURCE == SOURCE_TEXTURE_EXTERNAL
  	return texture2D(tex, v_texcoord);
  #elif SOURCE == SOURCE_TEXTURE_RGBX
-@@ -56,6 +62,92 @@ vec4 sample_texture() {
+@@ -56,6 +62,131 @@ vec4 sample_texture() {
  #endif
  }
  
@@ -333,6 +375,45 @@ index 8d7a166..d1228be 100644
 +	}
 +	vec2 elem_sz = (clip_size.x > 0.0 && clip_size.y > 0.0) ? clip_size : size;
 +	vec2 elem_pos = (clip_size.x > 0.0 && clip_size.y > 0.0) ? clip_position : position;
++	if (liquid_glass == 2) {
++		// 3D Mirrored Dock Shelf Reflection (live reflection of windows + wallpaper above the shelf)
++		vec2 rel = gl_FragCoord.xy - elem_pos;
++		float v = clamp(rel.y / max(elem_sz.y, 1.0), 0.0, 1.0);
++		float slant = 34.0 * (1.0 - v);
++		float left_edge = slant;
++		float right_edge = elem_sz.x - slant;
++		// Exact tangent-arc rounded top corners (R = 14px) matching nvgArcTo(..., 14.0)
++		float cr = 14.0;
++		float edge_alpha = smoothstep(left_edge - 0.9, left_edge + 0.9, rel.x) *
++			smoothstep(right_edge + 0.9, right_edge - 0.9, rel.x) *
++			smoothstep(-0.5, 0.8, rel.y);
++		float tl_cx = 34.0 + cr * 0.3385;
++		float tr_cx = elem_sz.x - 34.0 - cr * 0.3385;
++		vec2 pl = vec2(rel.x - tl_cx, rel.y - cr);
++		if (pl.x < 0.0 && pl.y < 0.0 && (0.7944 * pl.x - 0.6074 * pl.y) > 0.0) {
++			edge_alpha = min(edge_alpha, smoothstep(cr + 0.8, cr - 0.8, length(pl)));
++		}
++		vec2 pr = vec2(rel.x - tr_cx, rel.y - cr);
++		if (pr.x > 0.0 && pr.y < 0.0 && (-0.7944 * pr.x - 0.6074 * pr.y) > 0.0) {
++			edge_alpha = min(edge_alpha, smoothstep(cr + 0.8, cr - 0.8, length(pr)));
++		}
++		if (edge_alpha <= 0.001) {
++			return vec4(0.0);
++		}
++		float sample_y = elem_pos.y - rel.y * 1.65 - 1.0;
++		float cx = elem_pos.x + elem_sz.x * 0.5;
++		float sample_x = cx + (gl_FragCoord.x - cx) * (1.0 - 0.045 * v);
++		vec2 uv = clamp(vec2(sample_x, sample_y) / screen_size, vec2(0.001), vec2(0.999));
++		float spread = 0.6 + v * 1.8;
++		vec3 refl = texture2D(tex, uv).rgb * 0.50 +
++			texture2D(tex, clamp(uv + vec2(spread, 0.0) / screen_size, vec2(0.001), vec2(0.999))).rgb * 0.25 +
++			texture2D(tex, clamp(uv - vec2(spread, 0.0) / screen_size, vec2(0.001), vec2(0.999))).rgb * 0.25;
++		// Polished dark smoked-mirror Fresnel blend: subtle refined reflection fading toward front
++		float refl_strength = mix(0.50, 0.20, v);
++		vec3 mirror_tint = vec3(0.07, 0.09, 0.13);
++		vec3 out_rgb = mix(mirror_tint, refl, refl_strength);
++		return vec4(out_rgb * edge_alpha, edge_alpha);
++	}
 +	float elem_r = (clip_size.x > 0.0 && clip_size.y > 0.0) ? clip_radius_top_left : radius_top_left;
 +	vec2 rel = gl_FragCoord.xy - elem_pos;
 +	vec2 half_size = elem_sz * 0.5;
@@ -415,8 +496,63 @@ index 8d7a166..d1228be 100644
  #if EFFECTS
  float corner_alpha(vec2 size, vec2 position, bool is_cutout,
  		float radius_tl, float radius_tr, float radius_bl, float radius_br);
+@@ -65,28 +196,32 @@ void main() {
+ 	vec4 color = sample_texture();
+ 
+ #if EFFECTS
+-	float quad_corner_alpha = corner_alpha(
+-		size - 0.5,
+-		position + 0.25,
+-		false,
+-		radius_top_left,
+-		radius_top_right,
+-		radius_bottom_left,
+-		radius_bottom_right
+-	);
+-
+-	// Clipping
+-	float clip_corner_alpha = corner_alpha(
+-		clip_size - 1.0,
+-		clip_position + 0.5,
+-		true,
+-		clip_radius_top_left,
+-		clip_radius_top_right,
+-		clip_radius_bottom_left,
+-		clip_radius_bottom_right
+-	);
+-
+-	gl_FragColor = color * alpha * quad_corner_alpha * clip_corner_alpha;
++	if (liquid_glass == 2) {
++		gl_FragColor = color * alpha;
++	} else {
++		float quad_corner_alpha = corner_alpha(
++			size - 0.5,
++			position + 0.25,
++			false,
++			radius_top_left,
++			radius_top_right,
++			radius_bottom_left,
++			radius_bottom_right
++		);
++
++		// Clipping
++		float clip_corner_alpha = corner_alpha(
++			clip_size - 1.0,
++			clip_position + 0.5,
++			true,
++			clip_radius_top_left,
++			clip_radius_top_right,
++			clip_radius_bottom_left,
++			clip_radius_bottom_right
++		);
++
++		gl_FragColor = color * alpha * quad_corner_alpha * clip_corner_alpha;
++	}
+ #else
+ 	gl_FragColor = color * alpha;
+ #endif
 diff --git a/types/scene/wlr_scene.c b/types/scene/wlr_scene.c
-index 899a9d1..5922b9c 100644
+index 899a9d1..808656e 100644
 --- a/types/scene/wlr_scene.c
 +++ b/types/scene/wlr_scene.c
 @@ -20,6 +20,7 @@
@@ -437,7 +573,7 @@ index 899a9d1..5922b9c 100644
  
  	return scene;
  }
-@@ -1310,6 +1314,30 @@ void wlr_scene_blur_set_clipped_region(struct wlr_scene_blur *blur,
+@@ -1310,6 +1314,38 @@ void wlr_scene_blur_set_clipped_region(struct wlr_scene_blur *blur,
  	scene_node_update(&blur->node, NULL);
  }
  
@@ -446,6 +582,14 @@ index 899a9d1..5922b9c 100644
 +		return;
 +	}
 +	blur->liquid_glass = enable;
++	scene_node_update(&blur->node, NULL);
++}
++
++void wlr_scene_blur_set_mirror_reflection(struct wlr_scene_blur *blur, bool enable) {
++	if (blur->mirror_reflection == enable) {
++		return;
++	}
++	blur->mirror_reflection = enable;
 +	scene_node_update(&blur->node, NULL);
 +}
 +
@@ -468,7 +612,7 @@ index 899a9d1..5922b9c 100644
  void wlr_scene_set_blur_data(struct wlr_scene *scene, int num_passes,
  		int radius, float noise, float brightness, float contrast, float saturation) {
  	struct blur_data *buff_data = &scene->blur_data;
-@@ -1516,12 +1544,41 @@ void wlr_scene_buffer_set_buffer_with_options(struct wlr_scene_buffer *scene_buf
+@@ -1516,12 +1552,41 @@ void wlr_scene_buffer_set_buffer_with_options(struct wlr_scene_buffer *scene_buf
  		}
  	}
  
@@ -511,7 +655,7 @@ index 899a9d1..5922b9c 100644
  		scene_node_update(&scene_buffer->node, NULL);
  		// updating the node will already damage the whole node for us. Return
  		// early to not damage again
-@@ -1530,16 +1587,10 @@ void wlr_scene_buffer_set_buffer_with_options(struct wlr_scene_buffer *scene_buf
+@@ -1530,16 +1595,10 @@ void wlr_scene_buffer_set_buffer_with_options(struct wlr_scene_buffer *scene_buf
  
  	int lx, ly;
  	if (!wlr_scene_node_coords(&scene_buffer->node, &lx, &ly)) {
@@ -529,7 +673,7 @@ index 899a9d1..5922b9c 100644
  	struct wlr_fbox box = scene_buffer->src_box;
  	if (wlr_fbox_empty(&box)) {
  		box.x = 0;
-@@ -1618,6 +1669,104 @@ void wlr_scene_buffer_set_buffer_with_options(struct wlr_scene_buffer *scene_buf
+@@ -1618,6 +1677,104 @@ void wlr_scene_buffer_set_buffer_with_options(struct wlr_scene_buffer *scene_buf
  	pixman_region32_fini(&fallback_damage);
  }
  
@@ -634,33 +778,39 @@ index 899a9d1..5922b9c 100644
  void wlr_scene_buffer_set_buffer_with_damage(struct wlr_scene_buffer *scene_buffer,
  		struct wlr_buffer *buffer, const pixman_region32_t *damage) {
  	const struct wlr_scene_buffer_set_buffer_options options = {
-@@ -2349,6 +2498,10 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
+@@ -2349,6 +2506,11 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
  			.ignore_transparent = mask != NULL,
  			.ignore_alpha_threshold = blur->ignore_alpha_threshold,
  			.blur_strength = blur->strength,
 +			.liquid_glass = blur->liquid_glass,
++			.mirror_reflection = blur->mirror_reflection,
 +			.lg_bezel_width = scene->lg_bezel_width,
 +			.lg_refraction = scene->lg_refraction,
 +			.lg_dispersion = scene->lg_dispersion,
  		};
  		fx_render_pass_add_blur(fx_pass, &blur_options);
  		break;
-@@ -2996,6 +3149,9 @@ static bool should_blur_node_extend_damage(struct wlr_scene_node *node,
+@@ -2996,6 +3158,9 @@ static bool should_blur_node_extend_damage(struct wlr_scene_node *node,
  		if (blur_node->strength < 1.0f) {
  			*blur_data = blur_data_apply_strength(blur_data, blur_node->strength);
  		}
-+		if (blur_node->liquid_glass) {
++		if (blur_node->liquid_glass || blur_node->mirror_reflection) {
 +			return true;
 +		}
  		break;
  	case WLR_SCENE_NODE_OPTIMIZED_BLUR:;
  		struct wlr_scene_optimized_blur *optimized_node =
-@@ -3015,7 +3171,15 @@ static bool apply_blur_region(struct wlr_scene_node *node, struct blur_data *blu
+@@ -3015,7 +3180,20 @@ static bool apply_blur_region(struct wlr_scene_node *node, struct blur_data *blu
  		struct render_data *render_data, struct wlr_output_state *output_state,
  		const pixman_region32_t *original_damage, pixman_region32_t *blur_padding_region) {
  	bool should_compensate_blur = false;
 -	const int sample_size = blur_data_calc_size(blur_data);
 +	int sample_size = blur_data_calc_size(blur_data);
++	if (node->type == WLR_SCENE_NODE_BLUR && wlr_scene_blur_from_node(node)->mirror_reflection) {
++		if (72 > sample_size) {
++			sample_size = 72;
++		}
++	}
 +	if (node->type == WLR_SCENE_NODE_BLUR && wlr_scene_blur_from_node(node)->liquid_glass) {
 +		struct wlr_scene *scene = render_data->output->scene;
 +		int lg_pad = (int)ceilf((scene->lg_refraction > 0.0f ? scene->lg_refraction : 22.0f) *

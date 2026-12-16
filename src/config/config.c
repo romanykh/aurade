@@ -215,6 +215,7 @@ aurade_config_t config_get_defaults(void) {
         .dock_max_scale = 1.5,
         .dock_mag_radius = 130.0,
         .dock_theme = DOCK_THEME_MODERN,
+        .dock_position = DOCK_POS_BOTTOM,
         .dock_opacity = 0.85,
         .dock_pinned_count = 1,
         .dock_pinned = {
@@ -485,6 +486,9 @@ bool config_load(aurade_config_t *cfg, const char *path) {
         if (json_object_object_get_ex(dock, "mag_radius", &v)) cfg->dock_mag_radius = json_object_get_double(v);
         if (json_object_object_get_ex(dock, "theme", &v)) {
             snprintf(cfg->dock_theme, sizeof(cfg->dock_theme), "%s", json_object_get_string(v));
+        }
+        if (json_object_object_get_ex(dock, "position", &v) && json_object_get_string(v)) {
+            snprintf(cfg->dock_position, sizeof(cfg->dock_position), "%s", json_object_get_string(v));
         }
         if (json_object_object_get_ex(dock, "opacity", &v)) {
             double op = json_object_get_double(v);
@@ -979,6 +983,7 @@ bool config_save(const aurade_config_t *cfg, const char *path) {
     json_object_object_add(dock, "max_scale", json_object_new_double(cfg->dock_max_scale));
     json_object_object_add(dock, "mag_radius", json_object_new_double(cfg->dock_mag_radius));
     json_object_object_add(dock, "theme", json_object_new_string(cfg->dock_theme));
+    json_object_object_add(dock, "position", json_object_new_string(cfg->dock_position[0] ? cfg->dock_position : DOCK_POS_BOTTOM));
     json_object_object_add(dock, "opacity", json_object_new_double(cfg->glass_dock.opacity));
     if (cfg->dock_pinned_count > 0) {
         struct json_object *pinned = json_object_new_array();

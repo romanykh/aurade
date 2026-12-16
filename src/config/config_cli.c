@@ -85,6 +85,7 @@ static const key_def_t KEYS[] = {
     KB("dock.magnification", dock_magnification),
     KD("dock.max_scale", dock_max_scale, 1.0, 2.2), KD("dock.mag_radius", dock_mag_radius, 40, 300),
     KS("dock.theme", dock_theme, "modern|table_3d|plank"),
+    KS("dock.position", dock_position, "bottom|left|right"),
     KD("dock.opacity", dock_opacity, 0.0, 1.0),
 
     /* Appearance */

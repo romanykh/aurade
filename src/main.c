@@ -152,7 +152,7 @@ void server_update_blur_config(aurade_server_t *server) {
 
     if (server->dock && server->dock->blur_node) {
         glass_element_t g = server->config.glass_dock;
-        bool dock_glass = (g.blur > 0.01 || g.liquid_glass);
+        bool dock_glass = (g.blur > 0.01 || g.liquid_glass || server->dock->blur_node->mirror_reflection);
         float dock_str = pause_blur ? 0.0f : (float)g.blur;
         if (server->dock->blur_node->liquid_glass != g.liquid_glass) {
             wlr_scene_blur_set_liquid_glass(server->dock->blur_node, g.liquid_glass);
@@ -214,9 +214,23 @@ void server_update_blur_config(aurade_server_t *server) {
         }
         bool cc_en = server->control_center->active &&
                      (server->control_center->progress > 0.05) &&
+                     control_center_uses_outer_blur(server->control_center) &&
                      cc_glass;
         if (server->control_center->blur_node->node.enabled != cc_en) {
             wlr_scene_node_set_enabled(&server->control_center->blur_node->node, cc_en);
+        }
+        for (int i = 0; i < CC_MAX_TILE_BLURS; i++) {
+            struct wlr_scene_blur *tb = server->control_center->tile_blurs[i];
+            if (!tb) continue;
+            if (tb->liquid_glass != g.liquid_glass) {
+                wlr_scene_blur_set_liquid_glass(tb, g.liquid_glass);
+            }
+            if (fabsf(tb->strength - (float)g.blur) > 1e-4f) {
+                wlr_scene_blur_set_strength(tb, (float)g.blur);
+            }
+            if (!cc_glass && tb->node.enabled) {
+                wlr_scene_node_set_enabled(&tb->node, false);
+            }
         }
     }
     if (server->notifications) {
@@ -2843,6 +2857,14 @@ static void cursor_axis(struct wl_listener *listener, void *data) {
         notifications_nc_pointer_owns(server->notifications, server->cursor->x, server->cursor->y)) {
         notifications_nc_handle_scroll(server->notifications, delta);
         return;
+    }
+
+    if (server->dock && dock_pointer_owns(server->dock, server->cursor->x, server->cursor->y)) {
+        double dx = (event->orientation == WL_POINTER_AXIS_HORIZONTAL_SCROLL) ? delta : 0.0;
+        double dy = (event->orientation == WL_POINTER_AXIS_VERTICAL_SCROLL) ? delta : 0.0;
+        if (dock_handle_scroll(server->dock, dx, dy)) {
+            return;
+        }
     }
 
     if (event->source == WL_POINTER_AXIS_SOURCE_WHEEL && delta_discrete != 0 &&

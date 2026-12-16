@@ -23,6 +23,8 @@ typedef enum {
     STYLE_POS_TOP_RIGHT    = 5,
     STYLE_POS_BOTTOM_LEFT  = 6,
     STYLE_POS_BOTTOM_RIGHT = 7,
+    STYLE_POS_LEFT         = 8,
+    STYLE_POS_RIGHT        = 9,
 } style_pos_t;
 
 typedef struct {
@@ -82,6 +84,35 @@ typedef struct {
 
     bool has_position;
     style_pos_t position;
+
+    bool has_zoom;
+    bool zoom_enabled;
+
+    // Custom icon & size (e.g. dock-launchpad { icon: "..."; icon-size: 44px; })
+    bool has_icon;
+    char icon_path[256];
+    bool has_icon_size;
+    float icon_size;
+
+    // Generic menu layout / grid / module customization
+    bool has_layout;
+    char layout[24];        // "floating", "tahoe", "grid", "horizontal", "vertical"
+    bool has_grid_cols;
+    int grid_cols;
+    bool has_grid_col;
+    int grid_col;           // 1-based column start
+    int grid_col_span;      // >= 1
+    bool has_grid_row;
+    int grid_row;           // 1-based row start
+    int grid_row_span;      // >= 1
+    bool has_gap;
+    float gap;
+    bool has_shape;
+    char shape[16];         // "circle", "pill", "card"
+    bool has_slider_style;
+    bool slider_thin;
+    bool has_order;
+    int order;
 
     // Animation properties
     bool has_duration;
