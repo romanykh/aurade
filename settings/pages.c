@@ -2638,9 +2638,48 @@ static gpointer printers_act_worker(gpointer ud) {
         if (!clean_name[0]) snprintf(clean_name, sizeof(clean_name), "Printer");
         snprintf(t->name, sizeof(t->name), "%s", clean_name);
 
-        const char *mdl = t->model[0] ? t->model : "everywhere";
-        const char *argv[] = { "lpadmin", "-p", clean_name, "-E", "-v", uri_buf, "-m", mdl, NULL };
-        t->ok = run_cups_admin_argv(argv, out, sizeof(out), t->err, sizeof(t->err));
+        bool is_ipp_uri = (strncmp(uri_buf, "ipp://", 6) == 0 ||
+                           strncmp(uri_buf, "ipps://", 7) == 0 ||
+                           strncmp(uri_buf, "dnssd://", 8) == 0);
+        bool explicit_non_ipp_model = (t->model[0] && strcmp(t->model, "everywhere") != 0);
+        if (explicit_non_ipp_model) {
+            const char *argv[] = { "lpadmin", "-p", clean_name, "-E", "-v", uri_buf, "-m", t->model, NULL };
+            t->ok = run_cups_admin_argv(argv, out, sizeof(out), t->err, sizeof(t->err));
+        } else if (is_ipp_uri) {
+            const char *argv[] = { "lpadmin", "-p", clean_name, "-E", "-v", uri_buf, "-m", "everywhere", NULL };
+            t->ok = run_cups_admin_argv(argv, out, sizeof(out), t->err, sizeof(t->err));
+        } else {
+            // Non-IPP URI (e.g. lpd://, socket://, usb://):
+            // 1) For network lpd/socket printers, try IPP Everywhere on the same host first
+            bool tried_ipp = false;
+            if (strncmp(uri_buf, "lpd://", 6) == 0 || strncmp(uri_buf, "socket://", 9) == 0) {
+                const char *hstart = strstr(uri_buf, "://") + 3;
+                const char *hend = hstart;
+                while (*hend && *hend != ':' && *hend != '/') hend++;
+                size_t hlen = (size_t)(hend - hstart);
+                if (hlen > 0 && hlen < 128) {
+                    char host[128];
+                    memcpy(host, hstart, hlen);
+                    host[hlen] = '\0';
+                    char ipp_uri[256];
+                    snprintf(ipp_uri, sizeof(ipp_uri), "ipp://%s:631/ipp/print", host);
+                    const char *argv_ipp[] = { "lpadmin", "-p", clean_name, "-E", "-v", ipp_uri, "-m", "everywhere", NULL };
+                    t->ok = run_cups_admin_argv(argv_ipp, out, sizeof(out), t->err, sizeof(t->err));
+                    tried_ipp = true;
+                }
+            }
+            // 2) Fallback: add original URI with generic driver / raw queue
+            if (!tried_ipp || !t->ok) {
+                t->err[0] = '\0';
+                const char *argv_gen[] = { "lpadmin", "-p", clean_name, "-E", "-v", uri_buf, "-m", "drv:///sample.drv/generic.ppd", NULL };
+                t->ok = run_cups_admin_argv(argv_gen, out, sizeof(out), t->err, sizeof(t->err));
+                if (!t->ok) {
+                    t->err[0] = '\0';
+                    const char *argv_raw[] = { "lpadmin", "-p", clean_name, "-E", "-v", uri_buf, "-m", "raw", NULL };
+                    t->ok = run_cups_admin_argv(argv_raw, out, sizeof(out), t->err, sizeof(t->err));
+                }
+            }
+        }
         break;
     }
     case PRINTER_ACT_CANCEL_JOB: {
@@ -4012,13 +4051,178 @@ static void on_options_changed(const char *text, gpointer user_data) {
     strncpy(g_config.kb_options, text, sizeof(g_config.kb_options) - 1);
 }
 
+static GtkWidget *g_custom_shortcuts_card = NULL;
+static GtkWidget *g_shortcut_err_banner = NULL;
+
+static void shortcut_show_error(const char *msg) {
+    if (!g_shortcut_err_banner) return;
+    if (msg && msg[0]) {
+        gtk_label_set_text(GTK_LABEL(g_shortcut_err_banner), msg);
+        gtk_widget_set_visible(g_shortcut_err_banner, TRUE);
+    } else {
+        gtk_widget_set_visible(g_shortcut_err_banner, FALSE);
+    }
+}
+
+static bool is_dedicated_non_typing_key(const char *k) {
+    if (!k || !*k) return false;
+    if (strncasecmp(k, "XF86", 4) == 0) return true;
+    if (strcasecmp(k, "Print") == 0 || strcasecmp(k, "Pause") == 0 ||
+        strcasecmp(k, "Insert") == 0 || strcasecmp(k, "Menu") == 0) return true;
+    if ((k[0] == 'F' || k[0] == 'f') && k[1] >= '1' && k[1] <= '9') {
+        int n = atoi(k + 1);
+        if (n >= 1 && n <= 24) return true;
+    }
+    return false;
+}
+
+static void normalize_shortcut_combo(const char *combo, char *norm_out, size_t norm_cap,
+                                     bool *out_super, bool *out_ctrl, bool *out_alt, bool *out_shift,
+                                     char *key_out, size_t key_cap) {
+    bool has_super = false, has_ctrl = false, has_alt = false, has_shift = false;
+    char key[64] = "";
+    char buf[128];
+    snprintf(buf, sizeof(buf), "%s", combo ? combo : "");
+
+    char *saveptr = NULL;
+    char *tok = strtok_r(buf, "+- ", &saveptr);
+    while (tok) {
+        if (strcasecmp(tok, "super") == 0 || strcasecmp(tok, "logo") == 0 ||
+            strcasecmp(tok, "win") == 0 || strcasecmp(tok, "mod4") == 0) {
+            has_super = true;
+        } else if (strcasecmp(tok, "ctrl") == 0 || strcasecmp(tok, "control") == 0) {
+            has_ctrl = true;
+        } else if (strcasecmp(tok, "alt") == 0 || strcasecmp(tok, "mod1") == 0) {
+            has_alt = true;
+        } else if (strcasecmp(tok, "shift") == 0) {
+            has_shift = true;
+        } else if (*tok) {
+            snprintf(key, sizeof(key), "%s", tok);
+        }
+        tok = strtok_r(NULL, "+- ", &saveptr);
+    }
+
+    if (out_super) *out_super = has_super;
+    if (out_ctrl) *out_ctrl = has_ctrl;
+    if (out_alt) *out_alt = has_alt;
+    if (out_shift) *out_shift = has_shift;
+    if (key_out && key_cap > 0) snprintf(key_out, key_cap, "%s", key);
+
+    if (norm_out && norm_cap > 0) {
+        char klow[64] = "";
+        for (size_t i = 0; key[i] && i + 1 < sizeof(klow); i++) {
+            klow[i] = (char)g_ascii_tolower(key[i]);
+        }
+        snprintf(norm_out, norm_cap, "%s%s%s%s%s",
+                 has_super ? "super+" : "",
+                 has_ctrl  ? "ctrl+"  : "",
+                 has_alt   ? "alt+"   : "",
+                 has_shift ? "shift+" : "",
+                 klow);
+    }
+}
+
+static bool validate_shortcut_combo(const char *combo, const char *self_ptr, bool allow_empty,
+                                    char *err_buf, size_t err_cap) {
+    char trimmed[128] = "";
+    if (combo) {
+        const char *p = combo;
+        while (*p == ' ' || *p == '\t') p++;
+        snprintf(trimmed, sizeof(trimmed), "%s", p);
+        size_t len = strlen(trimmed);
+        while (len > 0 && (trimmed[len - 1] == ' ' || trimmed[len - 1] == '\t')) trimmed[--len] = '\0';
+    }
+
+    if (!trimmed[0] || strcasecmp(trimmed, "none") == 0) {
+        if (allow_empty) return true;
+        snprintf(err_buf, err_cap, "Blocked: shortcut combination cannot be empty.");
+        return false;
+    }
+
+    bool has_super = false, has_ctrl = false, has_alt = false, has_shift = false;
+    char key[64] = "", norm[128] = "";
+    normalize_shortcut_combo(trimmed, norm, sizeof(norm),
+                             &has_super, &has_ctrl, &has_alt, &has_shift,
+                             key, sizeof(key));
+
+    // Rule 1: Modifier-only shortcuts (Ctrl, Alt, Shift, Ctrl+Alt, etc.) are blocked except standalone Super
+    if (!key[0]) {
+        if (!(has_super && !has_ctrl && !has_alt && !has_shift)) {
+            snprintf(err_buf, err_cap,
+                     "Blocked: \"%s\" uses only modifier keys (Ctrl/Alt/Shift). Only standalone Super is allowed without a key.",
+                     trimmed);
+            return false;
+        }
+    } else if (!has_super && !has_ctrl && !has_alt) {
+        // Rule 2: Plain letters/numbers/text keys without Super, Ctrl, or Alt are blocked
+        if (!is_dedicated_non_typing_key(key)) {
+            snprintf(err_buf, err_cap,
+                     "Blocked: \"%s\" has no Super, Ctrl, or Alt modifier and would interfere with normal typing.",
+                     trimmed);
+            return false;
+        }
+    }
+
+    // Rule 3: Duplicate shortcut check across all system & custom shortcuts
+    struct { const char *name; const char *field; } sys_all[] = {
+        { "Clipboard Menu",   g_config.clipboard_shortcut },
+        { "Switch Layout",    g_config.sc_switch_layout },
+        { "Lock Screen",      g_config.sc_lock_screen },
+        { "Close Window",     g_config.sc_close_window },
+        { "Minimize Window",  g_config.sc_minimize_window },
+        { "Maximize Window",  g_config.sc_maximize_window },
+        { "Toggle Floating",  g_config.sc_toggle_floating },
+        { "Tile Left",        g_config.sc_tile_left },
+        { "Tile Right",       g_config.sc_tile_right },
+        { "Mission Control",  g_config.sc_mission_control },
+        { "Launchpad",        g_config.sc_launchpad },
+        { "Control Center",   g_config.sc_control_center },
+        { "Full Screenshot",  g_config.sc_screenshot },
+        { "Area Screenshot",  g_config.sc_screenshot_region },
+        { "Screen Recording", g_config.sc_screen_record },
+        { "Volume Up",        g_config.sc_volume_up },
+        { "Volume Down",      g_config.sc_volume_down },
+        { "Mute Audio",       g_config.sc_volume_mute },
+        { "Brightness Up",    g_config.sc_brightness_up },
+        { "Brightness Down",  g_config.sc_brightness_down },
+    };
+    for (size_t i = 0; i < sizeof(sys_all) / sizeof(sys_all[0]); i++) {
+        if (sys_all[i].field == self_ptr || !sys_all[i].field[0]) continue;
+        char other_norm[128] = "";
+        normalize_shortcut_combo(sys_all[i].field, other_norm, sizeof(other_norm),
+                                 NULL, NULL, NULL, NULL, NULL, 0);
+        if (other_norm[0] && strcmp(norm, other_norm) == 0) {
+            snprintf(err_buf, err_cap, "Blocked: shortcut \"%s\" is already assigned to \"%s\".",
+                     trimmed, sys_all[i].name);
+            return false;
+        }
+    }
+    for (int i = 0; i < g_config.custom_shortcuts_count; i++) {
+        if (g_config.custom_shortcuts[i].combo == self_ptr || !g_config.custom_shortcuts[i].combo[0]) continue;
+        char other_norm[128] = "";
+        normalize_shortcut_combo(g_config.custom_shortcuts[i].combo, other_norm, sizeof(other_norm),
+                                 NULL, NULL, NULL, NULL, NULL, 0);
+        if (other_norm[0] && strcmp(norm, other_norm) == 0) {
+            snprintf(err_buf, err_cap, "Blocked: shortcut \"%s\" is already assigned to \"%s\".",
+                     trimmed, g_config.custom_shortcuts[i].name[0] ? g_config.custom_shortcuts[i].name : "Custom Shortcut");
+            return false;
+        }
+    }
+
+    return true;
+}
+
 static void on_sys_shortcut_changed(const char *text, gpointer user_data) {
     char *dst = (char *)user_data;
     if (!dst) return;
+    char err[256] = "";
+    if (!validate_shortcut_combo(text, dst, true, err, sizeof(err))) {
+        shortcut_show_error(err);
+        return;
+    }
+    shortcut_show_error(NULL);
     snprintf(dst, 64, "%s", text ? text : "");
 }
-
-static GtkWidget *g_custom_shortcuts_card = NULL;
 
 static void on_remove_custom_shortcut_clicked(GtkButton *btn, gpointer user_data);
 static void rebuild_custom_shortcuts_list(void);
@@ -4051,6 +4255,12 @@ static void on_custom_shortcut_combo_edited(GtkEditable *ed, gpointer user_data)
     int idx = GPOINTER_TO_INT(user_data);
     if (idx < 0 || idx >= g_config.custom_shortcuts_count) return;
     const char *txt = gtk_editable_get_text(ed);
+    char err[256] = "";
+    if (!validate_shortcut_combo(txt, g_config.custom_shortcuts[idx].combo, false, err, sizeof(err))) {
+        shortcut_show_error(err);
+        return;
+    }
+    shortcut_show_error(NULL);
     snprintf(g_config.custom_shortcuts[idx].combo, sizeof(g_config.custom_shortcuts[0].combo),
              "%s", txt ? txt : "");
     settings_schedule_save();
@@ -4133,7 +4343,16 @@ static void on_add_custom_shortcut_clicked(GtkButton *btn, gpointer user_data) {
     const char *combo = gtk_editable_get_text(GTK_EDITABLE(form->en_combo));
     const char *cmd = gtk_editable_get_text(GTK_EDITABLE(form->en_cmd));
 
-    if (!combo || !*combo || !cmd || !*cmd) return;
+    if (!combo || !*combo || !cmd || !*cmd) {
+        shortcut_show_error("Blocked: both Key Combination and Command are required.");
+        return;
+    }
+    char err[256] = "";
+    if (!validate_shortcut_combo(combo, NULL, false, err, sizeof(err))) {
+        shortcut_show_error(err);
+        return;
+    }
+    shortcut_show_error(NULL);
     if (g_config.custom_shortcuts_count >= MAX_CUSTOM_SHORTCUTS) return;
 
     int idx = g_config.custom_shortcuts_count++;
@@ -4155,6 +4374,14 @@ static void on_add_custom_shortcut_clicked(GtkButton *btn, gpointer user_data) {
 
 GtkWidget *build_page_keyboard(void) {
     GtkWidget *page = ui_page_container("Keyboard", "Configure layout, input sources and keyboard shortcuts.");
+
+    g_shortcut_err_banner = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(g_shortcut_err_banner), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(g_shortcut_err_banner), TRUE);
+    gtk_widget_add_css_class(g_shortcut_err_banner, "status-banner");
+    gtk_widget_add_css_class(g_shortcut_err_banner, "status-banner-err");
+    gtk_widget_set_visible(g_shortcut_err_banner, FALSE);
+    gtk_box_append(GTK_BOX(page), g_shortcut_err_banner);
 
     // Input Sources & Layout Card
     GtkWidget *c_layout = ui_card(page, "INPUT SOURCES & LAYOUT");

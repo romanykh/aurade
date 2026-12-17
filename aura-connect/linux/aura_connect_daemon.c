@@ -223,6 +223,18 @@ typedef struct {
         char token[64];
     } offered_files[16];
     int offered_file_idx;
+
+    /* Phone Media (Dynamic Bar remote media control) */
+    bool pm_active;
+    bool pm_playing;
+    char pm_device_name[128];
+    char pm_title[256];
+    char pm_artist[256];
+    char pm_art_path[512];
+    int64_t pm_duration_ms;
+    int64_t pm_position_ms;
+    double pm_updated_ts;
+    long long pm_art_seq;
 } daemon_state_t;
 
 static daemon_state_t g_daemon;
@@ -856,6 +868,27 @@ static struct json_object *build_public_state_json(void) {
     json_object_object_add(scr, "fps", json_object_new_double(g_daemon.scr_fps));
     json_object_object_add(scr, "frame_seq", json_object_new_int64(g_daemon.scr_frame_seq));
     json_object_object_add(root, "screen", scr);
+
+    bool any_dev_online = false;
+    double now_t = now_sec();
+    for (int i = 0; i < g_daemon.device_count; i++) {
+        if (now_t - g_daemon.devices[i].last_seen < 30.0) {
+            any_dev_online = true;
+            break;
+        }
+    }
+    bool pm_live = any_dev_online && g_daemon.pm_active;
+    struct json_object *pm = json_object_new_object();
+    json_object_object_add(pm, "active", json_object_new_boolean(pm_live));
+    json_object_object_add(pm, "playing", json_object_new_boolean(pm_live && g_daemon.pm_playing));
+    json_object_object_add(pm, "device_name", json_object_new_string(g_daemon.pm_device_name));
+    json_object_object_add(pm, "title", json_object_new_string(g_daemon.pm_title));
+    json_object_object_add(pm, "artist", json_object_new_string(g_daemon.pm_artist));
+    json_object_object_add(pm, "art_path", json_object_new_string(pm_live ? g_daemon.pm_art_path : ""));
+    json_object_object_add(pm, "art_seq", json_object_new_int64(g_daemon.pm_art_seq));
+    json_object_object_add(pm, "duration_ms", json_object_new_int64(g_daemon.pm_duration_ms));
+    json_object_object_add(pm, "position_ms", json_object_new_int64(g_daemon.pm_position_ms));
+    json_object_object_add(root, "phone_media", pm);
 
     json_object_object_add(root, "download_dir", json_object_new_string(g_daemon.download_dir));
     json_object_object_add(root, "snapshot_dir", json_object_new_string(g_daemon.snapshot_dir));
@@ -1494,6 +1527,63 @@ static void handle_control_message(struct json_object *msg, const char *addr_ip,
         if (g_daemon.mouse_enabled && json_object_object_get_ex(msg, "gesture", &v)) {
             trigger_trackpad_gesture(json_object_get_string(v));
         }
+        return;
+    }
+
+    if (strcmp(mtype, "phone_media") == 0) {
+        struct json_object *v = NULL;
+        bool active = json_object_object_get_ex(msg, "active", &v) && json_object_get_boolean(v);
+        bool playing = json_object_object_get_ex(msg, "playing", &v) && json_object_get_boolean(v);
+        const char *dname = (json_object_object_get_ex(msg, "device_name", &v) && json_object_get_string(v))
+                            ? json_object_get_string(v) : "Phone";
+        const char *title = (json_object_object_get_ex(msg, "title", &v) && json_object_get_string(v))
+                            ? json_object_get_string(v) : "";
+        const char *artist = (json_object_object_get_ex(msg, "artist", &v) && json_object_get_string(v))
+                             ? json_object_get_string(v) : "";
+        int64_t dur = json_object_object_get_ex(msg, "duration_ms", &v) ? json_object_get_int64(v) : 0;
+        int64_t pos = json_object_object_get_ex(msg, "position_ms", &v) ? json_object_get_int64(v) : 0;
+        bool clear_art = json_object_object_get_ex(msg, "clear_art", &v) && json_object_get_boolean(v);
+        const char *art_b64 = (json_object_object_get_ex(msg, "art_b64", &v) && json_object_get_string(v))
+                              ? json_object_get_string(v) : NULL;
+
+        char new_art_path[512] = "";
+        bool updated_art = false;
+        if (active && art_b64 && art_b64[0]) {
+            gsize out_len = 0;
+            guchar *raw = g_base64_decode(art_b64, &out_len);
+            if (raw && out_len > 32 && out_len < 512 * 1024) {
+                char art_p[512], tmp_p[540];
+                snprintf(art_p, sizeof(art_p), "/tmp/aurade-connect-%d/phone_art.jpg", (int)getuid());
+                snprintf(tmp_p, sizeof(tmp_p), "%s.tmp", art_p);
+                FILE *fp = fopen(tmp_p, "wb");
+                if (fp) {
+                    fwrite(raw, 1, out_len, fp);
+                    fclose(fp);
+                    rename(tmp_p, art_p);
+                    snprintf(new_art_path, sizeof(new_art_path), "%s", art_p);
+                    updated_art = true;
+                }
+            }
+            if (raw) g_free(raw);
+        }
+
+        pthread_mutex_lock(&g_daemon.lock);
+        g_daemon.pm_active = active;
+        g_daemon.pm_playing = playing;
+        snprintf(g_daemon.pm_device_name, sizeof(g_daemon.pm_device_name), "%s", dname);
+        snprintf(g_daemon.pm_title, sizeof(g_daemon.pm_title), "%s", title);
+        snprintf(g_daemon.pm_artist, sizeof(g_daemon.pm_artist), "%s", artist);
+        g_daemon.pm_duration_ms = dur;
+        g_daemon.pm_position_ms = pos;
+        g_daemon.pm_updated_ts = now_sec();
+        if (updated_art) {
+            snprintf(g_daemon.pm_art_path, sizeof(g_daemon.pm_art_path), "%s", new_art_path);
+            g_daemon.pm_art_seq++;
+        } else if (!active || clear_art) {
+            g_daemon.pm_art_path[0] = '\0';
+        }
+        pthread_mutex_unlock(&g_daemon.lock);
+        write_state_file();
         return;
     }
 
@@ -3140,6 +3230,16 @@ static void *http_client_thread(void *arg) {
                 struct json_object *msg = json_object_new_object();
                 json_object_object_add(msg, "type", json_object_new_string("phone_nav"));
                 json_object_object_add(msg, "action", json_object_new_string(nav));
+                bool ok = broadcast_to_connected(msg);
+                json_object_put(msg);
+                json_object_object_add(resp, "ok", json_object_new_boolean(ok));
+                http_send_json(fd, 200, resp);
+            } else if (strcmp(act, "phone_media_control") == 0) {
+                const char *mact = (req && json_object_object_get_ex(req, "media_action", &av))
+                                   ? json_object_get_string(av) : "play_pause";
+                struct json_object *msg = json_object_new_object();
+                json_object_object_add(msg, "type", json_object_new_string("phone_media_control"));
+                json_object_object_add(msg, "action", json_object_new_string(mact));
                 bool ok = broadcast_to_connected(msg);
                 json_object_put(msg);
                 json_object_object_add(resp, "ok", json_object_new_boolean(ok));

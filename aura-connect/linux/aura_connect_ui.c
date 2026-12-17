@@ -912,7 +912,8 @@ static void *adb_install_thread(void *arg) {
                 "cur=$(settings get secure enabled_accessibility_services); "
                 "case \"$cur\" in *\"$svc\"*) ;; null|\"\") settings put secure enabled_accessibility_services \"$svc\" ;; "
                 "*) settings put secure enabled_accessibility_services \"$cur:$svc\" ;; esac; "
-                "settings put secure accessibility_enabled 1' >/dev/null 2>&1"
+                "settings put secure accessibility_enabled 1; "
+                "cmd notification allow_listener com.aurade.auraconnect/com.aurade.auraconnect.AuraMediaListenerService' >/dev/null 2>&1"
             );
             if (r1 == 0 && r2 == 0) {
                 snprintf(res->msg, sizeof(res->msg), "Installed + Permissions ✓");

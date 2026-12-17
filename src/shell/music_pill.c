@@ -11,6 +11,11 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <errno.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <json-c/json.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -18,7 +23,128 @@
 
 #define OVERLAY_WIDTH 360.0
 #define OVERLAY_HEIGHT 116.0
+#define OVERLAY_DUAL_HEIGHT 198.0
 #define OVERLAY_RADIUS 26.0
+#define CONNECT_API_PORT 54719
+
+static void *phone_media_cmd_worker(void *arg) {
+    char *action = (char *)arg;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd >= 0) {
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(CONNECT_API_PORT);
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        struct timeval tv = {0, 400000};
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+            char body[160];
+            int blen = snprintf(body, sizeof(body),
+                "{\"action\":\"phone_media_control\",\"media_action\":\"%s\"}", action);
+            char hdr[256];
+            int hlen = snprintf(hdr, sizeof(hdr),
+                "POST /api/action HTTP/1.1\r\n"
+                "Host: 127.0.0.1:%d\r\n"
+                "Content-Type: application/json\r\n"
+                "Content-Length: %d\r\n"
+                "Connection: close\r\n\r\n",
+                CONNECT_API_PORT, blen);
+            ssize_t w = send(fd, hdr, (size_t)hlen, MSG_NOSIGNAL);
+            (void)w;
+            w = send(fd, body, (size_t)blen, MSG_NOSIGNAL);
+            (void)w;
+        }
+        close(fd);
+    }
+    free(action);
+    return NULL;
+}
+
+static void music_pill_send_phone_cmd(const char *action) {
+    if (!action || !action[0]) return;
+    char *copy = strdup(action);
+    if (!copy) return;
+    pthread_t th;
+    if (pthread_create(&th, NULL, phone_media_cmd_worker, copy) == 0) {
+        pthread_detach(th);
+    } else {
+        free(copy);
+    }
+}
+
+static bool music_pill_poll_phone(aurade_music_pill_t *pill) {
+    if (!pill) return false;
+    char path[256];
+    snprintf(path, sizeof(path), "/tmp/aurade-connect-%d/state.json", (int)getuid());
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        if (pill->phone_active) {
+            pill->phone_active = false;
+            pill->phone_playing = false;
+            return true;
+        }
+        return false;
+    }
+    if (st.st_mtim.tv_sec == pill->last_connect_mtim.tv_sec &&
+        st.st_mtim.tv_nsec == pill->last_connect_mtim.tv_nsec) {
+        return false;
+    }
+    pill->last_connect_mtim = st.st_mtim;
+
+    struct json_object *root = json_object_from_file(path);
+    if (!root) return false;
+
+    bool changed = false;
+    struct json_object *pm = NULL;
+    if (json_object_object_get_ex(root, "phone_media", &pm)) {
+        struct json_object *v = NULL;
+        bool act = json_object_object_get_ex(pm, "active", &v) && json_object_get_boolean(v);
+        bool ply = json_object_object_get_ex(pm, "playing", &v) && json_object_get_boolean(v);
+        const char *dn = (json_object_object_get_ex(pm, "device_name", &v) && json_object_get_string(v))
+                         ? json_object_get_string(v) : "Phone";
+        const char *ti = (json_object_object_get_ex(pm, "title", &v) && json_object_get_string(v))
+                         ? json_object_get_string(v) : "";
+        const char *ar = (json_object_object_get_ex(pm, "artist", &v) && json_object_get_string(v))
+                         ? json_object_get_string(v) : "";
+        const char *ap = (json_object_object_get_ex(pm, "art_path", &v) && json_object_get_string(v))
+                         ? json_object_get_string(v) : "";
+        long long aseq = json_object_object_get_ex(pm, "art_seq", &v) ? json_object_get_int64(v) : 0;
+
+        if (act != pill->phone_active || ply != pill->phone_playing ||
+            strcmp(ti, pill->phone_title) != 0 || strcmp(ar, pill->phone_artist) != 0 ||
+            strcmp(dn, pill->phone_device) != 0) {
+            changed = true;
+        }
+        pill->phone_active = act;
+        pill->phone_playing = ply;
+        snprintf(pill->phone_device, sizeof(pill->phone_device), "%s", dn);
+        snprintf(pill->phone_title, sizeof(pill->phone_title), "%s", ti);
+        snprintf(pill->phone_artist, sizeof(pill->phone_artist), "%s", ar);
+
+        if (act && ap[0] && (aseq != pill->phone_art_seq || !pill->phone_art_surface)) {
+            aura_image_t *img = aura_image_from_file(ap, 96, 96);
+            if (img) {
+                if (pill->phone_art_surface) aura_image_unref(pill->phone_art_surface);
+                pill->phone_art_surface = img;
+                pill->phone_art_seq = aseq;
+                changed = true;
+            }
+        } else if ((!act || !ap[0]) && pill->phone_art_surface) {
+            aura_image_unref(pill->phone_art_surface);
+            pill->phone_art_surface = NULL;
+            pill->phone_art_seq = 0;
+            changed = true;
+        }
+    } else if (pill->phone_active) {
+        pill->phone_active = false;
+        pill->phone_playing = false;
+        changed = true;
+    }
+
+    json_object_put(root);
+    return changed;
+}
 
 static void music_pill_render_overlay(aurade_music_pill_t *pill);
 static int music_pill_anim_tick(void *data);
@@ -552,6 +678,14 @@ static int music_pill_anim_tick(void *data) {
         last_mpris_poll_ms = now_ms;
         music_pill_update(pill);
     }
+    if (now_ms - pill->last_phone_poll_ms >= 450) {
+        pill->last_phone_poll_ms = now_ms;
+        if (music_pill_poll_phone(pill)) {
+            if (pill->overlay_open) music_pill_render_overlay(pill);
+            if (pill->server && pill->server->topbar) topbar_render(pill->server->topbar);
+            if (pill->server) schedule_all_outputs(pill->server);
+        }
+    }
 
     // Step spring simulation if opening or closing
     if (pill->is_animating) {
@@ -699,6 +833,7 @@ void music_pill_destroy(aurade_music_pill_t *pill) {
     pthread_mutex_destroy(&pill->audio_lock);
     if (pill->anim_timer) wl_event_source_remove(pill->anim_timer);
     if (pill->art_surface) aura_image_unref(pill->art_surface);
+    if (pill->phone_art_surface) aura_image_unref(pill->phone_art_surface);
     if (pill->overlay_nvg_buf) {
         nvg_buffer_destroy(pill->overlay_nvg_buf);
         pill->overlay_nvg_buf = NULL;
@@ -801,9 +936,14 @@ static void nvg_draw_mp_button(NVGcontext *vg, float cx, float cy, float r, int 
 static void nvg_draw_compact_pill_content(NVGcontext *vg, aurade_music_pill_t *pill,
                                           float fx, float fy, float fw, float fh, float alpha) {
     if (!vg || !pill || alpha <= 0.01f) return;
+    bool use_phone = (!pill->active && pill->phone_active);
+    const char *c_title = use_phone ? pill->phone_title : pill->title;
+    const char *c_artist = use_phone ? pill->phone_artist : pill->artist;
+    aura_image_t *c_art = use_phone ? pill->phone_art_surface : pill->art_surface;
+
     char label[256];
-    if (pill->artist[0]) snprintf(label, sizeof(label), "%s  •  %s", pill->title, pill->artist);
-    else snprintf(label, sizeof(label), "%s", pill->title);
+    if (c_artist[0]) snprintf(label, sizeof(label), "%s  •  %s", c_title, c_artist);
+    else snprintf(label, sizeof(label), "%s", c_title[0] ? c_title : "Media");
 
     double icon_sz = 15.0, wave_w = 22.0, pad = 8.0;
     double text_w = (double)fw - (pad + icon_sz + 7.0 + 9.0 + wave_w + pad);
@@ -813,7 +953,7 @@ static void nvg_draw_compact_pill_content(NVGcontext *vg, aurade_music_pill_t *p
     nvgGlobalAlpha(vg, alpha);
 
     float ix = fx + (float)pad, iy = fy + (fh - (float)icon_sz) * 0.5f, isz = (float)icon_sz;
-    int art_img = pill->art_surface ? nvg_image_from_aura(vg, pill->art_surface) : 0;
+    int art_img = c_art ? nvg_image_from_aura(vg, c_art) : 0;
     nvgBeginPath(vg);
     nvgRoundedRect(vg, ix, iy, isz, isz, 3.5f);
     if (art_img > 0) {
@@ -838,7 +978,7 @@ static void nvg_draw_compact_pill_content(NVGcontext *vg, aurade_music_pill_t *p
 }
 
 void music_pill_render_topbar_nvg(aurade_music_pill_t *pill, NVGcontext *vg, int topbar_w, int topbar_h) {
-    if (!pill || !pill->active || !vg) {
+    if (!pill || (!pill->active && !pill->phone_active) || !vg) {
         if (pill) { pill->pill_w = 0; pill->pill_h = 0; }
         return;
     }
@@ -848,9 +988,12 @@ void music_pill_render_topbar_nvg(aurade_music_pill_t *pill, NVGcontext *vg, int
     if (h < 21.0) h = 21.0;
     double y = (topbar_h - h) / 2.0;
 
+    bool use_phone = (!pill->active && pill->phone_active);
+    const char *c_title = use_phone ? pill->phone_title : pill->title;
+    const char *c_artist = use_phone ? pill->phone_artist : pill->artist;
     char label[256];
-    if (pill->artist[0]) snprintf(label, sizeof(label), "%s  •  %s", pill->title, pill->artist);
-    else snprintf(label, sizeof(label), "%s", pill->title);
+    if (c_artist[0]) snprintf(label, sizeof(label), "%s  •  %s", c_title, c_artist);
+    else snprintf(label, sizeof(label), "%s", c_title[0] ? c_title : "Media");
 
     if (strcmp(pill->cached_label, label) != 0 || pill->cached_label_w <= 0.0) {
         snprintf(pill->cached_label, sizeof(pill->cached_label), "%s", label);
@@ -938,9 +1081,17 @@ static void music_pill_render_overlay(aurade_music_pill_t *pill) {
     double start_w = pill->start_pill_w > 50.0 ? pill->start_pill_w : 180.0;
     double start_h = pill->start_pill_h > 15.0 ? pill->start_pill_h : 21.0;
 
+    bool dual = (pill->active && pill->phone_active);
+    bool phone_only = (!pill->active && pill->phone_active);
+    double target_h = dual ? OVERLAY_DUAL_HEIGHT : OVERLAY_HEIGHT;
+
+    if (pill->overlay_nvg_buf && pill->overlay_nvg_buf->height != (int)target_h) {
+        nvg_buffer_resize(pill->overlay_nvg_buf, (int)OVERLAY_WIDTH, (int)target_h);
+    }
+
     // Morph dimensions from compact pill -> expanded card
     double curr_w = start_w + (OVERLAY_WIDTH - start_w) * p;
-    double curr_h = start_h + (OVERLAY_HEIGHT - start_h) * p;
+    double curr_h = start_h + (target_h - start_h) * p;
     double curr_r = (start_h / 2.0) + (OVERLAY_RADIUS - (start_h / 2.0)) * p;
 
     double screen_w = (pill->server && pill->server->screen_width > 0) ?
@@ -952,9 +1103,9 @@ static void music_pill_render_overlay(aurade_music_pill_t *pill) {
     double bx = (OVERLAY_WIDTH - curr_w) / 2.0;
     double by = 0.0;
     if (tb_bottom && pill->server && pill->server->topbar) {
-        scene_y = topbar_effective_y(pill->server->topbar) - (int)OVERLAY_HEIGHT - 8;
+        scene_y = topbar_effective_y(pill->server->topbar) - (int)target_h - 8;
         if (scene_y < 8) scene_y = 8;
-        by = OVERLAY_HEIGHT - curr_h;
+        by = target_h - curr_h;
         if (tb_merged && pill->pill_w > 0.0) {
             scene_x = (int)lround(pill->pill_x);
             if (scene_x < 10) scene_x = 10;
@@ -1048,85 +1199,150 @@ static void music_pill_render_overlay(aurade_music_pill_t *pill) {
                 nvgSave(vg);
                 nvgGlobalAlpha(vg, ca);
 
-                float art_x = fbx + 16.0f, art_y = fby + 14.0f, art_sz = 48.0f;
-                int art_img = pill->art_surface ? nvg_image_from_aura(vg, pill->art_surface) : 0;
-                nvgBeginPath(vg);
-                nvgRoundedRect(vg, art_x, art_y, art_sz, art_sz, 10.0f);
-                if (art_img > 0) {
-                    nvgFillPaint(vg, nvgImagePattern(vg, art_x, art_y, art_sz, art_sz, 0.0f, art_img, 1.0f));
-                    nvgFill(vg);
-                    nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.15f));
-                    nvgStrokeWidth(vg, 1.0f);
-                    nvgStroke(vg);
-                } else {
-                    float ar, ag, ab;
-                    nvg_get_accent_color(&ar, &ag, &ab);
-                    nvgFillPaint(vg, nvgLinearGradient(vg, art_x, art_y, art_x + art_sz, art_y + art_sz,
-                                                       nvgRGBAf(fminf(1.0f, ar * 1.12f + 0.06f), fminf(1.0f, ag * 1.12f + 0.06f), fminf(1.0f, ab * 1.12f + 0.06f), 1.0f),
-                                                       nvgRGBAf(ar * 0.72f, ag * 0.72f, ab * 0.72f, 1.0f)));
-                    nvgFill(vg);
-                    nvg_draw_music_note_icon(vg, art_x + art_sz * 0.5f, art_y + art_sz * 0.5f, art_sz * 0.65f, nvgRGBAf(1, 1, 1, 0.96f));
-                }
-
-                float tx = art_x + art_sz + 12.0f;
-                nvg_draw_text_clamped(vg, pill->title[0] ? pill->title : "Music", 13.5f, true, 1.0f, 1.0f, 1.0f, 0.98f, tx, fby + 22.0f, 145.0f);
-                nvg_draw_text_clamped(vg, pill->artist[0] ? pill->artist : "Media Player", 11.0f, false, 1.0f, 1.0f, 1.0f, 0.65f, tx, fby + 38.0f, 145.0f);
-
-                float sy = fby + 52.0f;
                 float mar, mag, mab;
                 nvg_get_accent_color(&mar, &mag, &mab);
-                nvgBeginPath(vg);
-                nvgCircle(vg, tx + 3.0f, sy, 2.5f);
-                nvgFillColor(vg, pill->playing ? nvgRGBAf(mar, mag, mab, 0.95f) : nvgRGBAf(0.70f, 0.70f, 0.75f, 0.75f));
-                nvgFill(vg);
-                nvg_draw_text_clamped(vg, pill->playing ? "Playing" : "Paused", 9.5f, true, 1.0f, 1.0f, 1.0f, 0.60f, tx + 10.0f, sy, 80.0f);
 
-                pill->prev_btn_x = curr_w - 110.0; pill->prev_btn_y = 38.0; pill->prev_btn_r = 13.0;
-                pill->play_btn_x = curr_w - 74.0;  pill->play_btn_y = 38.0; pill->play_btn_r = 16.0;
-                pill->next_btn_x = curr_w - 38.0;  pill->next_btn_y = 38.0; pill->next_btn_r = 13.0;
-                nvg_draw_mp_button(vg, fbx + (float)pill->prev_btn_x, fby + (float)pill->prev_btn_y, (float)pill->prev_btn_r, 1, pill->hover_control == 1);
-                nvg_draw_mp_button(vg, fbx + (float)pill->play_btn_x, fby + (float)pill->play_btn_y, (float)pill->play_btn_r, pill->playing ? 3 : 2, pill->hover_control == 2);
-                nvg_draw_mp_button(vg, fbx + (float)pill->next_btn_x, fby + (float)pill->next_btn_y, (float)pill->next_btn_r, 4, pill->hover_control == 3);
+                /* Reset hit-test rects before drawing */
+                pill->prev_btn_r = 0; pill->play_btn_r = 0; pill->next_btn_r = 0;
+                pill->seek_bar_w = 0;
+                pill->p_prev_r = 0; pill->p_play_r = 0; pill->p_next_r = 0;
 
-                // Seek bar
-                pill->seek_bar_x = 18.0; pill->seek_bar_y = 86.0; pill->seek_bar_w = curr_w - 36.0; pill->seek_bar_h = 18.0;
-                double prog = 0.0;
-                if (pill->is_seeking) prog = pill->seek_drag_progress;
-                else if (pill->track_length > 0) prog = (double)pill->track_position / (double)pill->track_length;
-                if (prog < 0.0) prog = 0.0;
-                if (prog > 1.0) prog = 1.0;
-
-                float sbx = fbx + (float)pill->seek_bar_x, sby = fby + (float)pill->seek_bar_y, sbw = (float)pill->seek_bar_w;
-                char el_str[32], rem_str[32];
-                format_time(pill->is_seeking ? (int64_t)(prog * pill->track_length) : pill->track_position, el_str, sizeof(el_str));
-                if (pill->track_length > 0) format_time(pill->track_length, rem_str, sizeof(rem_str));
-                else snprintf(rem_str, sizeof(rem_str), "--:--");
-                nvg_draw_text(vg, el_str, 10.0f, false, 1.0f, 1.0f, 1.0f, 0.75f, sbx, sby, false, true);
-                float rw = nvg_text_width(vg, rem_str, 10.0f, false);
-                nvg_draw_text(vg, rem_str, 10.0f, false, 1.0f, 1.0f, 1.0f, 0.75f, sbx + sbw - rw, sby, false, true);
-
-                float tr_x = sbx + 32.0f, tr_w = sbw - 64.0f;
-                float tr_h = pill->hover_seek_bar ? 5.0f : 3.5f;
-                float tr_y = sby - tr_h * 0.5f, tr_r = tr_h * 0.5f;
-                nvgBeginPath(vg);
-                nvgRoundedRect(vg, tr_x, tr_y, tr_w, tr_h, tr_r);
-                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.18f));
-                nvgFill(vg);
-                float fw = tr_w * (float)prog;
-                if (fw > 0.5f) {
+                if (!phone_only) {
+                    float art_x = fbx + 16.0f, art_y = fby + 14.0f, art_sz = 48.0f;
+                    int art_img = pill->art_surface ? nvg_image_from_aura(vg, pill->art_surface) : 0;
                     nvgBeginPath(vg);
-                    nvgRoundedRect(vg, tr_x, tr_y, fw, tr_h, tr_r);
-                    nvgFillPaint(vg, nvgLinearGradient(vg, tr_x, tr_y, tr_x + fw, tr_y,
-                                                       nvgRGBAf(mar, mag, mab, 0.95f),
-                                                       nvgRGBAf(fminf(1.0f, mar * 1.15f + 0.12f),
-                                                                fminf(1.0f, mag * 1.15f + 0.12f),
-                                                                fminf(1.0f, mab * 1.15f + 0.12f), 1.0f)));
+                    nvgRoundedRect(vg, art_x, art_y, art_sz, art_sz, 10.0f);
+                    if (art_img > 0) {
+                        nvgFillPaint(vg, nvgImagePattern(vg, art_x, art_y, art_sz, art_sz, 0.0f, art_img, 1.0f));
+                        nvgFill(vg);
+                        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.15f));
+                        nvgStrokeWidth(vg, 1.0f);
+                        nvgStroke(vg);
+                    } else {
+                        nvgFillPaint(vg, nvgLinearGradient(vg, art_x, art_y, art_x + art_sz, art_y + art_sz,
+                                                           nvgRGBAf(fminf(1.0f, mar * 1.12f + 0.06f), fminf(1.0f, mag * 1.12f + 0.06f), fminf(1.0f, mab * 1.12f + 0.06f), 1.0f),
+                                                           nvgRGBAf(mar * 0.72f, mag * 0.72f, mab * 0.72f, 1.0f)));
+                        nvgFill(vg);
+                        nvg_draw_music_note_icon(vg, art_x + art_sz * 0.5f, art_y + art_sz * 0.5f, art_sz * 0.65f, nvgRGBAf(1, 1, 1, 0.96f));
+                    }
+
+                    float tx = art_x + art_sz + 12.0f;
+                    nvg_draw_text_clamped(vg, pill->title[0] ? pill->title : "Music", 13.5f, true, 1.0f, 1.0f, 1.0f, 0.98f, tx, fby + 22.0f, 145.0f);
+                    nvg_draw_text_clamped(vg, pill->artist[0] ? pill->artist : "Media Player", 11.0f, false, 1.0f, 1.0f, 1.0f, 0.65f, tx, fby + 38.0f, 145.0f);
+
+                    float sy = fby + 52.0f;
+                    nvgBeginPath(vg);
+                    nvgCircle(vg, tx + 3.0f, sy, 2.5f);
+                    nvgFillColor(vg, pill->playing ? nvgRGBAf(mar, mag, mab, 0.95f) : nvgRGBAf(0.70f, 0.70f, 0.75f, 0.75f));
+                    nvgFill(vg);
+                    nvg_draw_text_clamped(vg, pill->playing ? "Playing" : "Paused", 9.5f, true, 1.0f, 1.0f, 1.0f, 0.60f, tx + 10.0f, sy, 80.0f);
+
+                    pill->prev_btn_x = curr_w - 110.0; pill->prev_btn_y = 38.0; pill->prev_btn_r = 13.0;
+                    pill->play_btn_x = curr_w - 74.0;  pill->play_btn_y = 38.0; pill->play_btn_r = 16.0;
+                    pill->next_btn_x = curr_w - 38.0;  pill->next_btn_y = 38.0; pill->next_btn_r = 13.0;
+                    nvg_draw_mp_button(vg, fbx + (float)pill->prev_btn_x, fby + (float)pill->prev_btn_y, (float)pill->prev_btn_r, 1, pill->hover_control == 1);
+                    nvg_draw_mp_button(vg, fbx + (float)pill->play_btn_x, fby + (float)pill->play_btn_y, (float)pill->play_btn_r, pill->playing ? 3 : 2, pill->hover_control == 2);
+                    nvg_draw_mp_button(vg, fbx + (float)pill->next_btn_x, fby + (float)pill->next_btn_y, (float)pill->next_btn_r, 4, pill->hover_control == 3);
+
+                    // Seek bar
+                    pill->seek_bar_x = 18.0; pill->seek_bar_y = 86.0; pill->seek_bar_w = curr_w - 36.0; pill->seek_bar_h = 18.0;
+                    double prog = 0.0;
+                    if (pill->is_seeking) prog = pill->seek_drag_progress;
+                    else if (pill->track_length > 0) prog = (double)pill->track_position / (double)pill->track_length;
+                    if (prog < 0.0) prog = 0.0;
+                    if (prog > 1.0) prog = 1.0;
+
+                    float sbx = fbx + (float)pill->seek_bar_x, sby = fby + (float)pill->seek_bar_y, sbw = (float)pill->seek_bar_w;
+                    char el_str[32], rem_str[32];
+                    format_time(pill->is_seeking ? (int64_t)(prog * pill->track_length) : pill->track_position, el_str, sizeof(el_str));
+                    if (pill->track_length > 0) format_time(pill->track_length, rem_str, sizeof(rem_str));
+                    else snprintf(rem_str, sizeof(rem_str), "--:--");
+                    nvg_draw_text(vg, el_str, 10.0f, false, 1.0f, 1.0f, 1.0f, 0.75f, sbx, sby, false, true);
+                    float rw = nvg_text_width(vg, rem_str, 10.0f, false);
+                    nvg_draw_text(vg, rem_str, 10.0f, false, 1.0f, 1.0f, 1.0f, 0.75f, sbx + sbw - rw, sby, false, true);
+
+                    float tr_x = sbx + 32.0f, tr_w = sbw - 64.0f;
+                    float tr_h = pill->hover_seek_bar ? 5.0f : 3.5f;
+                    float tr_y = sby - tr_h * 0.5f, tr_r = tr_h * 0.5f;
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, tr_x, tr_y, tr_w, tr_h, tr_r);
+                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.18f));
+                    nvgFill(vg);
+                    float fw = tr_w * (float)prog;
+                    if (fw > 0.5f) {
+                        nvgBeginPath(vg);
+                        nvgRoundedRect(vg, tr_x, tr_y, fw, tr_h, tr_r);
+                        nvgFillPaint(vg, nvgLinearGradient(vg, tr_x, tr_y, tr_x + fw, tr_y,
+                                                           nvgRGBAf(mar, mag, mab, 0.95f),
+                                                           nvgRGBAf(fminf(1.0f, mar * 1.15f + 0.12f),
+                                                                    fminf(1.0f, mag * 1.15f + 0.12f),
+                                                                    fminf(1.0f, mab * 1.15f + 0.12f), 1.0f)));
+                        nvgFill(vg);
+                    }
+                    nvgBeginPath(vg);
+                    nvgCircle(vg, tr_x + fw, sby, pill->hover_seek_bar ? 5.5f : 4.0f);
+                    nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 1.0f));
                     nvgFill(vg);
                 }
-                nvgBeginPath(vg);
-                nvgCircle(vg, tr_x + fw, sby, pill->hover_seek_bar ? 5.5f : 4.0f);
-                nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 1.0f));
-                nvgFill(vg);
+
+                /* Phone Media section (standalone when phone_only, or stacked below when dual) */
+                if (pill->phone_active) {
+                    float py_off = dual ? (float)(OVERLAY_HEIGHT + 2.0) : 0.0f;
+                    if (dual) {
+                        nvgBeginPath(vg);
+                        nvgMoveTo(vg, fbx + 16.0f, fby + py_off);
+                        nvgLineTo(vg, fbx + fcw - 16.0f, fby + py_off);
+                        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.12f));
+                        nvgStrokeWidth(vg, 1.0f);
+                        nvgStroke(vg);
+                        py_off += 14.0f;
+                    } else {
+                        py_off = 32.0f;
+                    }
+
+                    float art_x = fbx + 16.0f, art_y = fby + py_off, art_sz = 48.0f;
+                    int p_art_img = pill->phone_art_surface ? nvg_image_from_aura(vg, pill->phone_art_surface) : 0;
+                    nvgBeginPath(vg);
+                    nvgRoundedRect(vg, art_x, art_y, art_sz, art_sz, 10.0f);
+                    if (p_art_img > 0) {
+                        nvgFillPaint(vg, nvgImagePattern(vg, art_x, art_y, art_sz, art_sz, 0.0f, p_art_img, 1.0f));
+                        nvgFill(vg);
+                        nvgStrokeColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.15f));
+                        nvgStrokeWidth(vg, 1.0f);
+                        nvgStroke(vg);
+                    } else {
+                        nvgFillPaint(vg, nvgLinearGradient(vg, art_x, art_y, art_x + art_sz, art_y + art_sz,
+                                                           nvgRGBAf(0.18f, 0.62f, 0.98f, 1.0f),
+                                                           nvgRGBAf(0.36f, 0.36f, 0.90f, 1.0f)));
+                        nvgFill(vg);
+                        nvg_draw_music_note_icon(vg, art_x + art_sz * 0.5f, art_y + art_sz * 0.5f, art_sz * 0.65f, nvgRGBAf(1, 1, 1, 0.96f));
+                    }
+
+                    float tx = art_x + art_sz + 12.0f;
+                    nvg_draw_text_clamped(vg, pill->phone_title[0] ? pill->phone_title : "Phone Audio",
+                                          13.5f, true, 1.0f, 1.0f, 1.0f, 0.98f, tx, art_y + 8.0f, 145.0f);
+                    nvg_draw_text_clamped(vg, pill->phone_artist[0] ? pill->phone_artist : (pill->phone_device[0] ? pill->phone_device : "Android"),
+                                          11.0f, false, 1.0f, 1.0f, 1.0f, 0.65f, tx, art_y + 24.0f, 145.0f);
+
+                    float sy = art_y + 39.0f;
+                    nvgBeginPath(vg);
+                    nvgCircle(vg, tx + 3.0f, sy, 2.5f);
+                    nvgFillColor(vg, pill->phone_playing ? nvgRGBAf(0.24f, 0.84f, 0.48f, 0.95f) : nvgRGBAf(0.70f, 0.70f, 0.75f, 0.75f));
+                    nvgFill(vg);
+                    char pstat[96];
+                    snprintf(pstat, sizeof(pstat), "%s • %s",
+                             pill->phone_device[0] ? pill->phone_device : "Phone",
+                             pill->phone_playing ? "Playing" : "Paused");
+                    nvg_draw_text_clamped(vg, pstat, 9.5f, true, 1.0f, 1.0f, 1.0f, 0.65f, tx + 10.0f, sy, 138.0f);
+
+                    double p_btn_y = (double)py_off + 24.0;
+                    pill->p_prev_x = curr_w - 110.0; pill->p_prev_y = p_btn_y; pill->p_prev_r = 13.0;
+                    pill->p_play_x = curr_w - 74.0;  pill->p_play_y = p_btn_y; pill->p_play_r = 16.0;
+                    pill->p_next_x = curr_w - 38.0;  pill->p_next_y = p_btn_y; pill->p_next_r = 13.0;
+                    nvg_draw_mp_button(vg, fbx + (float)pill->p_prev_x, fby + (float)pill->p_prev_y, (float)pill->p_prev_r, 1, pill->phone_hover_control == 1);
+                    nvg_draw_mp_button(vg, fbx + (float)pill->p_play_x, fby + (float)pill->p_play_y, (float)pill->p_play_r, pill->phone_playing ? 3 : 2, pill->phone_hover_control == 2);
+                    nvg_draw_mp_button(vg, fbx + (float)pill->p_next_x, fby + (float)pill->p_next_y, (float)pill->p_next_r, 4, pill->phone_hover_control == 3);
+                }
 
                 nvgRestore(vg);
             }
@@ -1173,13 +1389,20 @@ bool music_pill_handle_overlay_motion(aurade_music_pill_t *pill, double x, doubl
     double ly = y - pill->overlay_y;
 
     int hover = 0;
-    if (hypot(lx - pill->prev_btn_x, ly - pill->prev_btn_y) <= pill->prev_btn_r + 2.0) {
+    int phover = 0;
+    if (pill->prev_btn_r > 0 && hypot(lx - pill->prev_btn_x, ly - pill->prev_btn_y) <= pill->prev_btn_r + 2.0) {
         hover = 1;
-    } else if (hypot(lx - pill->play_btn_x, ly - pill->play_btn_y) <= pill->play_btn_r + 2.0) {
+    } else if (pill->play_btn_r > 0 && hypot(lx - pill->play_btn_x, ly - pill->play_btn_y) <= pill->play_btn_r + 2.0) {
         hover = 2;
-    } else if (hypot(lx - pill->next_btn_x, ly - pill->next_btn_y) <= pill->next_btn_r + 2.0) {
+    } else if (pill->next_btn_r > 0 && hypot(lx - pill->next_btn_x, ly - pill->next_btn_y) <= pill->next_btn_r + 2.0) {
         hover = 3;
-    } else {
+    } else if (pill->p_prev_r > 0 && hypot(lx - pill->p_prev_x, ly - pill->p_prev_y) <= pill->p_prev_r + 2.0) {
+        phover = 1;
+    } else if (pill->p_play_r > 0 && hypot(lx - pill->p_play_x, ly - pill->p_play_y) <= pill->p_play_r + 2.0) {
+        phover = 2;
+    } else if (pill->p_next_r > 0 && hypot(lx - pill->p_next_x, ly - pill->p_next_y) <= pill->p_next_r + 2.0) {
+        phover = 3;
+    } else if (pill->seek_bar_w > 0) {
         double track_x = pill->seek_bar_x + 36.0;
         double track_w = pill->seek_bar_w - 72.0;
         if (lx >= track_x && lx <= track_x + track_w &&
@@ -1191,8 +1414,9 @@ bool music_pill_handle_overlay_motion(aurade_music_pill_t *pill, double x, doubl
     }
 
     bool seek_hover = (hover == 4);
-    if (hover != pill->hover_control || seek_hover != pill->hover_seek_bar) {
+    if (hover != pill->hover_control || phover != pill->phone_hover_control || seek_hover != pill->hover_seek_bar) {
         pill->hover_control = hover;
+        pill->phone_hover_control = phover;
         pill->hover_seek_bar = seek_hover;
         music_pill_render_overlay(pill);
         if (pill->server) schedule_all_outputs(pill->server);
@@ -1205,27 +1429,45 @@ bool music_pill_handle_overlay_click(aurade_music_pill_t *pill, double x, double
     double lx = x - pill->overlay_x;
     double ly = y - pill->overlay_y;
 
-    if (hypot(lx - pill->prev_btn_x, ly - pill->prev_btn_y) <= pill->prev_btn_r + 4.0) {
+    if (pill->prev_btn_r > 0 && hypot(lx - pill->prev_btn_x, ly - pill->prev_btn_y) <= pill->prev_btn_r + 4.0) {
         music_pill_send_cmd(pill, "Previous");
         return true;
     }
-    if (hypot(lx - pill->play_btn_x, ly - pill->play_btn_y) <= pill->play_btn_r + 4.0) {
+    if (pill->play_btn_r > 0 && hypot(lx - pill->play_btn_x, ly - pill->play_btn_y) <= pill->play_btn_r + 4.0) {
         music_pill_send_cmd(pill, "PlayPause");
         return true;
     }
-    if (hypot(lx - pill->next_btn_x, ly - pill->next_btn_y) <= pill->next_btn_r + 4.0) {
+    if (pill->next_btn_r > 0 && hypot(lx - pill->next_btn_x, ly - pill->next_btn_y) <= pill->next_btn_r + 4.0) {
         music_pill_send_cmd(pill, "Next");
         return true;
     }
 
-    // Seeking click on seekbar
-    double track_x = pill->seek_bar_x + 36.0;
-    double track_w = pill->seek_bar_w - 72.0;
-    if (lx >= track_x && lx <= track_x + track_w &&
-        ly >= pill->seek_bar_y - 4.0 && ly <= pill->seek_bar_y + pill->seek_bar_h + 4.0) {
-        double pr = (lx - track_x) / track_w;
-        music_pill_seek_to(pill, pr);
+    if (pill->p_prev_r > 0 && hypot(lx - pill->p_prev_x, ly - pill->p_prev_y) <= pill->p_prev_r + 4.0) {
+        music_pill_send_phone_cmd("previous");
         return true;
+    }
+    if (pill->p_play_r > 0 && hypot(lx - pill->p_play_x, ly - pill->p_play_y) <= pill->p_play_r + 4.0) {
+        pill->phone_playing = !pill->phone_playing;
+        music_pill_send_phone_cmd("play_pause");
+        music_pill_render_overlay(pill);
+        if (pill->server) schedule_all_outputs(pill->server);
+        return true;
+    }
+    if (pill->p_next_r > 0 && hypot(lx - pill->p_next_x, ly - pill->p_next_y) <= pill->p_next_r + 4.0) {
+        music_pill_send_phone_cmd("next");
+        return true;
+    }
+
+    // Seeking click on seekbar
+    if (pill->seek_bar_w > 0) {
+        double track_x = pill->seek_bar_x + 36.0;
+        double track_w = pill->seek_bar_w - 72.0;
+        if (lx >= track_x && lx <= track_x + track_w &&
+            ly >= pill->seek_bar_y - 4.0 && ly <= pill->seek_bar_y + pill->seek_bar_h + 4.0) {
+            double pr = (lx - track_x) / track_w;
+            music_pill_seek_to(pill, pr);
+            return true;
+        }
     }
 
     // Clicking elsewhere on the expanded island collapses it
@@ -1234,7 +1476,7 @@ bool music_pill_handle_overlay_click(aurade_music_pill_t *pill, double x, double
 }
 
 bool music_pill_handle_topbar_motion(aurade_music_pill_t *pill, double x, double y) {
-    if (!pill || !pill->active || pill->pill_w <= 0) return false;
+    if (!pill || (!pill->active && !pill->phone_active) || pill->pill_w <= 0) return false;
     bool inside = (x >= pill->pill_x && x <= pill->pill_x + pill->pill_w &&
                    y >= pill->pill_y && y <= pill->pill_y + pill->pill_h);
 
@@ -1246,7 +1488,7 @@ bool music_pill_handle_topbar_motion(aurade_music_pill_t *pill, double x, double
 }
 
 bool music_pill_handle_topbar_click(aurade_music_pill_t *pill, double x, double y) {
-    if (!pill || !pill->active || pill->pill_w <= 0) return false;
+    if (!pill || (!pill->active && !pill->phone_active) || pill->pill_w <= 0) return false;
     if (x >= pill->pill_x && x <= pill->pill_x + pill->pill_w &&
         y >= pill->pill_y && y <= pill->pill_y + pill->pill_h) {
 
@@ -1292,7 +1534,7 @@ static void music_pill_dock_button_centers(double w, double h, double *cx1, doub
 }
 
 void music_pill_render_dock(aurade_music_pill_t *pill, NVGcontext *vg, double x, double y, double w, double h) {
-    if (!pill || !pill->active || !vg || w <= 4.0 || h <= 4.0) return;
+    if (!pill || (!pill->active && !pill->phone_active) || !vg || w <= 4.0 || h <= 4.0) return;
 
     bool is_3d = (pill->server && strcmp(pill->server->config.dock_theme, DOCK_THEME_TABLE_3D) == 0);
     float fx = (float)x, fy = (float)y, fw = (float)w, fh = (float)h;
@@ -1464,7 +1706,7 @@ void music_pill_render_dock(aurade_music_pill_t *pill, NVGcontext *vg, double x,
 }
 
 bool music_pill_handle_dock_motion(aurade_music_pill_t *pill, double x, double y) {
-    if (!pill || !pill->active || pill->dock_pill_w <= 0) return false;
+    if (!pill || (!pill->active && !pill->phone_active) || pill->dock_pill_w <= 0) return false;
     bool inside = (x >= pill->dock_pill_x && x <= pill->dock_pill_x + pill->dock_pill_w &&
                    y >= pill->dock_pill_y && y <= pill->dock_pill_y + pill->dock_pill_h);
 
@@ -1487,7 +1729,7 @@ bool music_pill_handle_dock_motion(aurade_music_pill_t *pill, double x, double y
 }
 
 bool music_pill_handle_dock_click(aurade_music_pill_t *pill, double x, double y) {
-    if (!pill || !pill->active || pill->dock_pill_w <= 0) return false;
+    if (!pill || (!pill->active && !pill->phone_active) || pill->dock_pill_w <= 0) return false;
     if (x >= pill->dock_pill_x && x <= pill->dock_pill_x + pill->dock_pill_w &&
         y >= pill->dock_pill_y && y <= pill->dock_pill_y + pill->dock_pill_h) {
 

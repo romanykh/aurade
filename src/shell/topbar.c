@@ -1123,7 +1123,7 @@ void topbar_render(aurade_topbar_t *bar) {
             double right_limit = (bar->rec_w > 0.0 && bar->rec_x < cursor_x) ? (bar->rec_x - 12.0) : (cursor_x - 14.0);
             if (bar->server->music_pill &&
                 music_pill_get_pos(bar->server->music_pill) == MUSIC_PILL_POS_TOPBAR_CENTER &&
-                bar->server->music_pill->active && bar->server->music_pill->pill_w > 0.0) {
+                (bar->server->music_pill->active || bar->server->music_pill->phone_active) && bar->server->music_pill->pill_w > 0.0) {
                 double pl = bar->server->music_pill->pill_x - 14.0;
                 if (pl < right_limit) right_limit = pl;
             }

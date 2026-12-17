@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Aura Player
+Comment=Audio and Video Media Player for AuraDE
+Exec=aurade-player %F
+Icon=multimedia-player
+Terminal=false
+Categories=AudioVideo;Audio;Video;Player;GTK;
+MimeType=audio/mpeg;audio/mp4;audio/flac;audio/wav;audio/x-wav;audio/ogg;audio/opus;audio/webm;video/mp4;video/webm;video/x-matroska;video/quicktime;
+StartupWMClass=com.aurade.Player

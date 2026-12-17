@@ -3470,8 +3470,23 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
         return;
     }
 
+    static bool super_alone_pending = false;
+
     for (int i = 0; i < nsyms; i++) {
         xkb_keysym_t sym = syms[i];
+
+        bool is_super_key = (sym == XKB_KEY_Super_L || sym == XKB_KEY_Super_R);
+        bool super_tap_release = false;
+        if (pressed) {
+            if (is_super_key && !ctrl && !alt && !shift) {
+                super_alone_pending = true;
+            } else {
+                super_alone_pending = false;
+            }
+        } else if (is_super_key && super_alone_pending) {
+            super_alone_pending = false;
+            super_tap_release = true;
+        }
 
         if (server->ext) {
             uint32_t mods = (super ? 1u : 0u) | (shift ? 2u : 0u) | (ctrl ? 4u : 0u) | (alt ? 8u : 0u);
@@ -3483,6 +3498,46 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
         // Exclusive-keyboard layer-shell overlays (e.g. aurade-screenshot) sit above
         // Launchpad / Control Center and receive all remaining keys including Escape.
         bool exclusive_layer = server_has_exclusive_layer_surface(server);
+
+        // Standalone Super tap (press + release with no other key pressed in between)
+        if (super_tap_release && !exclusive_layer) {
+            xkb_keysym_t s = XKB_KEY_Super_L;
+            if (shortcut_matches_event(server->config.sc_launchpad, true, false, false, false, s, s)) {
+                server_toggle_overlay_mode(server, GESTURE_MODE_LAUNCHPAD); return;
+            }
+            if (shortcut_matches_event(server->config.sc_mission_control, true, false, false, false, s, s)) {
+                server_toggle_overlay_mode(server, GESTURE_MODE_MISSION_CONTROL); return;
+            }
+            if (shortcut_matches_event(server->config.sc_control_center, true, false, false, false, s, s)) {
+                server_toggle_overlay_mode(server, GESTURE_MODE_CONTROL_CENTER); return;
+            }
+            if (shortcut_matches_event(server->config.clipboard_shortcut, true, false, false, false, s, s)) {
+                if (server->clipboard_menu) clipboard_menu_toggle(server->clipboard_menu); return;
+            }
+            if (shortcut_matches_event(server->config.sc_switch_layout, true, false, false, false, s, s)) {
+                keyboard_cycle_layout(server, keyboard); return;
+            }
+            if (shortcut_matches_event(server->config.sc_lock_screen, true, false, false, false, s, s)) {
+                server_lock_screen(server); return;
+            }
+            if (server->screenshot && shortcut_matches_event(server->config.sc_screenshot, true, false, false, false, s, s)) {
+                screenshot_begin(server->screenshot); return;
+            }
+            if (server->screenshot && shortcut_matches_event(server->config.sc_screenshot_region, true, false, false, false, s, s)) {
+                screenshot_begin_region(server->screenshot); return;
+            }
+            if (server->screenshot && shortcut_matches_event(server->config.sc_screen_record, true, false, false, false, s, s)) {
+                screenshot_begin_video(server->screenshot); return;
+            }
+            for (int k = 0; k < server->config.custom_shortcuts_count; k++) {
+                const custom_shortcut_t *cs = &server->config.custom_shortcuts[k];
+                if (cs->combo[0] && cs->command[0] &&
+                    shortcut_matches_event(cs->combo, true, false, false, false, s, s)) {
+                    app_launch_command(cs->command);
+                    return;
+                }
+            }
+        }
 
         // Input-source switch (configurable, default Super+Space) must work inside
         // Notes, Launchpad, and Control Center instead of typing into their text fields.

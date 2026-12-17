@@ -89,6 +89,21 @@ typedef struct aurade_music_pill {
     double next_btn_x, next_btn_y, next_btn_r;
     double seek_bar_x, seek_bar_y, seek_bar_w, seek_bar_h;
     bool hover_seek_bar;
+
+    // Phone Media via Aura Connect (Continuity Media Control)
+    bool phone_active;
+    bool phone_playing;
+    char phone_device[128];
+    char phone_title[128];
+    char phone_artist[128];
+    aura_image_t *phone_art_surface;
+    long long phone_art_seq;
+    struct timespec last_connect_mtim;
+    uint64_t last_phone_poll_ms;
+    double p_prev_x, p_prev_y, p_prev_r;
+    double p_play_x, p_play_y, p_play_r;
+    double p_next_x, p_next_y, p_next_r;
+    int phone_hover_control; // 0: none, 1: prev, 2: play_pause, 3: next
 } aurade_music_pill_t;
 
 music_pill_pos_t music_pill_get_pos(aurade_music_pill_t *pill);

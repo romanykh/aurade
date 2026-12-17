@@ -764,12 +764,32 @@ public class AuraConnectService extends Service {
                             ping.put("device_name", deviceName);
                             ping.put("battery", getBatteryLevel());
                             sendTcpJson(ping.toString());
+                            sendPhoneMediaState(false);
                         }
                     }
                     Thread.sleep(2500);
                 } catch (Exception ignored) {}
             }
         });
+    }
+
+    private String lastMediaSig = "";
+    private String lastMediaArtKey = "";
+
+    private void sendPhoneMediaState(boolean force) {
+        if (!isConnected || btFileTransferring || btRxActive) return;
+        try {
+            String[] outArt = new String[1];
+            JSONObject media = AuraMediaListenerService.buildMediaJson(this, deviceName, lastMediaArtKey, outArt);
+            String sig = media.optBoolean("active") + "|" + media.optBoolean("playing") + "|"
+                    + media.optString("title") + "|" + media.optString("artist") + "|"
+                    + (media.has("art_b64") ? "art" : "");
+            if (force || !sig.equals(lastMediaSig) || media.optBoolean("playing")) {
+                lastMediaSig = sig;
+                if (outArt[0] != null) lastMediaArtKey = outArt[0];
+                sendTcpJson(media.toString());
+            }
+        } catch (Exception ignored) {}
     }
 
     public void setTargetServerIp(String ip) {
@@ -1478,6 +1498,12 @@ public class AuraConnectService extends Service {
                         } else if ("toggle_torch".equals(act)) {
                             toggleTorch();
                         }
+                    });
+                } else if ("phone_media_control".equals(type)) {
+                    final String mact = msg.optString("action", "play_pause");
+                    mainHandler.post(() -> {
+                        AuraMediaListenerService.dispatchControl(AuraConnectService.this, mact);
+                        mainHandler.postDelayed(() -> netPool.execute(() -> sendPhoneMediaState(true)), 250);
                     });
                 } else if ("ping_alert".equals(type)) {
                     String text = msg.optString("message", "Ping from PC!");

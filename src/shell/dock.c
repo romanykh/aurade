@@ -2155,7 +2155,8 @@ void dock_render(aurade_dock_t *dock) {
 
     music_pill_pos_t mp_pos = dock->server->music_pill ?
         music_pill_get_pos(dock->server->music_pill) : MUSIC_PILL_POS_DISABLED;
-    bool has_mp_dock = dock->server->music_pill && dock->server->music_pill->active &&
+    bool has_mp_dock = dock->server->music_pill &&
+                       (dock->server->music_pill->active || dock->server->music_pill->phone_active) &&
         (mp_pos == MUSIC_PILL_POS_DOCK_LEFT || mp_pos == MUSIC_PILL_POS_DOCK_RIGHT);
     double mp_w = has_mp_dock ? 150.0 : 0.0;
     if (has_mp_dock) {
@@ -2556,24 +2557,19 @@ void dock_render(aurade_dock_t *dock) {
                         float gb = attn ? 0.12f : 1.0f;
                         for (int d = 0; d < nd; d++) {
                             float dx = start + d * step;
-                            // Wide luminous perspective reflection halo on the mirror shelf
-                            nvgSave(vg);
-                            nvgTranslate(vg, dx, dot_y);
-                            nvgScale(vg, 1.85f, 0.78f);
+                            float dy = dot_y - 2.0f;
+                            // Subtle tight neon halo (~3px around dot)
                             nvgBeginPath(vg);
-                            nvgCircle(vg, 0.0f, 0.0f, 10.5f);
-                            nvgFillPaint(vg, nvgRadialGradient(vg, 0.0f, 0.0f, 0.8f, 10.5f,
-                                                               nvgRGBAf(gr, gg, gb, 0.88f),
+                            nvgCircle(vg, dx, dy, 5.5f);
+                            nvgFillPaint(vg, nvgRadialGradient(vg, dx, dy, 1.8f, 5.5f,
+                                                               nvgRGBAf(gr, gg, gb, 0.34f),
                                                                nvgRGBAf(gr, gg, gb, 0.0f)));
                             nvgFill(vg);
-                            // Crisp bright white-cyan glass core
+                            // Simple crisp dot
                             nvgBeginPath(vg);
-                            nvgCircle(vg, 0.0f, 0.0f, 2.9f);
-                            nvgFillPaint(vg, nvgRadialGradient(vg, 0.0f, -0.3f, 0.4f, 2.9f,
-                                                               nvgRGBAf(1.0f, 1.0f, 1.0f, 1.0f),
-                                                               nvgRGBAf(gr, gg, gb, 0.92f)));
+                            nvgCircle(vg, dx, dy, 2.2f);
+                            nvgFillColor(vg, nvgRGBAf(0.95f, 0.98f, 1.0f, 0.94f));
                             nvgFill(vg);
-                            nvgRestore(vg);
                         }
                     } else if (dock->items[i].demands_attention) {
                         nvgBeginPath(vg);

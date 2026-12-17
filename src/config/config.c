@@ -55,7 +55,14 @@ bool shortcut_matches_event(const char *combo,
         token = strtok_r(NULL, "+- ", &saveptr);
     }
 
-    if (!key_name[0]) return false;
+    if (!key_name[0]) {
+        if (req_super && !req_ctrl && !req_alt && !req_shift &&
+            super && !ctrl && !alt && !shift &&
+            (sym == XKB_KEY_Super_L || sym == XKB_KEY_Super_R)) {
+            return true;
+        }
+        return false;
+    }
 
     if (req_super != super || req_ctrl != ctrl || req_alt != alt || req_shift != shift) {
         return false;
