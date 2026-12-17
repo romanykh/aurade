@@ -299,13 +299,89 @@ GtkWidget *ui_switch(bool initial, void (*callback)(bool active, gpointer user_d
 }
 
 typedef struct {
+    GtkWidget *scale;
     void (*cb)(double, gpointer);
     gpointer data;
+    double min;
+    double max;
+    double step;
+    double start_x;
+    bool dragging;
+    bool dirty;
 } scale_closure_t;
+
+static void scale_apply_x(scale_closure_t *cl, double x) {
+    if (!cl || !cl->scale) return;
+    GdkRectangle r = {0, 0, 0, 0};
+    gtk_range_get_range_rect(GTK_RANGE(cl->scale), &r);
+    double pad = 8.0;
+    double usable = (double)r.width - 2.0 * pad;
+    if (usable < 10.0) {
+        r.x = 0;
+        usable = (double)gtk_widget_get_width(cl->scale) - 54.0;
+        if (usable < 10.0) usable = 10.0;
+    }
+    double frac = (x - ((double)r.x + pad)) / usable;
+    if (frac < 0.0) frac = 0.0;
+    if (frac > 1.0) frac = 1.0;
+
+    double val = cl->min + frac * (cl->max - cl->min);
+    if (cl->step > 0.0) {
+        val = cl->min + round((val - cl->min) / cl->step) * cl->step;
+        if (val < cl->min) val = cl->min;
+        if (val > cl->max) val = cl->max;
+    }
+    cl->dirty = true;
+    gtk_range_set_value(GTK_RANGE(cl->scale), val);
+}
+
+static void on_scale_drag_begin(GtkGestureDrag *gesture, double start_x, double start_y, gpointer user_data) {
+    (void)start_y;
+    scale_closure_t *cl = user_data;
+    if (!cl) return;
+    cl->dragging = true;
+    cl->dirty = false;
+    cl->start_x = start_x;
+    gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+    scale_apply_x(cl, start_x);
+}
+
+static void on_scale_drag_update(GtkGestureDrag *gesture, double offset_x, double offset_y, gpointer user_data) {
+    (void)gesture; (void)offset_y;
+    scale_closure_t *cl = user_data;
+    if (!cl || !cl->dragging) return;
+    scale_apply_x(cl, cl->start_x + offset_x);
+}
+
+static void scale_commit_drag(scale_closure_t *cl) {
+    if (!cl || !cl->dragging) return;
+    cl->dragging = false;
+    if (!cl->dirty || g_ui_syncing) return;
+    cl->dirty = false;
+    double val = gtk_range_get_value(GTK_RANGE(cl->scale));
+    if (cl->cb) {
+        cl->cb(val, cl->data);
+    }
+    settings_save_now();
+}
+
+static void on_scale_drag_end(GtkGestureDrag *gesture, double offset_x, double offset_y, gpointer user_data) {
+    (void)gesture; (void)offset_y;
+    scale_closure_t *cl = user_data;
+    if (!cl || !cl->dragging) return;
+    scale_apply_x(cl, cl->start_x + offset_x);
+    scale_commit_drag(cl);
+}
+
+static void on_scale_drag_cancel(GtkGesture *gesture, GdkEventSequence *seq, gpointer user_data) {
+    (void)gesture; (void)seq;
+    scale_commit_drag((scale_closure_t *)user_data);
+}
 
 static void on_scale_value_changed(GtkRange *range, gpointer user_data) {
     if (g_ui_syncing) return;
     scale_closure_t *cl = user_data;
+    if (cl && cl->dragging) return;
     double val = gtk_range_get_value(range);
     if (cl && cl->cb) {
         cl->cb(val, cl->data);
@@ -319,15 +395,27 @@ GtkWidget *ui_scale(double val, double min, double max, double step, int digits,
     gtk_scale_set_digits(GTK_SCALE(sc), digits);
     gtk_scale_set_draw_value(GTK_SCALE(sc), TRUE);
     gtk_scale_set_value_pos(GTK_SCALE(sc), GTK_POS_RIGHT);
-    gtk_widget_set_size_request(sc, 145, -1);
+    gtk_widget_set_size_request(sc, 165, -1);
     gtk_range_set_value(GTK_RANGE(sc), val);
 
-    if (callback) {
-        scale_closure_t *cl = g_new0(scale_closure_t, 1);
-        cl->cb = callback;
-        cl->data = user_data;
-        g_signal_connect_data(sc, "value-changed", G_CALLBACK(on_scale_value_changed), cl, free_closure, 0);
-    }
+    scale_closure_t *cl = g_new0(scale_closure_t, 1);
+    cl->scale = sc;
+    cl->cb = callback;
+    cl->data = user_data;
+    cl->min = min;
+    cl->max = max;
+    cl->step = step;
+
+    GtkGesture *drag = gtk_gesture_drag_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(drag), 1);
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(drag), GTK_PHASE_CAPTURE);
+    g_signal_connect(drag, "drag-begin", G_CALLBACK(on_scale_drag_begin), cl);
+    g_signal_connect(drag, "drag-update", G_CALLBACK(on_scale_drag_update), cl);
+    g_signal_connect(drag, "drag-end", G_CALLBACK(on_scale_drag_end), cl);
+    g_signal_connect(drag, "cancel", G_CALLBACK(on_scale_drag_cancel), cl);
+    gtk_widget_add_controller(sc, GTK_EVENT_CONTROLLER(drag));
+
+    g_signal_connect_data(sc, "value-changed", G_CALLBACK(on_scale_value_changed), cl, free_closure, 0);
     return sc;
 }
 

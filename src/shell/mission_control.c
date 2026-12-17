@@ -569,6 +569,19 @@ aurade_mission_control_t *mission_control_create(aurade_server_t *server) {
 
     mc->scene_buffer = wlr_scene_buffer_create(server->overlay_tree, NULL);
     wlr_scene_node_set_enabled(&mc->scene_buffer->node, false);
+
+    mc->spaces_blur = wlr_scene_blur_create(server->overlay_tree, 64, 64);
+    if (mc->spaces_blur) {
+        wlr_scene_node_place_below(&mc->spaces_blur->node, &mc->scene_buffer->node);
+        wlr_scene_node_set_enabled(&mc->spaces_blur->node, false);
+        wlr_scene_blur_set_corner_radius(mc->spaces_blur, 22);
+    }
+    mc->empty_blur = wlr_scene_blur_create(server->overlay_tree, 284, 94);
+    if (mc->empty_blur) {
+        wlr_scene_node_place_below(&mc->empty_blur->node, &mc->scene_buffer->node);
+        wlr_scene_node_set_enabled(&mc->empty_blur->node, false);
+        wlr_scene_blur_set_corner_radius(mc->empty_blur, 22);
+    }
     mc->hovered_ws_close = -1;
     mc->hovered_plus = false;
     mc->is_dragging_ws = false;
@@ -724,6 +737,8 @@ void mission_control_update_progress(aurade_mission_control_t *mc, double progre
         }
         mc_restore_slots_to_desktop(mc);
         wlr_scene_node_set_enabled(&mc->scene_buffer->node, false);
+        if (mc->spaces_blur) wlr_scene_node_set_enabled(&mc->spaces_blur->node, false);
+        if (mc->empty_blur) wlr_scene_node_set_enabled(&mc->empty_blur->node, false);
         mc->needs_render = false;
         server_update_workspace_positions(mc->server);
         if (mc->server && !mc->server->gesture_in_progress && !mc->server->gesture_animating) {
@@ -831,6 +846,8 @@ void mission_control_end(aurade_mission_control_t *mc, bool opened) {
         }
         mc_restore_slots_to_desktop(mc);
         wlr_scene_node_set_enabled(&mc->scene_buffer->node, false);
+        if (mc->spaces_blur) wlr_scene_node_set_enabled(&mc->spaces_blur->node, false);
+        if (mc->empty_blur) wlr_scene_node_set_enabled(&mc->empty_blur->node, false);
         mc->needs_render = false;
         server_update_workspace_positions(mc->server);
         if (mc->server && mc->server->topbar) {
@@ -2025,12 +2042,45 @@ static void nvg_mc_draw_spaces_bar(NVGcontext *vg, aurade_mission_control_t *mc,
     float th = (float)bar->tray_h;
     float tr = 22.0f;
 
+    bool use_lg = mc->server && (mc->server->config.liquid_glass ||
+                                 mc->server->config.glass_workspace_overview.liquid_glass ||
+                                 mc->server->config.glass_dock.liquid_glass);
+    float blur_str = 1.0f;
+    if (mc->server) {
+        if (mc->server->config.glass_workspace_overview.blur > 0.01)
+            blur_str = (float)mc->server->config.glass_workspace_overview.blur;
+        else if (mc->server->config.glass_dock.blur > 0.01)
+            blur_str = (float)mc->server->config.glass_dock.blur;
+    }
+    bool has_spaces_blur = false;
+    if (mc->spaces_blur) {
+        int bx = (int)round(tx);
+        int by = (int)round(bar->bar_y + ty);
+        int bw_i = (int)round(tw);
+        int bh_i = (int)round(th);
+        if (alpha > 0.02f && bw_i > 4 && bh_i > 4 && (blur_str > 0.01f || use_lg)) {
+            wlr_scene_node_place_below(&mc->spaces_blur->node, &mc->scene_buffer->node);
+            wlr_scene_node_set_position(&mc->spaces_blur->node, bx, by);
+            wlr_scene_blur_set_size(mc->spaces_blur, bw_i, bh_i);
+            wlr_scene_blur_set_corner_radius(mc->spaces_blur, (int)roundf(tr));
+            wlr_scene_blur_set_liquid_glass(mc->spaces_blur, use_lg);
+            wlr_scene_blur_set_strength(mc->spaces_blur, blur_str * alpha);
+            wlr_scene_node_set_enabled(&mc->spaces_blur->node, true);
+            has_spaces_blur = true;
+        } else {
+            wlr_scene_node_set_enabled(&mc->spaces_blur->node, false);
+        }
+    }
+
+    float tray_fill_alpha = has_spaces_blur
+        ? (dark ? 0.24f : 0.42f)
+        : (dark ? 0.72f : 0.78f);
     nvg_draw_drop_shadow(vg, tx, ty, tw, th, tr, 18.0f, 0.34f * alpha);
     nvg_draw_glass_panel(vg, tx, ty, tw, th, tr,
-                         dark ? 0.13f : 0.90f,
-                         dark ? 0.14f : 0.91f,
-                         dark ? 0.19f : 0.95f,
-                         (dark ? 0.72f : 0.78f) * alpha);
+                         dark ? 0.12f : 0.94f,
+                         dark ? 0.13f : 0.95f,
+                         dark ? 0.18f : 0.98f,
+                         tray_fill_alpha * alpha);
 
     NVGpaint sheen = nvgLinearGradient(vg, tx, ty, tx, ty + th * 0.55f,
                                        nvgRGBAf(1.0f, 1.0f, 1.0f, (dark ? 0.08f : 0.22f) * alpha),
@@ -2223,6 +2273,8 @@ void mission_control_render(aurade_mission_control_t *mc) {
         if (mc->scene_buffer) {
             wlr_scene_node_set_enabled(&mc->scene_buffer->node, false);
         }
+        if (mc->spaces_blur) wlr_scene_node_set_enabled(&mc->spaces_blur->node, false);
+        if (mc->empty_blur) wlr_scene_node_set_enabled(&mc->empty_blur->node, false);
         return;
     }
     if (p > 1.0) p = 1.0;
@@ -2476,6 +2528,21 @@ void mission_control_render(aurade_mission_control_t *mc) {
             }
 
             int num_ws = mc->server->num_workspaces > 0 ? mc->server->num_workspaces : DEFAULT_WORKSPACES;
+            bool empty_blur_used = false;
+            float best_empty_dist = 1e9f;
+            float best_ex = 0.0f, best_ey = 0.0f, best_ew = 0.0f, best_eh = 0.0f, best_er = 22.0f;
+            bool use_lg_empty = mc->server && (mc->server->config.liquid_glass ||
+                                               mc->server->config.glass_workspace_overview.liquid_glass ||
+                                               mc->server->config.glass_dock.liquid_glass);
+            float blur_str_empty = 1.0f;
+            if (mc->server) {
+                if (mc->server->config.glass_workspace_overview.blur > 0.01)
+                    blur_str_empty = (float)mc->server->config.glass_workspace_overview.blur;
+                else if (mc->server->config.glass_dock.blur > 0.01)
+                    blur_str_empty = (float)mc->server->config.glass_dock.blur;
+            }
+            bool can_empty_blur = (mc->empty_blur != NULL && pf > 0.02f && (blur_str_empty > 0.01f || use_lg_empty));
+
             for (int ws = 0; ws < num_ws; ws++) {
                 bool has_slots = false;
                 for (int i = 0; i < mc->slot_count; i++) {
@@ -2496,14 +2563,26 @@ void mission_control_render(aurade_mission_control_t *mc) {
                 float card_r = 22.0f;
                 if (card_x + card_w < -20.0f || card_x > sw + 20.0f) continue;
 
+                float dist_c = fabsf(ws_cx - (float)sw * 0.5f);
+                if (can_empty_blur && dist_c < best_empty_dist) {
+                    best_empty_dist = dist_c;
+                    best_ex = card_x; best_ey = card_y;
+                    best_ew = card_w; best_eh = card_h;
+                    best_er = card_r;
+                    empty_blur_used = true;
+                }
+
+                float card_fill_alpha = can_empty_blur
+                    ? (theme.dark ? 0.24f : 0.42f)
+                    : 0.78f;
                 nvg_draw_drop_shadow(vg, card_x, card_y, card_w, card_h, card_r, 22.0f, 0.36f * pf);
                 nvg_draw_glass_panel(vg, card_x, card_y, card_w, card_h, card_r,
-                                     theme.dark ? 0.14f : 0.90f,
-                                     theme.dark ? 0.15f : 0.91f,
-                                     theme.dark ? 0.20f : 0.95f,
-                                     0.78f * pf);
+                                     theme.dark ? 0.12f : 0.94f,
+                                     theme.dark ? 0.13f : 0.95f,
+                                     theme.dark ? 0.18f : 0.98f,
+                                     card_fill_alpha * pf);
                 nvg_draw_refractive_glass_rim(vg, card_x, card_y, card_w, card_h, card_r,
-                                              (theme.dark ? 0.45f : 0.72f) * pf);
+                                              (theme.dark ? 0.55f : 0.75f) * pf);
 
                 // Minimalist layered windows glyph tinted with accent color
                 float gx = ws_cx;
@@ -2535,6 +2614,20 @@ void mission_control_render(aurade_mission_control_t *mc) {
                               (float)theme.text_dim.r, (float)theme.text_dim.g, (float)theme.text_dim.b,
                               (float)theme.text_dim.a * pf,
                               ws_cx, card_y + 74.0f, true, true);
+            }
+
+            if (mc->empty_blur) {
+                if (empty_blur_used) {
+                    wlr_scene_node_place_below(&mc->empty_blur->node, &mc->scene_buffer->node);
+                    wlr_scene_node_set_position(&mc->empty_blur->node, (int)roundf(best_ex), (int)roundf(best_ey));
+                    wlr_scene_blur_set_size(mc->empty_blur, (int)roundf(best_ew), (int)roundf(best_eh));
+                    wlr_scene_blur_set_corner_radius(mc->empty_blur, (int)roundf(best_er));
+                    wlr_scene_blur_set_liquid_glass(mc->empty_blur, use_lg_empty);
+                    wlr_scene_blur_set_strength(mc->empty_blur, blur_str_empty * pf);
+                    wlr_scene_node_set_enabled(&mc->empty_blur->node, true);
+                } else {
+                    wlr_scene_node_set_enabled(&mc->empty_blur->node, false);
+                }
             }
 
             nvg_buffer_end(mc->nvg_buf, mc->scene_buffer);

@@ -65,6 +65,8 @@ typedef struct aurade_mission_control {
     aurade_server_t *server;
     nvg_buffer_t *nvg_buf;
     struct wlr_scene_buffer *scene_buffer;
+    struct wlr_scene_blur *spaces_blur;
+    struct wlr_scene_blur *empty_blur;
 
     int screen_width;
     int screen_height;

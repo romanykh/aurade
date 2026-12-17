@@ -3930,6 +3930,7 @@ static void on_dwt_toggled(bool active, gpointer user_data) {
 
 static void on_mouse_speed_changed(double val, gpointer user_data) {
     (void)user_data;
+    g_config.mouse_speed = val;
     gsettings_set_double("org.gnome.desktop.peripherals.mouse", "speed", val);
 }
 
@@ -3969,7 +3970,9 @@ GtkWidget *build_page_mouse(void) {
     // Physical Mouse Card
     GtkWidget *c_mouse = ui_card(page, "PHYSICAL MOUSE");
 
-    double m_speed = gsettings_get_double("org.gnome.desktop.peripherals.mouse", "speed", 0.0);
+    double m_speed = g_config.mouse_speed;
+    if (m_speed < -1.0) m_speed = -1.0;
+    if (m_speed > 1.0) m_speed = 1.0;
     GtkWidget *sc_m_speed = ui_scale(m_speed, -1.0, 1.0, 0.05, 2, on_mouse_speed_changed, NULL);
     ui_add_row(c_mouse, "Mouse Speed", "Primary pointer tracking velocity", sc_m_speed, "input-mouse-symbolic", "badge-mouse");
 

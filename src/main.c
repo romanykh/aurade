@@ -4005,11 +4005,18 @@ static void configure_libinput_device(struct wlr_input_device *device, aurade_se
             LIBINPUT_CONFIG_MIDDLE_EMULATION_ENABLED);
     }
 
-    // Apply left-handed button mapping to physical mice (non-touchpads)
-    if (libinput_device_config_tap_get_finger_count(libinput_dev) == 0 &&
-        libinput_device_config_left_handed_is_available(libinput_dev)) {
-        libinput_device_config_left_handed_set(libinput_dev,
-            server->config.mouse_left_handed ? 1 : 0);
+    // Apply left-handed button mapping & pointer speed to physical mice (non-touchpads)
+    if (libinput_device_config_tap_get_finger_count(libinput_dev) == 0) {
+        if (libinput_device_config_left_handed_is_available(libinput_dev)) {
+            libinput_device_config_left_handed_set(libinput_dev,
+                server->config.mouse_left_handed ? 1 : 0);
+        }
+        if (libinput_device_config_accel_is_available(libinput_dev)) {
+            double spd = server->config.mouse_speed;
+            if (spd < -1.0) spd = -1.0;
+            if (spd > 1.0) spd = 1.0;
+            libinput_device_config_accel_set_speed(libinput_dev, spd);
+        }
     }
 
     // Configure Disable-While-Typing (DWT) and Disable-While-Trackpointing (DWTP) for ANY device supporting them

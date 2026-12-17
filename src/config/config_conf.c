@@ -474,6 +474,7 @@ static bool write_fresh_conf(const aurade_config_t *cfg, const char *tmp_path) {
     fprintf(f, "    natural_scroll = %s               # природний скрол на тачпаді\n", cfg->natural_scroll ? "true" : "false");
     fprintf(f, "    mouse_natural_scroll = %s         # природний скрол на мишці\n", cfg->mouse_natural_scroll ? "true" : "false");
     fprintf(f, "    mouse_left_handed = %s            # ліворукий режим мишки\n", cfg->mouse_left_handed ? "true" : "false");
+    fprintf(f, "    mouse_speed = %.2f                # швидкість мишки (-1.0..1.0)\n", cfg->mouse_speed);
     fprintf(f, "    disable_while_typing = %s         # блокувати тачпад під час набору\n", cfg->disable_while_typing ? "true" : "false");
     fprintf(f, "    smooth_wheel_scroll = %s          # плавний кінетичний скрол колеса\n", cfg->smooth_wheel_scroll ? "true" : "false");
     fprintf(f, "}\n\n");

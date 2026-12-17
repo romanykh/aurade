@@ -1271,10 +1271,10 @@ static void power_menu_render(aurade_topbar_t *bar) {
                 nvgBeginPath(vg);
                 nvgRoundedRect(vg, px, py, pw, ph, 12.0f);
                 nvgFillPaint(vg, nvgLinearGradient(vg, px, py, px, py + ph,
-                                                   dark ? nvgRGBAf(0.22f, 0.20f, 0.32f, 0.30f)
-                                                        : nvgRGBAf(0.96f, 0.97f, 0.99f, 0.78f),
-                                                   dark ? nvgRGBAf(0.10f, 0.09f, 0.18f, 0.46f)
-                                                        : nvgRGBAf(0.90f, 0.92f, 0.96f, 0.86f)));
+                                                   dark ? nvgRGBAf(0.04f, 0.04f, 0.05f, 0.14f)
+                                                        : nvgRGBAf(0.98f, 0.98f, 0.98f, 0.58f),
+                                                   dark ? nvgRGBAf(0.04f, 0.04f, 0.05f, 0.22f)
+                                                        : nvgRGBAf(0.96f, 0.96f, 0.96f, 0.68f)));
                 nvgFill(vg);
                 nvg_draw_refractive_glass_rim(vg, px, py, pw, ph, 12.0f, dark ? 0.70f : 0.85f);
 
@@ -1614,10 +1614,10 @@ static void bat_menu_render(aurade_topbar_t *bar) {
                 nvgBeginPath(vg);
                 nvgRoundedRect(vg, px, py, pw, ph, 14.0f);
                 nvgFillPaint(vg, nvgLinearGradient(vg, px, py, px, py + ph,
-                                                   dark ? nvgRGBAf(0.22f, 0.20f, 0.32f, 0.42f)
-                                                        : nvgRGBAf(0.96f, 0.97f, 0.99f, 0.80f),
-                                                   dark ? nvgRGBAf(0.10f, 0.09f, 0.18f, 0.58f)
-                                                        : nvgRGBAf(0.90f, 0.92f, 0.96f, 0.88f)));
+                                                   dark ? nvgRGBAf(0.04f, 0.04f, 0.05f, 0.14f)
+                                                        : nvgRGBAf(0.98f, 0.98f, 0.98f, 0.58f),
+                                                   dark ? nvgRGBAf(0.04f, 0.04f, 0.05f, 0.22f)
+                                                        : nvgRGBAf(0.96f, 0.96f, 0.96f, 0.68f)));
                 nvgFill(vg);
                 nvg_draw_refractive_glass_rim(vg, px, py, pw, ph, 14.0f, dark ? 0.72f : 0.85f);
 
@@ -1645,8 +1645,7 @@ static void bat_menu_render(aurade_topbar_t *bar) {
                     if (bd.charging) snprintf(info, sizeof(info), "Charging%s%s", wbuf, tbuf);
                     else if (strcmp(bd.status, "Full") == 0) snprintf(info, sizeof(info), "Fully Charged • AC Power");
                     else if (strcmp(bd.status, "Not charging") == 0) {
-                        if (bd.charge_limit > 0) snprintf(info, sizeof(info), "AC Power • Limit %d%%", bd.charge_limit);
-                        else snprintf(info, sizeof(info), "Plugged In • Not Charging");
+                        snprintf(info, sizeof(info), "Plugged In • Not Charging");
                     } else snprintf(info, sizeof(info), "On Battery%s%s", wbuf, tbuf);
                 }
                 nvg_draw_text_clamped(vg, info, 11.2f, false, tr, tg, tb, 0.68f, px + 16.0f, py + 44.0f, pw - 32.0f);
@@ -1978,10 +1977,10 @@ static void res_menu_render(aurade_topbar_t *bar) {
         nvgBeginPath(vg);
         nvgRoundedRect(vg, px, py, pw, ph, 14.0f);
         nvgFillPaint(vg, nvgLinearGradient(vg, px, py, px, py + ph,
-                                           dark ? nvgRGBAf(0.22f, 0.20f, 0.32f, 0.42f)
-                                                : nvgRGBAf(0.96f, 0.97f, 0.99f, 0.80f),
-                                           dark ? nvgRGBAf(0.10f, 0.09f, 0.18f, 0.58f)
-                                                : nvgRGBAf(0.90f, 0.92f, 0.96f, 0.88f)));
+                                           dark ? nvgRGBAf(0.04f, 0.04f, 0.05f, 0.14f)
+                                                : nvgRGBAf(0.98f, 0.98f, 0.98f, 0.58f),
+                                           dark ? nvgRGBAf(0.04f, 0.04f, 0.05f, 0.22f)
+                                                : nvgRGBAf(0.96f, 0.96f, 0.96f, 0.68f)));
         nvgFill(vg);
         nvg_draw_refractive_glass_rim(vg, px, py, pw, ph, 14.0f, dark ? 0.72f : 0.85f);
 

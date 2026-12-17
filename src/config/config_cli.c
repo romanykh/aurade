@@ -54,6 +54,7 @@ static const key_def_t KEYS[] = {
     KB("input.natural_scroll", natural_scroll),
     KB("input.mouse_natural_scroll", mouse_natural_scroll),
     KB("input.mouse_left_handed", mouse_left_handed),
+    KD("input.mouse_speed", mouse_speed, -1.0, 1.0),
     KB("input.disable_while_typing", disable_while_typing),
     KB("input.smooth_wheel_scroll", smooth_wheel_scroll),
     KS("keyboard.layout", kb_layout, NULL), KS("keyboard.variant", kb_variant, NULL),

@@ -399,9 +399,10 @@ static inline const char *settings_get_css(bool dark) {
             "}\n"
             "scale > value {\n"
             "    margin-left: 12px;\n"
-            "    min-width: 34px;\n"
+            "    min-width: 40px;\n"
             "    font-size: 12px;\n"
             "    font-weight: 500;\n"
+            "    font-variant-numeric: tabular-nums;\n"
             "    color: rgba(235, 235, 245, 0.78);\n"
             "}\n";
     } else {
@@ -796,9 +797,10 @@ static inline const char *settings_get_css(bool dark) {
             "}\n"
             "scale > value {\n"
             "    margin-left: 12px;\n"
-            "    min-width: 34px;\n"
+            "    min-width: 40px;\n"
             "    font-size: 12px;\n"
             "    font-weight: 500;\n"
+            "    font-variant-numeric: tabular-nums;\n"
             "    color: rgba(60, 60, 67, 0.78);\n"
             "}\n";
     }

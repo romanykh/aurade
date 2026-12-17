@@ -72,6 +72,7 @@ typedef struct {
     bool natural_scroll;            // true for fluid direction (touchpad)
     bool mouse_natural_scroll;      // true for fluid direction (physical mouse)
     bool mouse_left_handed;         // true to swap primary left/right buttons on physical mouse
+    double mouse_speed;             // -1.0 to 1.0 libinput pointer acceleration speed
     bool disable_while_typing;      // true to lock touchpad while typing; false for gaming
     bool smooth_wheel_scroll;       // true for kinetic mouse wheel scrolling
 

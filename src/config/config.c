@@ -177,6 +177,7 @@ aurade_config_t config_get_defaults(void) {
         .natural_scroll = true,
         .mouse_natural_scroll = false,
         .mouse_left_handed = false,
+        .mouse_speed = 0.0,
         .disable_while_typing = false,
         .smooth_wheel_scroll = true,
 
@@ -435,6 +436,7 @@ bool config_load(aurade_config_t *cfg, const char *path) {
         if (json_object_object_get_ex(physics, "natural_scroll", &v)) cfg->natural_scroll = json_object_get_boolean(v);
         if (json_object_object_get_ex(physics, "mouse_natural_scroll", &v)) cfg->mouse_natural_scroll = json_object_get_boolean(v);
         if (json_object_object_get_ex(physics, "mouse_left_handed", &v)) cfg->mouse_left_handed = json_object_get_boolean(v);
+        if (json_object_object_get_ex(physics, "mouse_speed", &v)) cfg->mouse_speed = json_object_get_double(v);
         if (json_object_object_get_ex(physics, "disable_while_typing", &v)) cfg->disable_while_typing = json_object_get_boolean(v);
         if (json_object_object_get_ex(physics, "smooth_wheel_scroll", &v)) cfg->smooth_wheel_scroll = json_object_get_boolean(v);
     }
@@ -943,6 +945,7 @@ bool config_save(const aurade_config_t *cfg, const char *path) {
     json_object_object_add(physics, "natural_scroll", json_object_new_boolean(cfg->natural_scroll));
     json_object_object_add(physics, "mouse_natural_scroll", json_object_new_boolean(cfg->mouse_natural_scroll));
     json_object_object_add(physics, "mouse_left_handed", json_object_new_boolean(cfg->mouse_left_handed));
+    json_object_object_add(physics, "mouse_speed", json_object_new_double(cfg->mouse_speed));
     json_object_object_add(physics, "disable_while_typing", json_object_new_boolean(cfg->disable_while_typing));
     json_object_object_add(physics, "smooth_wheel_scroll", json_object_new_boolean(cfg->smooth_wheel_scroll));
     json_object_object_add(root, "physics", physics);
