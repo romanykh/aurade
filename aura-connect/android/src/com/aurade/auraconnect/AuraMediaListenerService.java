@@ -106,10 +106,17 @@ public class AuraMediaListenerService extends NotificationListenerService {
 
                 if (active && art != null && !artKey.equals(lastArtKey)) {
                     try {
-                        Bitmap scaled = Bitmap.createScaledBitmap(art, 96, 96, true);
+                        int bw = art.getWidth();
+                        int bh = art.getHeight();
+                        int side = Math.min(bw, bh);
+                        Bitmap cropped = (bw != bh && side > 0)
+                                ? Bitmap.createBitmap(art, (bw - side) / 2, (bh - side) / 2, side, side)
+                                : art;
+                        Bitmap scaled = Bitmap.createScaledBitmap(cropped, 96, 96, true);
                         ByteArrayOutputStream baos = new ByteArrayOutputStream();
                         scaled.compress(Bitmap.CompressFormat.JPEG, 78, baos);
-                        if (scaled != art) scaled.recycle();
+                        if (scaled != cropped && scaled != art) scaled.recycle();
+                        if (cropped != art) cropped.recycle();
                         String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
                         o.put("art_b64", b64);
                     } catch (Exception ignored) {}

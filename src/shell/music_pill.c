@@ -946,7 +946,9 @@ static void nvg_draw_compact_pill_content(NVGcontext *vg, aurade_music_pill_t *p
     else snprintf(label, sizeof(label), "%s", c_title[0] ? c_title : "Media");
 
     double icon_sz = 15.0, wave_w = 22.0, pad = 8.0;
-    double text_w = (double)fw - (pad + icon_sz + 7.0 + 9.0 + wave_w + pad);
+    double text_w = use_phone
+        ? ((double)fw - (pad + icon_sz + 7.0 + pad))
+        : ((double)fw - (pad + icon_sz + 7.0 + 9.0 + wave_w + pad));
     if (text_w < 20.0) text_w = 20.0;
 
     nvgSave(vg);
@@ -972,8 +974,10 @@ static void nvg_draw_compact_pill_content(NVGcontext *vg, aurade_music_pill_t *p
     float tx = ix + isz + 7.0f;
     nvg_draw_text_clamped(vg, label, 11.5f, true, 1.0f, 1.0f, 1.0f, 0.94f,
                           tx, fy + fh * 0.5f, (float)text_w);
-    nvg_draw_equalizer_waveform(vg, tx + (float)text_w + 9.0f + (float)wave_w * 0.5f,
-                                fy + (fh - 11.0f) * 0.5f, 11.0f, pill);
+    if (!use_phone) {
+        nvg_draw_equalizer_waveform(vg, tx + (float)text_w + 9.0f + (float)wave_w * 0.5f,
+                                    fy + (fh - 11.0f) * 0.5f, 11.0f, pill);
+    }
     nvgRestore(vg);
 }
 
@@ -1004,7 +1008,9 @@ void music_pill_render_topbar_nvg(aurade_music_pill_t *pill, NVGcontext *vg, int
     if (text_w < 60.0) text_w = 60.0;
 
     double icon_sz = 15.0, wave_w = 22.0, pad = 8.0;
-    double w = pad + icon_sz + 7.0 + text_w + 9.0 + wave_w + pad;
+    double w = use_phone
+        ? (pad + icon_sz + 7.0 + text_w + pad)
+        : (pad + icon_sz + 7.0 + text_w + 9.0 + wave_w + pad);
     double x = (topbar_w - w) / 2.0;
 
     if (merged && pill->server && pill->server->topbar) {
@@ -1083,7 +1089,7 @@ static void music_pill_render_overlay(aurade_music_pill_t *pill) {
 
     bool dual = (pill->active && pill->phone_active);
     bool phone_only = (!pill->active && pill->phone_active);
-    double target_h = dual ? OVERLAY_DUAL_HEIGHT : OVERLAY_HEIGHT;
+    double target_h = dual ? OVERLAY_DUAL_HEIGHT : (phone_only ? 80.0 : OVERLAY_HEIGHT);
 
     if (pill->overlay_nvg_buf && pill->overlay_nvg_buf->height != (int)target_h) {
         nvg_buffer_resize(pill->overlay_nvg_buf, (int)OVERLAY_WIDTH, (int)target_h);
@@ -1297,7 +1303,7 @@ static void music_pill_render_overlay(aurade_music_pill_t *pill) {
                         nvgStroke(vg);
                         py_off += 14.0f;
                     } else {
-                        py_off = 32.0f;
+                        py_off = 16.0f;
                     }
 
                     float art_x = fbx + 16.0f, art_y = fby + py_off, art_sz = 48.0f;
