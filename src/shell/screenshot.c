@@ -81,20 +81,26 @@ static int rec_poll_cb(void *data) {
 
 static void launch_screenshot_bin(const char *flag) {
     pid_t pid = fork();
+    if (pid < 0) return;
     if (pid == 0) {
-        setsid();
-        const char *candidates[] = {
-            "./screenshot/aurade-screenshot",
-            "/usr/local/bin/aurade-screenshot",
-            "aurade-screenshot",
-        };
-        for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
-            if (i < 2 && access(candidates[i], X_OK) != 0) continue;
-            if (flag) execlp(candidates[i], "aurade-screenshot", flag, (char *)NULL);
-            else execlp(candidates[i], "aurade-screenshot", (char *)NULL);
+        pid_t gpid = fork();
+        if (gpid == 0) {
+            setsid();
+            const char *candidates[] = {
+                "./screenshot/aurade-screenshot",
+                "/usr/local/bin/aurade-screenshot",
+                "aurade-screenshot",
+            };
+            for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+                if (i < 2 && access(candidates[i], X_OK) != 0) continue;
+                if (flag) execlp(candidates[i], "aurade-screenshot", flag, (char *)NULL);
+                else execlp(candidates[i], "aurade-screenshot", (char *)NULL);
+            }
+            _exit(127);
         }
-        _exit(127);
+        _exit(gpid < 0 ? 1 : 0);
     }
+    waitpid(pid, NULL, 0);
 }
 
 aurade_screenshot_t *screenshot_create(aurade_server_t *server) {

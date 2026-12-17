@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/wait.h>
 #include <json-c/json.h>
 #include <xkbcommon/xkbcommon.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
@@ -579,11 +580,18 @@ static inline bool cc_sub_hit(double x, double y, cc_sub_rect_t r) {
 
 static void run_cmd_async(const char *cmd) {
     if (!cmd || !*cmd) return;
-    if (fork() == 0) {
-        setsid();
-        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
-        _exit(127);
+    pid_t pid = fork();
+    if (pid < 0) return;
+    if (pid == 0) {
+        pid_t gpid = fork();
+        if (gpid == 0) {
+            setsid();
+            execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+            _exit(127);
+        }
+        _exit(gpid < 0 ? 1 : 0);
     }
+    waitpid(pid, NULL, 0);
 }
 
 static int run_cmd_capture(const char *cmd, char *out, size_t max_size) {

@@ -141,6 +141,12 @@ typedef struct {
     int width, height;
     bool show_cursor;
 
+    // AuraDE Liquid Glass parameters loaded from ~/.config/aurade/aurade.conf
+    bool lg_enabled;
+    double glass_light;
+    double glass_bezel;
+    double glass_refraction;
+
     // Freehand annotation / drawing state
     bool draw_mode;
     int draw_tool; // 0 = brush, 1 = arrow
@@ -271,6 +277,275 @@ static void draw_drop_shadow(cairo_t *cr, double x, double y, double w, double h
         draw_rounded_rect(cr, x - s, y - s * 0.5 + 4.0, w + s * 2.0, h + s * 1.6, r + s);
         cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, alpha * 0.22);
         cairo_fill(cr);
+    }
+}
+
+static void load_aurade_glass_prefs(shot_app_t *st) {
+    st->lg_enabled = true;
+    st->glass_light = 1.0;
+    st->glass_bezel = 28.0;
+    st->glass_refraction = 22.0;
+
+    const char *home = getenv("HOME");
+    if (!home || !*home) {
+        struct passwd *pw = getpwuid(getuid());
+        home = pw ? pw->pw_dir : "/tmp";
+    }
+    char path[512];
+    snprintf(path, sizeof(path), "%s/.config/aurade/aurade.conf", home);
+    FILE *fp = fopen(path, "r");
+    if (!fp) return;
+
+    char line[512];
+    bool in_blur = false;
+    while (fgets(line, sizeof(line), fp)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '#' || *p == '\0' || *p == '\n') continue;
+        if (strncmp(p, "blur", 4) == 0 && (p[4] == ' ' || p[4] == '\t' || p[4] == '{')) {
+            in_blur = true;
+            continue;
+        }
+        if (in_blur && *p == '}') {
+            in_blur = false;
+            continue;
+        }
+        if (!in_blur) continue;
+        char *eq = strchr(p, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *key = p;
+        char *ke = eq - 1;
+        while (ke > key && (*ke == ' ' || *ke == '\t')) *ke-- = '\0';
+        char *val = eq + 1;
+        while (*val == ' ' || *val == '\t') val++;
+        if (strcmp(key, "liquid_glass") == 0) {
+            st->lg_enabled = (strncmp(val, "true", 4) == 0 || *val == '1');
+        } else if (strcmp(key, "glass_light") == 0) {
+            st->glass_light = clamp_double(atof(val), 0.0, 4.0);
+        } else if (strcmp(key, "glass_bezel") == 0) {
+            st->glass_bezel = clamp_double(atof(val), 4.0, 64.0);
+        } else if (strcmp(key, "glass_refraction") == 0) {
+            st->glass_refraction = clamp_double(atof(val), 0.0, 64.0);
+        }
+    }
+    fclose(fp);
+}
+
+static inline uint32_t sample_rgb24_bilinear(const uint8_t *base, int stride, int sw, int sh, double fx, double fy) {
+    if (fx < 0.0) fx = 0.0;
+    if (fy < 0.0) fy = 0.0;
+    if (fx > sw - 1.001) fx = sw - 1.001;
+    if (fy > sh - 1.001) fy = sh - 1.001;
+    int x0 = (int)fx, y0 = (int)fy;
+    int x1 = x0 + 1 < sw ? x0 + 1 : x0;
+    int y1 = y0 + 1 < sh ? y0 + 1 : y0;
+    double tx = fx - x0, ty = fy - y0;
+    const uint32_t *r0 = (const uint32_t *)(base + (size_t)y0 * (size_t)stride);
+    const uint32_t *r1 = (const uint32_t *)(base + (size_t)y1 * (size_t)stride);
+    uint32_t p00 = r0[x0], p10 = r0[x1], p01 = r1[x0], p11 = r1[x1];
+    double w00 = (1.0 - tx) * (1.0 - ty);
+    double w10 = tx * (1.0 - ty);
+    double w01 = (1.0 - tx) * ty;
+    double w11 = tx * ty;
+    int rr = (int)(((p00 >> 16) & 0xFF) * w00 + ((p10 >> 16) & 0xFF) * w10 + ((p01 >> 16) & 0xFF) * w01 + ((p11 >> 16) & 0xFF) * w11);
+    int gg = (int)(((p00 >> 8) & 0xFF) * w00 + ((p10 >> 8) & 0xFF) * w10 + ((p01 >> 8) & 0xFF) * w01 + ((p11 >> 8) & 0xFF) * w11);
+    int bb = (int)((p00 & 0xFF) * w00 + (p10 & 0xFF) * w10 + (p01 & 0xFF) * w01 + (p11 & 0xFF) * w11);
+    return 0xFF000000u | ((uint32_t)clamp_int(rr, 0, 255) << 16) |
+           ((uint32_t)clamp_int(gg, 0, 255) << 8) | (uint32_t)clamp_int(bb, 0, 255);
+}
+
+static cairo_surface_t *active_freeze_surf(const shot_app_t *st);
+
+static void draw_liquid_glass_pill(cairo_t *cr, const shot_app_t *st,
+                                   double x, double y, double w, double h, double r) {
+    draw_drop_shadow(cr, x, y + 2.0, w, h, r, 14.0, 0.30);
+
+    double gl = st ? st->glass_light : 0.0;
+    double gl_k = clamp_double(gl, 0.0, 4.0);
+
+    // 1. Real optical Liquid Glass refraction (Snell's law + chromatic dispersion along curved bezel, zero blur)
+    cairo_save(cr);
+    draw_rounded_rect(cr, x, y, w, h, r);
+    cairo_clip(cr);
+
+    cairo_surface_t *src = active_freeze_surf(st);
+    if (st && st->lg_enabled && src && st->width > 0 && st->height > 0 &&
+        st->freeze_w > 0 && st->freeze_h > 0 && w >= 4.0 && h >= 4.0) {
+        int iw = (int)ceil(w), ih = (int)ceil(h);
+        cairo_surface_t *lens = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, iw, ih);
+        if (lens && cairo_surface_status(lens) == CAIRO_STATUS_SUCCESS) {
+            cairo_surface_flush(src);
+            const uint8_t *sbase = cairo_image_surface_get_data(src);
+            int sstride = cairo_image_surface_get_stride(src);
+            int sw = st->freeze_w, sh = st->freeze_h;
+            double sx = (double)sw / (double)st->width;
+            double sy = (double)sh / (double)st->height;
+
+            uint8_t *dbase = cairo_image_surface_get_data(lens);
+            int dstride = cairo_image_surface_get_stride(lens);
+
+            double half_w = w * 0.5, half_h = h * 0.5;
+            double rad = fmin(r, fmin(half_w, half_h));
+            double bx_sdf = half_w - rad, by_sdf = half_h - rad;
+            double bz = fmin(fmax(st->glass_bezel, 4.0), fmin(half_w, half_h) * 0.48);
+            double thickness = fmax(st->glass_refraction, 0.0);
+            double disp_k = 0.055;
+            double min_sx = (x + 1.0) * sx, max_sx = (x + w - 1.0) * sx;
+            double min_sy = (y + 1.0) * sy, max_sy = (y + h - 1.0) * sy;
+
+            for (int py = 0; py < ih; py++) {
+                uint32_t *dst = (uint32_t *)(dbase + (size_t)py * (size_t)dstride);
+                double ly = (double)py + 0.5;
+                double p_y = ly - half_h;
+                double abs_py = fabs(p_y);
+                double q_y = abs_py - by_sdf;
+                for (int px = 0; px < iw; px++) {
+                    double lx = (double)px + 0.5;
+                    double p_x = lx - half_w;
+                    double abs_px = fabs(p_x);
+                    double q_x = abs_px - bx_sdf;
+
+                    double base_sx = (x + lx) * sx;
+                    double base_sy = (y + ly) * sy;
+
+                    // Fast interior path: no refraction needed far from bezel
+                    if (abs_px < (half_w - bz) && abs_py < (half_h - bz)) {
+                        dst[px] = sample_rgb24_bilinear(sbase, sstride, sw, sh, base_sx, base_sy);
+                        continue;
+                    }
+
+                    double mx = q_x > 0.0 ? q_x : 0.0;
+                    double my = q_y > 0.0 ? q_y : 0.0;
+                    double dist_from_edge = hypot(mx, my) + fmin(fmax(q_x, q_y), 0.0) - rad;
+                    double d_in = -dist_from_edge;
+                    if (d_in <= 0.0 || d_in >= bz) {
+                        dst[px] = sample_rgb24_bilinear(sbase, sstride, sw, sh, base_sx, base_sy);
+                        continue;
+                    }
+
+                    double u = clamp_double(d_in / bz, 0.0, 1.0);
+                    double sgx = p_x >= 0.0 ? 1.0 : -1.0;
+                    double sgy = p_y >= 0.0 ? 1.0 : -1.0;
+                    double mlen = hypot(mx, my);
+                    double gx, gy;
+                    if (mlen > 1e-4) {
+                        gx = (mx / mlen) * sgx;
+                        gy = (my / mlen) * sgy;
+                    } else if (q_x > q_y) {
+                        gx = sgx; gy = 0.0;
+                    } else {
+                        gx = 0.0; gy = sgy;
+                    }
+
+                    // Exact curved-glass Snell refraction (same optics as scenefx tex.frag)
+                    double om = 1.0 - u;
+                    double om3 = om * om * om;
+                    double om4 = om * om3;
+                    double base_term = fmax(1.0 - om4, 1e-3);
+                    double root = sqrt(base_term);
+                    double denom = sqrt(base_term * root);
+                    double slope = fmin(om3 / fmax(denom, 1e-3), 4.5);
+
+                    double nx = gx * slope, ny = gy * slope, nz = 1.0;
+                    double nlen = sqrt(nx * nx + ny * ny + nz * nz);
+                    nx /= nlen; ny /= nlen; nz /= nlen;
+
+                    // refract(I=(0,0,-1), N, eta=1/1.5)
+                    double eta = 1.0 / 1.5;
+                    double ndoti = -nz;
+                    double k = 1.0 - eta * eta * (1.0 - ndoti * ndoti);
+                    double rdx = 0.0, rdy = 0.0, rdz = -1.0;
+                    if (k >= 0.0) {
+                        double c = eta * ndoti + sqrt(k);
+                        rdx = -c * nx;
+                        rdy = -c * ny;
+                        rdz = -eta - c * nz;
+                    }
+                    double inv_z = 1.0 / fmax(-rdz, 0.2);
+                    double dx_off = rdx * inv_z * thickness * sx;
+                    double dy_off = rdy * inv_z * thickness * sy;
+
+                    // Chromatic dispersion (R/G/B slightly separated like real glass)
+                    uint32_t pr = sample_rgb24_bilinear(sbase, sstride, sw, sh,
+                        clamp_double(base_sx + dx_off * (1.0 + disp_k), min_sx, max_sx),
+                        clamp_double(base_sy + dy_off * (1.0 + disp_k), min_sy, max_sy));
+                    uint32_t pg = sample_rgb24_bilinear(sbase, sstride, sw, sh,
+                        clamp_double(base_sx + dx_off, min_sx, max_sx),
+                        clamp_double(base_sy + dy_off, min_sy, max_sy));
+                    uint32_t pb = sample_rgb24_bilinear(sbase, sstride, sw, sh,
+                        clamp_double(base_sx + dx_off * (1.0 - disp_k), min_sx, max_sx),
+                        clamp_double(base_sy + dy_off * (1.0 - disp_k), min_sy, max_sy));
+
+                    double rr = (double)((pr >> 16) & 0xFF);
+                    double gg = (double)((pg >> 8) & 0xFF);
+                    double bb = (double)(pb & 0xFF);
+
+                    // Subtle glass internal darkening + optional specular edge light scaled by glass_light
+                    double inner_dark = 1.0 - 0.06 * exp(-d_in / (bz * 0.45));
+                    rr *= inner_dark; gg *= inner_dark; bb *= inner_dark;
+
+                    if (gl_k > 0.001) {
+                        double facing = gx * (-0.55) + gy * (-0.83);
+                        double spec = pow(fmax(facing, 0.0), 1.6) + 0.55 * pow(fmax(-facing, 0.0), 2.2);
+                        double hair = exp(-d_in / 1.2);
+                        double wide = exp(-d_in / 5.0);
+                        double hi = (hair * (0.08 + 0.22 * spec) + wide * 0.025 * (0.12 + spec)) * 0.35 * gl_k * 255.0;
+                        rr += hi; gg += hi; bb += hi;
+                    }
+
+                    dst[px] = 0xFF000000u |
+                              ((uint32_t)clamp_int((int)lround(rr), 0, 255) << 16) |
+                              ((uint32_t)clamp_int((int)lround(gg), 0, 255) << 8) |
+                              (uint32_t)clamp_int((int)lround(bb), 0, 255);
+                }
+            }
+            cairo_surface_mark_dirty(lens);
+            cairo_set_source_surface(cr, lens, x, y);
+            cairo_paint(cr);
+            cairo_surface_destroy(lens);
+        }
+    }
+
+    // 2. Clean translucent smoked glass tint (clear enough to see everything underneath)
+    cairo_pattern_t *tint = cairo_pattern_create_linear(x, y, x, y + h);
+    cairo_pattern_add_color_stop_rgba(tint, 0.0, 0.10, 0.12, 0.17, 0.26);
+    cairo_pattern_add_color_stop_rgba(tint, 1.0, 0.04, 0.05, 0.09, 0.36);
+    cairo_set_source(cr, tint);
+    cairo_paint(cr);
+    cairo_pattern_destroy(tint);
+
+    // 3. Surface sheen bound directly to blur.glass_light (0.00 = completely off)
+    if (gl_k > 0.001) {
+        double sheen_a = fmin(0.45, 0.12 * gl_k);
+        cairo_pattern_t *sheen = cairo_pattern_create_linear(x, y, x, y + h * 0.45);
+        cairo_pattern_add_color_stop_rgba(sheen, 0.0, 1.0, 1.0, 1.0, sheen_a);
+        cairo_pattern_add_color_stop_rgba(sheen, 1.0, 1.0, 1.0, 1.0, 0.0);
+        cairo_set_source(cr, sheen);
+        cairo_rectangle(cr, x, y, w, h * 0.45);
+        cairo_fill(cr);
+        cairo_pattern_destroy(sheen);
+    }
+    cairo_restore(cr);
+
+    // 4. Edge rim bound directly to blur.glass_light (at 0.00 only a subtle 0.14 glass edge; scales up with glass_light)
+    draw_rounded_rect(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, r);
+    if (gl_k > 0.001) {
+        double top_a = fmin(0.85, 0.14 + 0.30 * gl_k);
+        double mid_a = fmin(0.55, 0.08 + 0.10 * gl_k);
+        double bot_a = fmin(0.68, 0.10 + 0.18 * gl_k);
+        cairo_pattern_t *rim = cairo_pattern_create_linear(x, y, x + w * 0.35, y + h);
+        cairo_pattern_add_color_stop_rgba(rim, 0.0, 1.0, 1.0, 1.0, top_a);
+        cairo_pattern_add_color_stop_rgba(rim, 0.5, 1.0, 1.0, 1.0, mid_a);
+        cairo_pattern_add_color_stop_rgba(rim, 1.0, 1.0, 1.0, 1.0, bot_a);
+        cairo_set_source(cr, rim);
+        cairo_set_line_width(cr, 1.0);
+        cairo_stroke(cr);
+        cairo_pattern_destroy(rim);
+    } else {
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
+        cairo_set_line_width(cr, 1.0);
+        cairo_stroke(cr);
     }
 }
 
@@ -1554,13 +1829,45 @@ static void start_video_and_quit(shot_app_t *st, int rx, int ry, int rw, int rh)
     pid_t pid = fork();
     if (pid == 0) {
         setsid();
-        const char *argv[12];
+        signal(SIGPIPE, SIG_IGN);
+        int devnull = open("/dev/null", O_RDONLY);
+        if (devnull >= 0) { dup2(devnull, STDIN_FILENO); if (devnull > 2) close(devnull); }
+        int logfd = open("/tmp/aurade-rec.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (logfd >= 0) {
+            dup2(logfd, STDOUT_FILENO);
+            dup2(logfd, STDERR_FILENO);
+            if (logfd > 2) close(logfd);
+        }
+
+        long ncpus = sysconf(_SC_NPROCESSORS_ONLN);
+        int enc_threads = (int)(ncpus > 0 ? ncpus / 2 : 2);
+        if (enc_threads < 2) enc_threads = 2;
+        if (enc_threads > 4) enc_threads = 4;
+        char threads_param[32];
+        snprintf(threads_param, sizeof(threads_param), "threads=%d", enc_threads);
+
+        const char *argv[40];
         int argc = 0;
         argv[argc++] = "wf-recorder";
+        argv[argc++] = "--no-dmabuf";
         if (geom_str[0]) { argv[argc++] = "-g"; argv[argc++] = geom_str; }
-        if (audio_arg[0]) argv[argc++] = audio_arg;
+        if (audio_arg[0]) {
+            if (strcmp(audio_arg, "-a") == 0) {
+                argv[argc++] = "--audio-backend=pipewire";
+            }
+            argv[argc++] = audio_arg;
+        }
+        argv[argc++] = "-x"; argv[argc++] = "yuv420p";
+        argv[argc++] = "-F"; argv[argc++] = "scale=in_range=full:out_color_matrix=bt709:out_range=tv,format=yuv420p";
         argv[argc++] = "-c"; argv[argc++] = "libx264";
         argv[argc++] = "-p"; argv[argc++] = "preset=ultrafast";
+        argv[argc++] = "-p"; argv[argc++] = "tune=zerolatency";
+        argv[argc++] = "-p"; argv[argc++] = "crf=22";
+        argv[argc++] = "-p"; argv[argc++] = threads_param;
+        argv[argc++] = "-p"; argv[argc++] = "color_range=tv";
+        argv[argc++] = "-p"; argv[argc++] = "colorspace=bt709";
+        argv[argc++] = "-p"; argv[argc++] = "color_primaries=bt709";
+        argv[argc++] = "-p"; argv[argc++] = "color_trc=bt709";
         argv[argc++] = "-f"; argv[argc++] = filename;
         argv[argc] = NULL;
         execvp("wf-recorder", (char *const *)argv);
@@ -1628,13 +1935,13 @@ static void normalize_selection(shot_app_t *st) {
 static int toolbar_button_at(shot_app_t *st, double x, double y) {
     if (st->bar_w <= 0.0 || x < st->bar_x || x > st->bar_x + st->bar_w ||
         y < st->bar_y || y > st->bar_y + st->bar_h) return 0;
-    double cur_x = st->bar_x + 10.0;
-    if (x >= cur_x && x <= cur_x + 40.0) return 1;
+    double cur_x = st->bar_x + 8.0;
+    if (x >= cur_x && x <= cur_x + 42.0) return 1;
     if (x >= cur_x + 42.0 && x <= cur_x + 84.0) return 2;
-    cur_x += 84.0 + 17.0;
+    cur_x += 84.0 + 21.0;
     if (x >= cur_x && x <= cur_x + 34.0) return 3;
-    if (x >= cur_x + 36.0 && x <= cur_x + 70.0) return 4;
-    cur_x += 70.0 + 17.0;
+    if (x >= cur_x + 38.0 && x <= cur_x + 72.0) return 4;
+    cur_x += 72.0 + 21.0;
     if (x >= cur_x && x <= cur_x + 34.0) return 5;
     cur_x += 34.0 + 4.0;
     if (x >= cur_x && x <= cur_x + 34.0) return 8;
@@ -1644,10 +1951,10 @@ static int toolbar_button_at(shot_app_t *st, double x, double y) {
         cur_x += 34.0 + 4.0;
         if (x >= cur_x && x <= cur_x + 34.0) return 10;
     }
-    cur_x += 34.0 + 17.0;
-    if (x >= cur_x && x <= cur_x + 104.0) return 6;
-    cur_x += 104.0 + 8.0;
-    if (x >= cur_x && x <= st->bar_x + st->bar_w - 4.0) return 7;
+    cur_x += 34.0 + 21.0;
+    if (x >= cur_x && x <= cur_x + 102.0) return 6;
+    cur_x += 102.0 + 8.0;
+    if (x >= cur_x && x <= cur_x + 32.0) return 7;
     return 0;
 }
 
@@ -1655,22 +1962,22 @@ static int drawbar_button_at(shot_app_t *st, double x, double y) {
     if (!st->draw_mode || st->mode != SHOT_MODE_STILL || st->dbar_w <= 0.0) return 0;
     if (x < st->dbar_x || x > st->dbar_x + st->dbar_w ||
         y < st->dbar_y || y > st->dbar_y + st->dbar_h) return 0;
-    double cx = st->dbar_x + 10.0;
-    if (x >= cx && x <= cx + 28.0) return 20; // brush tool
-    cx += 30.0;
-    if (x >= cx && x <= cx + 28.0) return 21; // arrow tool
-    cx += 28.0 + 15.0; // divider
+    double cx = st->dbar_x + 8.0;
+    if (x >= cx && x <= cx + 28.0) return 20;
+    cx += 32.0;
+    if (x >= cx && x <= cx + 28.0) return 21;
+    cx += 28.0 + 17.0;
     for (int i = 0; i < SHOT_BRUSH_COLOR_COUNT; i++) {
         if (x >= cx && x <= cx + 24.0) return i + 1;
         cx += 28.0;
     }
-    cx += 13.0; // divider
-    if (x >= cx && x <= cx + 26.0) return 10; // size -
-    cx += 26.0 + 44.0;
-    if (x >= cx && x <= cx + 26.0) return 11; // size +
-    cx += 26.0 + 17.0; // divider
-    if (x >= cx && x <= st->dbar_x + st->dbar_w - 8.0) return 12; // undo
-    return -1; // inside drawbar background
+    cx += 13.0;
+    if (x >= cx && x <= cx + 28.0) return 10;
+    cx += 28.0 + 40.0;
+    if (x >= cx && x <= cx + 28.0) return 11;
+    cx += 28.0 + 17.0;
+    if (x >= cx && x <= st->dbar_x + st->dbar_w - 8.0) return 12;
+    return -1;
 }
 
 static int ctx_button_at(shot_app_t *st, double x, double y) {
@@ -2057,60 +2364,54 @@ static void on_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height, gp
     pthread_mutex_unlock(&st->ocr_lock);
 
     // 2. Bottom Floating Control Bar
-    double bw = (st->mode == SHOT_MODE_STILL) ? 530.0 : 454.0, bh = 48.0;
+    double bw = (st->mode == SHOT_MODE_STILL) ? 525.0 : 449.0, bh = 48.0;
     double bx = (width - bw) / 2.0;
     double by = height - bh - 104.0;
     st->bar_x = bx; st->bar_y = by; st->bar_w = bw; st->bar_h = bh;
 
-    draw_drop_shadow(cr, bx, by, bw, bh, 24.0, 16.0, 0.50);
-    draw_rounded_rect(cr, bx, by, bw, bh, 24.0);
-    cairo_set_source_rgba(cr, 0.11, 0.12, 0.16, 0.94);
-    cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18);
-    cairo_set_line_width(cr, 1.0);
-    cairo_stroke(cr);
+    draw_liquid_glass_pill(cr, st, bx, by, bw, bh, 24.0);
 
-    double cur_x = bx + 10.0;
+    double cur_x = bx + 8.0;
     double mode_seg_w = 84.0, seg_h = 32.0, seg_y = by + (bh - seg_h) / 2.0;
     draw_rounded_rect(cr, cur_x, seg_y, mode_seg_w, seg_h, 16.0);
-    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.35);
+    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.28);
     cairo_fill(cr);
 
     double btn1_x = cur_x + 2.0, btn2_x = cur_x + 42.0, btn_w = 40.0, btn_h = 28.0, btn_y = seg_y + 2.0;
     draw_rounded_rect(cr, st->mode == SHOT_MODE_STILL ? btn1_x : btn2_x, btn_y, btn_w, btn_h, 14.0);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.24);
     cairo_fill(cr);
     if (st->hover_button == 1 && st->mode != SHOT_MODE_STILL) {
         draw_rounded_rect(cr, btn1_x, btn_y, btn_w, btn_h, 14.0);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.10); cairo_fill(cr);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12); cairo_fill(cr);
     }
     if (st->hover_button == 2 && st->mode != SHOT_MODE_VIDEO) {
         draw_rounded_rect(cr, btn2_x, btn_y, btn_w, btn_h, 14.0);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.10); cairo_fill(cr);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12); cairo_fill(cr);
     }
-    draw_camera_icon(cr, btn1_x + btn_w / 2.0, btn_y + btn_h / 2.0, 16.0, 1, 1, 1, st->mode == SHOT_MODE_STILL ? 1.0 : 0.60);
-    draw_video_camera_icon(cr, btn2_x + btn_w / 2.0, btn_y + btn_h / 2.0, 16.0, 1, 1, 1, st->mode == SHOT_MODE_VIDEO ? 1.0 : 0.60);
+    draw_camera_icon(cr, btn1_x + btn_w / 2.0, btn_y + btn_h / 2.0, 16.0, 1, 1, 1, st->mode == SHOT_MODE_STILL ? 1.0 : 0.62);
+    draw_video_camera_icon(cr, btn2_x + btn_w / 2.0, btn_y + btn_h / 2.0, 16.0, 1, 1, 1, st->mode == SHOT_MODE_VIDEO ? 1.0 : 0.62);
 
-    cur_x += mode_seg_w + 8.0;
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
+    cur_x += mode_seg_w + 10.0;
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16);
     cairo_rectangle(cr, cur_x, by + 12.0, 1.0, 24.0); cairo_fill(cr);
-    cur_x += 9.0;
+    cur_x += 11.0;
 
-    double tw_btn = 34.0, t1_x = cur_x, t2_x = cur_x + 36.0;
-    draw_rounded_rect(cr, st->target == SHOT_TARGET_FULLSCREEN ? t1_x : t2_x, seg_y, tw_btn, seg_h, 8.0);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.20); cairo_fill(cr);
+    double tw_btn = 34.0, t1_x = cur_x, t2_x = cur_x + 38.0;
+    draw_rounded_rect(cr, st->target == SHOT_TARGET_FULLSCREEN ? t1_x : t2_x, seg_y, tw_btn, seg_h, 10.0);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22); cairo_fill(cr);
     if (st->hover_button == 3 && st->target != SHOT_TARGET_FULLSCREEN) {
-        draw_rounded_rect(cr, t1_x, seg_y, tw_btn, seg_h, 8.0); cairo_set_source_rgba(cr, 1, 1, 1, 0.10); cairo_fill(cr);
+        draw_rounded_rect(cr, t1_x, seg_y, tw_btn, seg_h, 10.0); cairo_set_source_rgba(cr, 1, 1, 1, 0.12); cairo_fill(cr);
     } else if (st->hover_button == 4 && st->target != SHOT_TARGET_SELECTION) {
-        draw_rounded_rect(cr, t2_x, seg_y, tw_btn, seg_h, 8.0); cairo_set_source_rgba(cr, 1, 1, 1, 0.10); cairo_fill(cr);
+        draw_rounded_rect(cr, t2_x, seg_y, tw_btn, seg_h, 10.0); cairo_set_source_rgba(cr, 1, 1, 1, 0.12); cairo_fill(cr);
     }
     draw_monitor_icon(cr, t1_x + tw_btn / 2.0, seg_y + seg_h / 2.0, 18.0, 1, 1, 1, st->target == SHOT_TARGET_FULLSCREEN ? 1.0 : 0.65);
     draw_crop_icon(cr, t2_x + tw_btn / 2.0, seg_y + seg_h / 2.0, 18.0, 1, 1, 1, st->target == SHOT_TARGET_SELECTION ? 1.0 : 0.65);
 
-    cur_x += 70.0 + 8.0;
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
+    cur_x += 72.0 + 10.0;
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16);
     cairo_rectangle(cr, cur_x, by + 12.0, 1.0, 24.0); cairo_fill(cr);
-    cur_x += 9.0;
+    cur_x += 11.0;
 
     double mic_x = cur_x, sys_x = cur_x + 38.0;
     if (st->mode == SHOT_MODE_STILL) {
@@ -2168,80 +2469,78 @@ static void on_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height, gp
         draw_sys_audio_icon(cr, sys_x + 17.0, seg_y + seg_h / 2.0, 16.0, st->record_sys_audio);
     }
 
-    cur_x += (st->mode == SHOT_MODE_STILL ? 148.0 : 72.0) + 8.0;
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
+    cur_x += (st->mode == SHOT_MODE_STILL ? 148.0 : 72.0) + 10.0;
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16);
     cairo_rectangle(cr, cur_x, by + 12.0, 1.0, 24.0); cairo_fill(cr);
-    cur_x += 9.0;
+    cur_x += 11.0;
 
-    double act_w = 104.0, act_x = cur_x;
+    double act_w = 102.0, act_x = cur_x;
     bool can_act = (st->target != SHOT_TARGET_SELECTION || (st->has_selection && st->sel_w >= 10.0 && st->sel_h >= 10.0));
     draw_rounded_rect(cr, act_x, seg_y, act_w, seg_h, 16.0);
     if (st->mode == SHOT_MODE_STILL) {
-        cairo_set_source_rgba(cr, 0.10, 0.42, 0.92, !can_act ? 0.35 : (st->hover_button == 6 ? 0.95 : 0.88));
+        cairo_set_source_rgba(cr, can_act ? (st->hover_button == 6 ? 0.14 : 0.10) : 0.24,
+                              can_act ? (st->hover_button == 6 ? 0.50 : 0.44) : 0.30,
+                              can_act ? (st->hover_button == 6 ? 1.00 : 0.96) : 0.42, 1.0);
         cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1, 1, 1, can_act ? 0.25 : 0.10); cairo_set_line_width(cr, 1.0); cairo_stroke(cr);
-        draw_text(cr, "Capture", SHOT_FONT, 12.5, true, 1, 1, 1, can_act ? 0.98 : 0.45, act_x + act_w / 2.0, seg_y + seg_h / 2.0, true, true);
+        cairo_set_source_rgba(cr, 1, 1, 1, can_act ? 0.28 : 0.14); cairo_set_line_width(cr, 1.0); cairo_stroke(cr);
+        draw_text(cr, "Capture", SHOT_FONT, 12.5, true, 1, 1, 1, can_act ? 1.0 : 0.62, act_x + act_w / 2.0, seg_y + seg_h / 2.0, true, true);
     } else {
-        cairo_set_source_rgba(cr, 0.85, 0.14, 0.14, !can_act ? 0.35 : (st->hover_button == 6 ? 0.98 : 0.90));
+        cairo_set_source_rgba(cr, can_act ? (st->hover_button == 6 ? 0.94 : 0.86) : 0.42,
+                              can_act ? 0.15 : 0.20,
+                              can_act ? 0.15 : 0.22, 1.0);
         cairo_fill_preserve(cr);
         cairo_set_source_rgba(cr, 1, 0.40, 0.40, can_act ? 0.40 : 0.15); cairo_set_line_width(cr, 1.0); cairo_stroke(cr);
         cairo_arc(cr, act_x + 24.0, seg_y + seg_h / 2.0, 4.5, 0, 2 * M_PI);
-        cairo_set_source_rgba(cr, 1, 1, 1, can_act ? 0.95 : 0.40); cairo_fill(cr);
-        draw_text(cr, "Record", SHOT_FONT, 12.5, true, 1, 1, 1, can_act ? 0.98 : 0.45, act_x + 58.0, seg_y + seg_h / 2.0, true, true);
+        cairo_set_source_rgba(cr, 1, 1, 1, can_act ? 1.0 : 0.55); cairo_fill(cr);
+        draw_text(cr, "Record", SHOT_FONT, 12.5, true, 1, 1, 1, can_act ? 1.0 : 0.62, act_x + 58.0, seg_y + seg_h / 2.0, true, true);
     }
 
     cur_x += act_w + 8.0;
-    double close_cx = cur_x + 14.0, close_cy = seg_y + seg_h / 2.0;
-    if (st->hover_button == 7) {
-        cairo_arc(cr, close_cx, close_cy, 13.0, 0, 2 * M_PI);
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.18); cairo_fill(cr);
-    }
-    draw_close_cross(cr, close_cx, close_cy, 14.0, st->hover_button == 7 ? 1.0 : 0.70);
+    double close_cx = cur_x + 16.0, close_cy = seg_y + seg_h / 2.0;
+    cairo_arc(cr, close_cx, close_cy, 16.0, 0, 2 * M_PI);
+    cairo_set_source_rgba(cr, 1, 1, 1, st->hover_button == 7 ? 0.22 : 0.08);
+    cairo_fill(cr);
+    draw_close_cross(cr, close_cx, close_cy, 13.0, st->hover_button == 7 ? 1.0 : 0.78);
 
-    // 2b. Floating Draw / Annotation Sub-Toolbar (Brush/Arrow + Colors + Brush Size + Undo)
+    // 2b. Floating Liquid Glass Draw Sub-Toolbar (exact symmetric 8px outer padding)
     st->dbar_w = 0.0; st->dbar_h = 0.0;
     if (st->mode == SHOT_MODE_STILL && st->draw_mode) {
-        double dw = 480.0, dh = 42.0;
+        double dw = 487.0, dh = 44.0;
         double dx = (width - dw) / 2.0;
         double dy = by - dh - 10.0;
         st->dbar_x = dx; st->dbar_y = dy; st->dbar_w = dw; st->dbar_h = dh;
 
-        draw_drop_shadow(cr, dx, dy, dw, dh, 21.0, 14.0, 0.45);
-        draw_rounded_rect(cr, dx, dy, dw, dh, 21.0);
-        cairo_set_source_rgba(cr, 0.11, 0.12, 0.16, 0.95);
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
+        draw_liquid_glass_pill(cr, st, dx, dy, dw, dh, 22.0);
 
-        double cx = dx + 10.0;
+        double cx = dx + 8.0;
         double mid_y = dy + dh * 0.5;
 
         // Brush tool button (20)
-        draw_rounded_rect(cr, cx, dy + 7.0, 28.0, 28.0, 8.0);
+        draw_rounded_rect(cr, cx, dy + 8.0, 28.0, 28.0, 14.0);
         if (st->draw_tool == 0) {
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22); cairo_fill(cr);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.24); cairo_fill(cr);
         } else if (st->hover_draw_btn == 20) {
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.10); cairo_fill(cr);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12); cairo_fill(cr);
         }
         draw_brush_icon(cr, cx + 14.0, mid_y, 15.0, 1.0, 1.0, 1.0, st->draw_tool == 0 ? 1.0 : 0.65);
-        cx += 30.0;
+        cx += 32.0;
 
         // Arrow tool button (21)
-        draw_rounded_rect(cr, cx, dy + 7.0, 28.0, 28.0, 8.0);
+        draw_rounded_rect(cr, cx, dy + 8.0, 28.0, 28.0, 14.0);
         if (st->draw_tool == 1) {
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22); cairo_fill(cr);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.24); cairo_fill(cr);
         } else if (st->hover_draw_btn == 21) {
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.10); cairo_fill(cr);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12); cairo_fill(cr);
         }
         draw_arrow_tool_icon(cr, cx + 14.0, mid_y, 15.0, 1.0, 1.0, 1.0, st->draw_tool == 1 ? 1.0 : 0.65);
         cx += 28.0;
 
         // Divider
-        cx += 7.0;
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
-        cairo_rectangle(cr, cx, dy + 10.0, 1.0, dh - 20.0); cairo_fill(cr);
         cx += 8.0;
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16);
+        cairo_rectangle(cr, cx, dy + 11.0, 1.0, dh - 22.0); cairo_fill(cr);
+        cx += 9.0;
+
         for (int i = 0; i < SHOT_BRUSH_COLOR_COUNT; i++) {
             const shot_rgb_t *c = &SHOT_BRUSH_COLORS[i];
             bool sel = (st->brush_color_idx == i);
@@ -2256,52 +2555,52 @@ static void on_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height, gp
             cairo_arc(cr, scx, mid_y, sel ? 7.8 : 8.2, 0, 2.0 * M_PI);
             cairo_set_source_rgba(cr, c->r, c->g, c->b, 1.0);
             cairo_fill_preserve(cr);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.24);
             cairo_set_line_width(cr, 0.8);
             cairo_stroke(cr);
             cx += 28.0;
         }
 
         // Divider
-        cx += 5.0;
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
-        cairo_rectangle(cr, cx, dy + 10.0, 1.0, dh - 20.0); cairo_fill(cr);
-        cx += 8.0;
+        cx += 4.0;
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16);
+        cairo_rectangle(cr, cx, dy + 11.0, 1.0, dh - 22.0); cairo_fill(cr);
+        cx += 9.0;
 
         // Brush size minus (-)
-        draw_rounded_rect(cr, cx, dy + 7.0, 26.0, 28.0, 8.0);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, st->hover_draw_btn == 10 ? 0.18 : 0.08);
+        draw_rounded_rect(cr, cx, dy + 8.0, 28.0, 28.0, 14.0);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, st->hover_draw_btn == 10 ? 0.22 : 0.10);
         cairo_fill(cr);
-        draw_text(cr, "−", SHOT_FONT, 15.0, true, 1.0, 1.0, 1.0, 0.92, cx + 13.0, mid_y, true, true);
-        cx += 26.0;
+        draw_text(cr, "−", SHOT_FONT, 15.0, true, 1.0, 1.0, 1.0, 0.94, cx + 14.0, mid_y, true, true);
+        cx += 28.0;
 
-        // Live brush size preview dot + px value
+        // Live brush size value
         char sz_txt[16];
         snprintf(sz_txt, sizeof(sz_txt), "%dpx", (int)lround(st->brush_size));
-        draw_text(cr, sz_txt, SHOT_FONT, 11.5, true, 1.0, 1.0, 1.0, 0.90, cx + 22.0, mid_y, true, true);
-        cx += 44.0;
+        draw_text(cr, sz_txt, SHOT_FONT, 11.5, true, 1.0, 1.0, 1.0, 0.92, cx + 20.0, mid_y, true, true);
+        cx += 40.0;
 
         // Brush size plus (+)
-        draw_rounded_rect(cr, cx, dy + 7.0, 26.0, 28.0, 8.0);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, st->hover_draw_btn == 11 ? 0.18 : 0.08);
+        draw_rounded_rect(cr, cx, dy + 8.0, 28.0, 28.0, 14.0);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, st->hover_draw_btn == 11 ? 0.22 : 0.10);
         cairo_fill(cr);
-        draw_text(cr, "+", SHOT_FONT, 15.0, true, 1.0, 1.0, 1.0, 0.92, cx + 13.0, mid_y, true, true);
-        cx += 26.0;
+        draw_text(cr, "+", SHOT_FONT, 15.0, true, 1.0, 1.0, 1.0, 0.94, cx + 14.0, mid_y, true, true);
+        cx += 28.0;
 
         // Divider
         cx += 8.0;
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
-        cairo_rectangle(cr, cx, dy + 10.0, 1.0, dh - 20.0); cairo_fill(cr);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16);
+        cairo_rectangle(cr, cx, dy + 11.0, 1.0, dh - 22.0); cairo_fill(cr);
         cx += 9.0;
 
-        // Undo ("Назад") button
+        // Undo ("Назад") pill (concentric 14px radius)
         bool can_undo = (st->stroke_count > 0);
-        double uw = dx + dw - cx - 8.0;
-        draw_rounded_rect(cr, cx, dy + 7.0, uw, 28.0, 10.0);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, can_undo ? (st->hover_draw_btn == 12 ? 0.22 : 0.10) : 0.04);
+        double uw = 72.0;
+        draw_rounded_rect(cr, cx, dy + 8.0, uw, 28.0, 14.0);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, can_undo ? (st->hover_draw_btn == 12 ? 0.24 : 0.12) : 0.05);
         cairo_fill(cr);
-        draw_undo_icon(cr, cx + 16.0, mid_y, 14.0, 1.0, 1.0, 1.0, can_undo ? 0.95 : 0.35);
-        draw_text(cr, "Undo", SHOT_FONT, 11.5, true, 1.0, 1.0, 1.0, can_undo ? 0.95 : 0.35, cx + 44.0, mid_y, true, true);
+        draw_undo_icon(cr, cx + 18.0, mid_y, 14.0, 1.0, 1.0, 1.0, can_undo ? 0.95 : 0.35);
+        draw_text(cr, "Undo", SHOT_FONT, 11.5, true, 1.0, 1.0, 1.0, can_undo ? 0.95 : 0.35, cx + 48.0, mid_y, true, true);
     }
 
     // 3. Contextual Action Pill
@@ -2318,11 +2617,7 @@ static void on_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height, gp
         double cy = clamp_double(ref_bot, 12.0, height - ch - 12.0);
         st->ctx_x = cx; st->ctx_y = cy; st->ctx_w = cw; st->ctx_h = ch;
 
-        draw_drop_shadow(cr, cx, cy, cw, ch, 18.0, 12.0, 0.42);
-        draw_rounded_rect(cr, cx, cy, cw, ch, 18.0);
-        cairo_set_source_rgba(cr, 0.10, 0.11, 0.15, 0.95);
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.20); cairo_set_line_width(cr, 1.0); cairo_stroke(cr);
+        draw_liquid_glass_pill(cr, st, cx, cy, cw, ch, 18.0);
 
         double bx_cur = cx + 6.0, by_btn = cy + 4.0, bh_btn = 28.0;
         if (!has_ocr_text) {
@@ -3195,6 +3490,7 @@ int main(int argc, char **argv) {
     st.brush_size = 5.0;
     st.brush_color_idx = 0;
     langs_load_prefs(&st);
+    load_aurade_glass_prefs(&st);
     pthread_mutex_init(&st.ocr_lock, NULL);
 
     // Freeze desktop BEFORE mapping the overlay window via raw PPM pipe (both without and with cursor).

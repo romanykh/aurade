@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/wait.h>
 #include <sys/stat.h>
 #include <math.h>
 #include <ctype.h>
@@ -389,10 +390,15 @@ bool app_launch_command(const char *command) {
     pid_t pid = fork();
     if (pid < 0) return false;
     if (pid == 0) {
-        app_prepare_child(NULL);
-        execl("/bin/sh", "sh", "-c", command, (char *)NULL);
-        _exit(127);
+        pid_t gpid = fork();
+        if (gpid == 0) {
+            app_prepare_child(NULL);
+            execl("/bin/sh", "sh", "-c", command, (char *)NULL);
+            _exit(127);
+        }
+        _exit(gpid < 0 ? 1 : 0);
     }
+    waitpid(pid, NULL, 0);
     return true;
 }
 
@@ -402,10 +408,15 @@ bool app_launch_argv_in_dir(const char *const argv[], const char *cwd) {
     pid_t pid = fork();
     if (pid < 0) return false;
     if (pid == 0) {
-        app_prepare_child(cwd);
-        execvp(argv[0], (char *const *)argv);
-        _exit(127);
+        pid_t gpid = fork();
+        if (gpid == 0) {
+            app_prepare_child(cwd);
+            execvp(argv[0], (char *const *)argv);
+            _exit(127);
+        }
+        _exit(gpid < 0 ? 1 : 0);
     }
+    waitpid(pid, NULL, 0);
     return true;
 }
 

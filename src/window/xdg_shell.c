@@ -595,42 +595,27 @@ static bool view_overlaps_other_window(aurade_view_t *view) {
     return false;
 }
 
-static void read_settings_panel_rects(int win_w, int win_h,
-                                      int *sx0, int *sy0, int *sw0, int *sh0,
-                                      int *cx0, int *cy0, int *cw0, int *ch0) {
-    static struct timespec cached_mtime = {0, 0};
-    static bool cached_valid = false;
-    static int cached_a[8] = {0};
+static void read_dual_panel_rects(const char *rect_path, int win_w, int win_h,
+                                  int *sx0, int *sy0, int *sw0, int *sh0,
+                                  int *cx0, int *cy0, int *cw0, int *ch0) {
+    *sx0 = 12; *sy0 = 52; *sw0 = 218; *sh0 = win_h - 64;
+    *cx0 = 242; *cy0 = 52; *cw0 = win_w - 254; *ch0 = win_h - 64;
 
-    *sx0 = 12; *sy0 = 52; *sw0 = 157; *sh0 = win_h - 64;
-    *cx0 = 181; *cy0 = 52; *cw0 = win_w - 193; *ch0 = win_h - 64;
-
-    struct stat st;
-    if (stat("/tmp/aurade-settings-panels.rect", &st) == 0) {
-        if (!cached_valid || st.st_mtim.tv_sec != cached_mtime.tv_sec ||
-            st.st_mtim.tv_nsec != cached_mtime.tv_nsec) {
-            FILE *fp = fopen("/tmp/aurade-settings-panels.rect", "r");
-            if (fp) {
-                int a[8];
-                if (fscanf(fp, "%d %d %d %d %d %d %d %d",
-                           &a[0], &a[1], &a[2], &a[3],
-                           &a[4], &a[5], &a[6], &a[7]) == 8 &&
-                    a[2] > 20 && a[3] > 20 && a[6] > 20 && a[7] > 20) {
-                    memcpy(cached_a, a, sizeof(cached_a));
-                    cached_valid = true;
-                    cached_mtime = st.st_mtim;
-                }
-                fclose(fp);
-            }
-        }
-        if (cached_valid) {
-            *sx0 = cached_a[0]; *sy0 = cached_a[1]; *sw0 = cached_a[2]; *sh0 = cached_a[3];
-            *cx0 = cached_a[4]; *cy0 = cached_a[5]; *cw0 = cached_a[6]; *ch0 = cached_a[7];
+    FILE *fp = fopen(rect_path, "r");
+    if (fp) {
+        int a[8];
+        if (fscanf(fp, "%d %d %d %d %d %d %d %d",
+                   &a[0], &a[1], &a[2], &a[3],
+                   &a[4], &a[5], &a[6], &a[7]) == 8 &&
+            a[2] > 20 && a[3] > 20 && a[6] > 20 && a[7] > 20) {
+            *sx0 = a[0]; *sy0 = a[1]; *sw0 = a[2]; *sh0 = a[3];
+            *cx0 = a[4]; *cy0 = a[5]; *cw0 = a[6]; *ch0 = a[7];
             if (*sx0 + *sw0 > win_w - 12) *sw0 = win_w - 12 - *sx0;
             if (*sy0 + *sh0 > win_h - 12) *sh0 = win_h - 12 - *sy0;
             if (*cx0 + *cw0 > win_w - 12) *cw0 = win_w - 12 - *cx0;
             if (*cy0 + *ch0 > win_h - 12) *ch0 = win_h - 12 - *cy0;
         }
+        fclose(fp);
     }
 }
 
@@ -662,7 +647,8 @@ void view_update_blur(aurade_view_t *view) {
     );
 
     const char *app_id = view_get_app_id(view);
-    bool is_settings_app = (app_id && (strcasestr(app_id, "settings") != NULL || strcasestr(app_id, "aurade-settings") != NULL));
+    bool is_connect_app = (app_id && (strcasestr(app_id, "auraconnect") != NULL || strcasestr(app_id, "aura-connect") != NULL || strcasestr(app_id, "aura_connect") != NULL));
+    bool is_settings_app = (app_id && (strcasestr(app_id, "settings") != NULL || strcasestr(app_id, "aurade-settings") != NULL)) || is_connect_app;
     bool is_settings = is_settings_app && (!view->xdg_toplevel || !view->xdg_toplevel->parent);
     glass_element_t gw = server->config.glass_windows;
     bool enabled = (gw.blur > 0.01 || gw.liquid_glass || is_settings) &&
@@ -692,9 +678,10 @@ void view_update_blur(aurade_view_t *view) {
         bool lg = use_fast_cached_blur ? false : (gw.liquid_glass || server->config.liquid_glass);
         float str = use_fast_cached_blur ? 1.0f : ((gw.blur > 0.01) ? (float)gw.blur : 1.0f);
         int sx0, sy0, sw0, sh0, cx0, cy0, cw0, ch0;
-        read_settings_panel_rects(view->width, view->height,
-                                  &sx0, &sy0, &sw0, &sh0,
-                                  &cx0, &cy0, &cw0, &ch0);
+        read_dual_panel_rects(is_connect_app ? "/tmp/aurade-connect-panels.rect" : "/tmp/aurade-settings-panels.rect",
+                              view->width, view->height,
+                              &sx0, &sy0, &sw0, &sh0,
+                              &cx0, &cy0, &cw0, &ch0);
         int rad = (int)round(16.0 * sx);
         view_set_panel_blur(&view->settings_sidebar_blur, view->scene_tree, view->content_tree,
                             (int)round(sx0 * sx), (int)round(sy0 * sx),
