@@ -63,6 +63,9 @@ typedef struct {
 
     /* Input */
     GtkWidget *sw_mouse;
+    GtkWidget *sw_crossmouse;
+    GtkWidget *dd_portal_edge;
+    GtkWidget *scale_portal_resistance;
     GtkWidget *sw_invert_scroll;
     GtkWidget *scale_speed;
     bool updating_controls;
@@ -174,6 +177,19 @@ static void send_config_update(void) {
         json_object_new_boolean(gtk_switch_get_active(GTK_SWITCH(g_ui.sw_enabled))));
     json_object_object_add(o, "mouse_enabled",
         json_object_new_boolean(gtk_switch_get_active(GTK_SWITCH(g_ui.sw_mouse))));
+    if (g_ui.sw_crossmouse) {
+        json_object_object_add(o, "crossmouse_enabled",
+            json_object_new_boolean(gtk_switch_get_active(GTK_SWITCH(g_ui.sw_crossmouse))));
+    }
+    if (g_ui.dd_portal_edge) {
+        guint sel = gtk_drop_down_get_selected(GTK_DROP_DOWN(g_ui.dd_portal_edge));
+        json_object_object_add(o, "portal_edge",
+            json_object_new_string(sel == 1 ? "left" : "right"));
+    }
+    if (g_ui.scale_portal_resistance) {
+        json_object_object_add(o, "portal_resistance",
+            json_object_new_int((int)gtk_range_get_value(GTK_RANGE(g_ui.scale_portal_resistance))));
+    }
     json_object_object_add(o, "invert_scroll",
         json_object_new_boolean(gtk_switch_get_active(GTK_SWITCH(g_ui.sw_invert_scroll))));
     json_object_object_add(o, "pointer_speed",
@@ -1008,6 +1024,11 @@ static void on_switch_changed(GtkSwitch *sw, GParamSpec *pspec, gpointer data) {
     send_config_update();
 }
 
+static void on_portal_edge_changed(GObject *obj, GParamSpec *pspec, gpointer data) {
+    (void)obj; (void)pspec; (void)data;
+    send_config_update();
+}
+
 static void on_speed_changed(GtkRange *range, gpointer data) {
     (void)range; (void)data;
     send_config_update();
@@ -1062,6 +1083,15 @@ static gboolean refresh_state_cb(gpointer data) {
             gtk_switch_set_active(GTK_SWITCH(g_ui.sw_enabled), json_object_get_boolean(cv));
         if (json_object_object_get_ex(cfg, "mouse_enabled", &cv))
             gtk_switch_set_active(GTK_SWITCH(g_ui.sw_mouse), json_object_get_boolean(cv));
+        if (g_ui.sw_crossmouse && json_object_object_get_ex(cfg, "crossmouse_enabled", &cv))
+            gtk_switch_set_active(GTK_SWITCH(g_ui.sw_crossmouse), json_object_get_boolean(cv));
+        if (g_ui.dd_portal_edge && json_object_object_get_ex(cfg, "portal_edge", &cv) && json_object_get_string(cv)) {
+            gtk_drop_down_set_selected(GTK_DROP_DOWN(g_ui.dd_portal_edge),
+                strcmp(json_object_get_string(cv), "left") == 0 ? 1 : 0);
+        }
+        if (g_ui.scale_portal_resistance && json_object_object_get_ex(cfg, "portal_resistance", &cv)) {
+            gtk_range_set_value(GTK_RANGE(g_ui.scale_portal_resistance), (double)json_object_get_int(cv));
+        }
         if (json_object_object_get_ex(cfg, "invert_scroll", &cv))
             gtk_switch_set_active(GTK_SWITCH(g_ui.sw_invert_scroll), json_object_get_boolean(cv));
         if (json_object_object_get_ex(cfg, "pointer_speed", &cv))
@@ -1613,6 +1643,41 @@ static void on_activate(GtkApplication *app, gpointer user_data) {
                           "Pointer Speed", "Sensitivity multiplier for remote trackpad",
                           g_ui.scale_speed, NULL, NULL));
     gtk_box_append(GTK_BOX(in_page), in_card);
+
+    gtk_box_append(GTK_BOX(in_page), make_section_label("CROSS MOUSE (UNIVERSAL CONTROL)"));
+    GtkWidget *cm_card = make_card();
+
+    g_ui.sw_crossmouse = gtk_switch_new();
+    g_signal_connect(g_ui.sw_crossmouse, "notify::active", G_CALLBACK(on_switch_changed), NULL);
+    gtk_box_append(GTK_BOX(cm_card),
+        make_settings_row("phone-symbolic", "badge-overview",
+                          "Enable Cross Mouse",
+                          "Push cursor past your screen edge to control your phone • RMB = Back • MMB = Home • F12 / Super+Esc = return",
+                          g_ui.sw_crossmouse, NULL, NULL));
+    gtk_box_append(GTK_BOX(cm_card), make_sep());
+
+    const char *edges[] = { "Right Edge", "Left Edge", NULL };
+    g_ui.dd_portal_edge = gtk_drop_down_new_from_strings(edges);
+    g_signal_connect(g_ui.dd_portal_edge, "notify::selected", G_CALLBACK(on_portal_edge_changed), NULL);
+    gtk_box_append(GTK_BOX(cm_card),
+        make_settings_row("view-paged-symbolic", "badge-green",
+                          "Phone Position (Portal Edge)", "Which screen edge bridges your cursor to the smartphone",
+                          g_ui.dd_portal_edge, NULL, NULL));
+    gtk_box_append(GTK_BOX(cm_card), make_sep());
+
+    g_ui.scale_portal_resistance = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0.0, 400.0, 10.0);
+    gtk_range_set_value(GTK_RANGE(g_ui.scale_portal_resistance), 90.0);
+    gtk_widget_set_size_request(g_ui.scale_portal_resistance, 190, -1);
+    gtk_scale_set_draw_value(GTK_SCALE(g_ui.scale_portal_resistance), TRUE);
+    gtk_scale_set_value_pos(GTK_SCALE(g_ui.scale_portal_resistance), GTK_POS_RIGHT);
+    gtk_scale_set_digits(GTK_SCALE(g_ui.scale_portal_resistance), 0);
+    g_signal_connect(g_ui.scale_portal_resistance, "value-changed", G_CALLBACK(on_speed_changed), NULL);
+    gtk_box_append(GTK_BOX(cm_card),
+        make_settings_row("input-mouse-symbolic", "badge-orange",
+                          "Edge Push Resistance", "How hard to push against the screen edge before jumping (0 = instant)",
+                          g_ui.scale_portal_resistance, NULL, NULL));
+    gtk_box_append(GTK_BOX(in_page), cm_card);
+
     gtk_stack_add_named(GTK_STACK(g_ui.stack), wrap_scroll(in_page), "input");
 
     /* 5. Commands Page */

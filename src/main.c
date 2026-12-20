@@ -39,6 +39,10 @@
 #include <math.h>
 #include <sys/stat.h>
 #include <sys/inotify.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <stdarg.h>
 #include <limits.h>
 #include <signal.h>
 #if defined(__GLIBC__)
@@ -635,6 +639,11 @@ void server_check_apps_changed(aurade_server_t *server) {
     if (stamp != server->apps_dir_stamp) {
         apps_reload_timer_cb(server);
     }
+}
+
+void server_reload_apps(aurade_server_t *server) {
+    if (!server) return;
+    apps_reload_timer_cb(server);
 }
 
 static int apps_inotify_handler(int fd, uint32_t mask, void *data) {
@@ -1502,12 +1511,174 @@ static void drag_icons_update_position(aurade_server_t *server) {
     }
 }
 
+#define CM_IPC_PORT 54720
+#define CM_EDGE_PUSH_PX 24.0
+#define CM_PHONE_VIRT_W 420.0
+#define CM_PHONE_VIRT_H 900.0
+
+static uint64_t cm_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000LL);
+}
+
+static void cm_send(aurade_server_t *server, const char *fmt, ...) {
+    if (!server) return;
+    if (!server->cm_ipc_init) {
+        server->cm_ipc_init = true;
+        server->cm_ipc_fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    }
+    if (server->cm_ipc_fd < 0) return;
+
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    if (n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(CM_IPC_PORT);
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    ssize_t w = sendto(server->cm_ipc_fd, buf, (size_t)n, MSG_DONTWAIT | MSG_NOSIGNAL,
+                       (struct sockaddr *)&addr, sizeof(addr));
+    (void)w;
+}
+
+static void cm_poll_state(aurade_server_t *server, bool force) {
+    if (!server) return;
+    uint64_t now = cm_now_ms();
+    if (!force && now - server->cm_last_poll_ms < 600ULL) return;
+    server->cm_last_poll_ms = now;
+
+    char path[256];
+    snprintf(path, sizeof(path), "/tmp/aurade-connect-%d/state.json", (int)getuid());
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        server->cm_phone_connected = false;
+        return;
+    }
+    if (!force &&
+        st.st_mtim.tv_sec == server->cm_state_mtim.tv_sec &&
+        st.st_mtim.tv_nsec == server->cm_state_mtim.tv_nsec) {
+        return;
+    }
+    server->cm_state_mtim = st.st_mtim;
+
+    struct json_object *root = json_object_from_file(path);
+    if (!root) return;
+
+    bool en = true;
+    int edge = 0;
+    double res = 90.0;
+    struct json_object *cfg = NULL;
+    if (json_object_object_get_ex(root, "config", &cfg)) {
+        struct json_object *v = NULL;
+        if (json_object_object_get_ex(cfg, "crossmouse_enabled", &v)) en = json_object_get_boolean(v);
+        if (json_object_object_get_ex(cfg, "enabled", &v) && !json_object_get_boolean(v)) en = false;
+        if (json_object_object_get_ex(cfg, "portal_edge", &v) && json_object_get_string(v)) {
+            if (strcmp(json_object_get_string(v), "left") == 0) edge = 1;
+        }
+        if (json_object_object_get_ex(cfg, "portal_resistance", &v)) {
+            res = json_object_get_double(v);
+            if (res < 0.0) res = 0.0;
+            if (res > 400.0) res = 400.0;
+        }
+    }
+
+    bool any_conn = false;
+    struct json_object *devs = NULL;
+    if (json_object_object_get_ex(root, "devices", &devs) && json_object_is_type(devs, json_type_array)) {
+        int n = (int)json_object_array_length(devs);
+        for (int i = 0; i < n; i++) {
+            struct json_object *d = json_object_array_get_idx(devs, i);
+            struct json_object *dv = NULL;
+            if (json_object_object_get_ex(d, "connected", &dv) && json_object_get_boolean(dv)) {
+                any_conn = true;
+                break;
+            }
+        }
+    }
+
+    server->cm_enabled = en;
+    server->cm_edge = edge;
+    server->cm_edge_resistance = res;
+    server->cm_phone_connected = any_conn;
+    json_object_put(root);
+}
+
+static void cm_enter(aurade_server_t *server, double ly) {
+    double sh = server->screen_height > 0 ? (double)server->screen_height : 1080.0;
+    double yn = ly / sh;
+    if (yn < 0.02) yn = 0.02;
+    if (yn > 0.98) yn = 0.98;
+
+    server->cm_active = true;
+    server->cm_edge_accum = 0.0;
+    server->cm_phone_x = (server->cm_edge == 0) ? 0.02 : 0.98;
+    server->cm_phone_y = yn;
+    server->cm_last_move_ms = cm_now_ms();
+
+    wlr_seat_pointer_clear_focus(server->seat);
+    wlr_cursor_unset_image(server->cursor);
+    cm_send(server, "E %.4f %.4f", server->cm_phone_x, server->cm_phone_y);
+}
+
+static void cm_leave(aurade_server_t *server) {
+    if (!server || !server->cm_active) return;
+    double sw = server->screen_width > 0 ? (double)server->screen_width : 1920.0;
+    double sh = server->screen_height > 0 ? (double)server->screen_height : 1080.0;
+    double ret_x = (server->cm_edge == 0) ? (sw - 6.0) : 6.0;
+    double ret_y = server->cm_phone_y * sh;
+    if (ret_y < 4.0) ret_y = 4.0;
+    if (ret_y > sh - 4.0) ret_y = sh - 4.0;
+
+    server->cm_active = false;
+    server->cm_edge_accum = 0.0;
+    cm_send(server, "L");
+    wlr_cursor_warp(server->cursor, NULL, ret_x, ret_y);
+    wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
+}
+
 static void cursor_motion(struct wl_listener *listener, void *data) {
     aurade_server_t *server = wl_container_of(listener, server, cursor_motion);
     struct wlr_pointer_motion_event *event = data;
     server_note_activity(server);
 
     if (server->gesture_in_progress) {
+        return;
+    }
+
+    // Aura Connect Cross Mouse active: route all pointer motion to phone screen
+    if (server->cm_active) {
+        cm_poll_state(server, false);
+        if (!server->cm_enabled || !server->cm_phone_connected ||
+            (server->lockscreen && lockscreen_is_active(server->lockscreen))) {
+            cm_leave(server);
+            return;
+        }
+        server->cm_phone_x += event->delta_x / CM_PHONE_VIRT_W;
+        server->cm_phone_y += event->delta_y / CM_PHONE_VIRT_H;
+
+        if ((server->cm_edge == 0 && server->cm_phone_x < -0.025) ||
+            (server->cm_edge == 1 && server->cm_phone_x > 1.025)) {
+            cm_leave(server);
+            return;
+        }
+
+        if (server->cm_phone_x < 0.0) server->cm_phone_x = 0.0;
+        if (server->cm_phone_x > 1.0) server->cm_phone_x = 1.0;
+        if (server->cm_phone_y < 0.0) server->cm_phone_y = 0.0;
+        if (server->cm_phone_y > 1.0) server->cm_phone_y = 1.0;
+
+        uint64_t now = cm_now_ms();
+        if (now - server->cm_last_move_ms >= 14ULL) {
+            server->cm_last_move_ms = now;
+            cm_send(server, "M %.4f %.4f", server->cm_phone_x, server->cm_phone_y);
+        }
         return;
     }
 
@@ -1577,6 +1748,39 @@ static void cursor_motion(struct wl_listener *listener, void *data) {
 
     double lx = server->cursor->x;
     double ly = server->cursor->y;
+
+    // Cross Mouse edge trigger (push cursor against configured screen edge to jump to phone)
+    if (!server->active_constraint &&
+        server->cursor_mode == CURSOR_PASSTHROUGH &&
+        !(server->lockscreen && lockscreen_is_active(server->lockscreen)) &&
+        !(server->screenshot && screenshot_is_active(server->screenshot))) {
+        double sw = server->screen_width > 0 ? (double)server->screen_width : 1920.0;
+        bool at_right = (lx >= sw - 2.0 && event->delta_x > 0.0);
+        bool at_left = (lx <= 2.0 && event->delta_x < 0.0);
+        if (at_right || at_left) {
+            cm_poll_state(server, false);
+            bool matches_edge = (server->cm_edge == 0 && at_right) || (server->cm_edge == 1 && at_left);
+            if (server->cm_enabled && server->cm_phone_connected && matches_edge) {
+                uint64_t now_push = cm_now_ms();
+                if (now_push - server->cm_last_push_ms > 350ULL) {
+                    server->cm_edge_accum = 0.0;
+                }
+                server->cm_last_push_ms = now_push;
+                server->cm_edge_accum += fabs(event->delta_x);
+                double thresh = server->cm_edge_resistance;
+                if (server->cm_edge_accum >= thresh) {
+                    cm_enter(server, ly);
+                    return;
+                }
+            } else {
+                server->cm_edge_accum = 0.0;
+            }
+        } else {
+            server->cm_edge_accum = 0.0;
+        }
+    } else {
+        server->cm_edge_accum = 0.0;
+    }
 
     if (server->lockscreen && lockscreen_is_active(server->lockscreen)) {
         lockscreen_handle_pointer_motion(server->lockscreen, lx, ly);
@@ -2174,6 +2378,18 @@ static void cursor_button(struct wl_listener *listener, void *data) {
     bool pressed = event->state == WL_POINTER_BUTTON_STATE_PRESSED;
     bool left = event->button == BTN_LEFT;
     uint32_t button_bit = pointer_button_bit(event->button);
+
+    if (server->cm_active) {
+        int btn = -1;
+        if (event->button == BTN_LEFT) btn = 0;
+        else if (event->button == BTN_RIGHT) btn = 1;
+        else if (event->button == BTN_MIDDLE) btn = 2;
+        if (btn >= 0) {
+            cm_send(server, "B %d %d %.4f %.4f", btn, pressed ? 1 : 0,
+                    server->cm_phone_x, server->cm_phone_y);
+        }
+        return;
+    }
 
     if (server->lockscreen && lockscreen_is_active(server->lockscreen)) {
         lockscreen_handle_button(server->lockscreen, lx, ly, event->button, pressed);
@@ -2818,6 +3034,14 @@ static void cursor_axis(struct wl_listener *listener, void *data) {
         delta_discrete = -delta_discrete;
     }
 
+    if (server->cm_active) {
+        double dx = (event->orientation == WL_POINTER_AXIS_HORIZONTAL_SCROLL) ? delta : 0.0;
+        double dy = (event->orientation == WL_POINTER_AXIS_VERTICAL_SCROLL) ? delta : 0.0;
+        cm_send(server, "S %.2f %.2f %.4f %.4f", dx, dy,
+                server->cm_phone_x, server->cm_phone_y);
+        return;
+    }
+
     if (server->screenshot && screenshot_is_active(server->screenshot)) {
         if (event->orientation == WL_POINTER_AXIS_VERTICAL_SCROLL) {
             screenshot_handle_axis(server->screenshot, server->cursor->x, server->cursor->y, delta);
@@ -3454,6 +3678,7 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
                                             XKB_STATE_MODS_EFFECTIVE) > 0;
 
     if (server->lockscreen && lockscreen_is_active(server->lockscreen)) {
+        if (server->cm_active) cm_leave(server);
         if (super && (syms[0] == XKB_KEY_space || (n_base_syms > 0 && base_syms[0] == XKB_KEY_space)) && pressed) {
             keyboard_cycle_layout(server, keyboard);
             server->lockscreen->needs_render = true;
@@ -3465,6 +3690,31 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
             if (pressed && syms[0] != XKB_KEY_Escape &&
                 syms[0] != XKB_KEY_Return && syms[0] != XKB_KEY_KP_Enter) {
                 de_key_repeat_start(server, keyboard, keycode);
+            }
+        }
+        return;
+    }
+
+    if (server->cm_active) {
+        if (pressed) {
+            xkb_keysym_t sym = nsyms > 0 ? syms[0] : XKB_KEY_NoSymbol;
+            if ((super && sym == XKB_KEY_Escape) || sym == XKB_KEY_F12) {
+                cm_leave(server);
+                return;
+            }
+            if (sym == XKB_KEY_Escape) { cm_send(server, "K back"); return; }
+            if (sym == XKB_KEY_BackSpace) { cm_send(server, "K backspace"); return; }
+            if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) { cm_send(server, "K enter"); return; }
+            if (super && (latin_sym == XKB_KEY_h || latin_sym == XKB_KEY_H)) { cm_send(server, "K home"); return; }
+            if (super && (latin_sym == XKB_KEY_r || latin_sym == XKB_KEY_R)) { cm_send(server, "K recents"); return; }
+            if (!super && !ctrl && !alt) {
+                char u8[32] = {0};
+                int ul = xkb_state_key_get_utf8(keyboard->xkb_state, keycode, u8, sizeof(u8) - 1);
+                if (ul > 0 && (unsigned char)u8[0] >= 0x20 && (unsigned char)u8[0] != 0x7f) {
+                    u8[ul] = '\0';
+                    cm_send(server, "T %s", u8);
+                    return;
+                }
             }
         }
         return;

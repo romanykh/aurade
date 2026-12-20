@@ -165,6 +165,7 @@ typedef struct {
     bool mouse_enabled;
     bool crossmouse_enabled;
     char portal_edge[16];
+    int portal_resistance;
     double pointer_speed;
     bool invert_scroll;
     bool auto_accept_files;
@@ -235,6 +236,11 @@ typedef struct {
     int64_t pm_position_ms;
     double pm_updated_ts;
     long long pm_art_seq;
+
+    /* Cross Mouse live state */
+    bool cm_cursor_on_phone;
+    double cm_phone_x;
+    double cm_phone_y;
 } daemon_state_t;
 
 static daemon_state_t g_daemon;
@@ -661,6 +667,7 @@ static void save_config_locked(void) {
     json_object_object_add(root, "mouse_enabled", json_object_new_boolean(g_daemon.mouse_enabled));
     json_object_object_add(root, "crossmouse_enabled", json_object_new_boolean(g_daemon.crossmouse_enabled));
     json_object_object_add(root, "portal_edge", json_object_new_string(g_daemon.portal_edge));
+    json_object_object_add(root, "portal_resistance", json_object_new_int(g_daemon.portal_resistance));
     json_object_object_add(root, "pointer_speed", json_object_new_double(g_daemon.pointer_speed));
     json_object_object_add(root, "invert_scroll", json_object_new_boolean(g_daemon.invert_scroll));
     json_object_object_add(root, "auto_accept_files", json_object_new_boolean(g_daemon.auto_accept_files));
@@ -695,6 +702,12 @@ static void load_config(void) {
         const char *e = json_object_get_string(v);
         if (e && (strcmp(e, "left") == 0 || strcmp(e, "right") == 0))
             snprintf(g_daemon.portal_edge, sizeof(g_daemon.portal_edge), "%s", e);
+    }
+    if (json_object_object_get_ex(root, "portal_resistance", &v)) {
+        int r = json_object_get_int(v);
+        if (r < 0) r = 0;
+        if (r > 400) r = 400;
+        g_daemon.portal_resistance = r;
     }
     if (json_object_object_get_ex(root, "pointer_speed", &v)) g_daemon.pointer_speed = json_object_get_double(v);
     if (json_object_object_get_ex(root, "invert_scroll", &v)) g_daemon.invert_scroll = json_object_get_boolean(v);
@@ -776,6 +789,7 @@ static struct json_object *build_public_state_json(void) {
     json_object_object_add(cfg, "mouse_enabled", json_object_new_boolean(g_daemon.mouse_enabled));
     json_object_object_add(cfg, "crossmouse_enabled", json_object_new_boolean(g_daemon.crossmouse_enabled));
     json_object_object_add(cfg, "portal_edge", json_object_new_string(g_daemon.portal_edge));
+    json_object_object_add(cfg, "portal_resistance", json_object_new_int(g_daemon.portal_resistance));
     json_object_object_add(cfg, "pointer_speed", json_object_new_double(g_daemon.pointer_speed));
     json_object_object_add(cfg, "invert_scroll", json_object_new_boolean(g_daemon.invert_scroll));
     json_object_object_add(cfg, "auto_accept_files", json_object_new_boolean(g_daemon.auto_accept_files));
@@ -784,11 +798,11 @@ static struct json_object *build_public_state_json(void) {
     json_object_object_add(root, "config", cfg);
 
     struct json_object *cm = json_object_new_object();
-    json_object_object_add(cm, "cursor_on_phone", json_object_new_boolean(false));
+    json_object_object_add(cm, "cursor_on_phone", json_object_new_boolean(g_daemon.cm_cursor_on_phone));
     json_object_object_add(cm, "pc_x", json_object_new_double(0.5));
     json_object_object_add(cm, "pc_y", json_object_new_double(0.5));
-    json_object_object_add(cm, "phone_x", json_object_new_double(0.5));
-    json_object_object_add(cm, "phone_y", json_object_new_double(0.5));
+    json_object_object_add(cm, "phone_x", json_object_new_double(g_daemon.cm_phone_x));
+    json_object_object_add(cm, "phone_y", json_object_new_double(g_daemon.cm_phone_y));
     json_object_object_add(cm, "portal_edge", json_object_new_string(g_daemon.portal_edge));
     json_object_object_add(root, "crossmouse", cm);
 
@@ -3262,6 +3276,19 @@ static void *http_client_thread(void *arg) {
                 if (json_object_object_get_ex(req, "device_name", &v))
                     snprintf(g_daemon.device_name, sizeof(g_daemon.device_name), "%s", json_object_get_string(v));
                 if (json_object_object_get_ex(req, "mouse_enabled", &v)) g_daemon.mouse_enabled = json_object_get_boolean(v);
+                if (json_object_object_get_ex(req, "crossmouse_enabled", &v)) g_daemon.crossmouse_enabled = json_object_get_boolean(v);
+                if (json_object_object_get_ex(req, "portal_edge", &v) && json_object_get_string(v)) {
+                    const char *pe = json_object_get_string(v);
+                    if (strcmp(pe, "left") == 0 || strcmp(pe, "right") == 0) {
+                        snprintf(g_daemon.portal_edge, sizeof(g_daemon.portal_edge), "%s", pe);
+                    }
+                }
+                if (json_object_object_get_ex(req, "portal_resistance", &v)) {
+                    int r = json_object_get_int(v);
+                    if (r < 0) r = 0;
+                    if (r > 400) r = 400;
+                    g_daemon.portal_resistance = r;
+                }
                 if (json_object_object_get_ex(req, "pointer_speed", &v)) g_daemon.pointer_speed = json_object_get_double(v);
                 if (json_object_object_get_ex(req, "invert_scroll", &v)) g_daemon.invert_scroll = json_object_get_boolean(v);
                 if (json_object_object_get_ex(req, "auto_accept_files", &v)) g_daemon.auto_accept_files = json_object_get_boolean(v);
@@ -3464,6 +3491,118 @@ static void *usb_adb_watcher_thread(void *arg) {
     return NULL;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Cross Mouse Local UDP Loopback Relay (127.0.0.1:54720)                    */
+/* ------------------------------------------------------------------------- */
+
+#define CM_IPC_PORT 54720
+
+static void *crossmouse_ipc_thread(void *arg) {
+    (void)arg;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return NULL;
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(CM_IPC_PORT);
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return NULL;
+    }
+
+    char buf[512];
+    while (g_daemon.running) {
+        ssize_t n = recv(fd, buf, sizeof(buf) - 1, 0);
+        if (n <= 0) continue;
+        buf[n] = '\0';
+
+        char cmd = buf[0];
+        struct json_object *msg = NULL;
+
+        if (cmd == 'E') {
+            double x = 0.02, y = 0.5;
+            sscanf(buf + 1, "%lf %lf", &x, &y);
+            pthread_mutex_lock(&g_daemon.lock);
+            g_daemon.cm_cursor_on_phone = true;
+            g_daemon.cm_phone_x = x;
+            g_daemon.cm_phone_y = y;
+            pthread_mutex_unlock(&g_daemon.lock);
+            msg = json_object_new_object();
+            json_object_object_add(msg, "type", json_object_new_string("cm_enter"));
+            json_object_object_add(msg, "x", json_object_new_double(x));
+            json_object_object_add(msg, "y", json_object_new_double(y));
+            broadcast_to_connected(msg);
+            json_object_put(msg);
+            write_state_file();
+        } else if (cmd == 'M') {
+            double x = 0.5, y = 0.5;
+            sscanf(buf + 1, "%lf %lf", &x, &y);
+            pthread_mutex_lock(&g_daemon.lock);
+            g_daemon.cm_phone_x = x;
+            g_daemon.cm_phone_y = y;
+            pthread_mutex_unlock(&g_daemon.lock);
+            msg = json_object_new_object();
+            json_object_object_add(msg, "type", json_object_new_string("cm_move"));
+            json_object_object_add(msg, "x", json_object_new_double(x));
+            json_object_object_add(msg, "y", json_object_new_double(y));
+            broadcast_to_connected(msg);
+            json_object_put(msg);
+        } else if (cmd == 'L') {
+            pthread_mutex_lock(&g_daemon.lock);
+            g_daemon.cm_cursor_on_phone = false;
+            pthread_mutex_unlock(&g_daemon.lock);
+            msg = json_object_new_object();
+            json_object_object_add(msg, "type", json_object_new_string("cm_leave"));
+            broadcast_to_connected(msg);
+            json_object_put(msg);
+            write_state_file();
+        } else if (cmd == 'B') {
+            int btn = 0, down = 0;
+            double x = 0.5, y = 0.5;
+            sscanf(buf + 1, "%d %d %lf %lf", &btn, &down, &x, &y);
+            msg = json_object_new_object();
+            json_object_object_add(msg, "type", json_object_new_string("cm_button"));
+            json_object_object_add(msg, "btn", json_object_new_int(btn));
+            json_object_object_add(msg, "down", json_object_new_boolean(down != 0));
+            json_object_object_add(msg, "x", json_object_new_double(x));
+            json_object_object_add(msg, "y", json_object_new_double(y));
+            broadcast_to_connected(msg);
+            json_object_put(msg);
+        } else if (cmd == 'S') {
+            double dx = 0.0, dy = 0.0, x = 0.5, y = 0.5;
+            sscanf(buf + 1, "%lf %lf %lf %lf", &dx, &dy, &x, &y);
+            msg = json_object_new_object();
+            json_object_object_add(msg, "type", json_object_new_string("cm_scroll"));
+            json_object_object_add(msg, "dx", json_object_new_double(dx));
+            json_object_object_add(msg, "dy", json_object_new_double(dy));
+            json_object_object_add(msg, "x", json_object_new_double(x));
+            json_object_object_add(msg, "y", json_object_new_double(y));
+            broadcast_to_connected(msg);
+            json_object_put(msg);
+        } else if (cmd == 'K' && buf[1] == ' ') {
+            const char *key = buf + 2;
+            msg = json_object_new_object();
+            json_object_object_add(msg, "type", json_object_new_string("cm_key"));
+            json_object_object_add(msg, "key", json_object_new_string(key));
+            broadcast_to_connected(msg);
+            json_object_put(msg);
+        } else if (cmd == 'T' && buf[1] == ' ') {
+            const char *txt = buf + 2;
+            msg = json_object_new_object();
+            json_object_object_add(msg, "type", json_object_new_string("cm_text"));
+            json_object_object_add(msg, "text", json_object_new_string(txt));
+            broadcast_to_connected(msg);
+            json_object_put(msg);
+        }
+    }
+    close(fd);
+    return NULL;
+}
+
 int aura_daemon_main(void) {
     signal(SIGPIPE, SIG_IGN);
     signal(SIGCHLD, SIG_IGN);
@@ -3509,6 +3648,7 @@ int aura_daemon_main(void) {
     g_daemon.mouse_enabled = true;
     g_daemon.crossmouse_enabled = true;
     snprintf(g_daemon.portal_edge, sizeof(g_daemon.portal_edge), "right");
+    g_daemon.portal_resistance = 90;
     g_daemon.pointer_speed = 1.35;
     g_daemon.invert_scroll = false;
     g_daemon.auto_accept_files = true;
@@ -3532,13 +3672,14 @@ int aura_daemon_main(void) {
 
     write_state_file();
 
-    pthread_t udp_th, tcp_th, http_th, bt_th, clip_th, usb_th;
+    pthread_t udp_th, tcp_th, http_th, bt_th, clip_th, usb_th, cm_th;
     pthread_create(&udp_th, NULL, udp_server_thread, NULL);
     pthread_create(&tcp_th, NULL, tcp_server_thread, NULL);
     pthread_create(&http_th, NULL, http_server_thread, NULL);
     pthread_create(&bt_th, NULL, bluetooth_server_thread, NULL);
     pthread_create(&clip_th, NULL, clip_sync_watcher_thread, NULL);
     pthread_create(&usb_th, NULL, usb_adb_watcher_thread, NULL);
+    pthread_create(&cm_th, NULL, crossmouse_ipc_thread, NULL);
 
     while (g_daemon.running) {
         sleep(5);

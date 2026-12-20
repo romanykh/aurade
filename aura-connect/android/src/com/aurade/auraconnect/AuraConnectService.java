@@ -1459,6 +1459,67 @@ public class AuraConnectService extends Service {
                             } catch (Exception ignored) {}
                         });
                     }
+                } else if ("cm_enter".equals(type)) {
+                    final float y = (float) msg.optDouble("y", 0.5);
+                    final float x = (float) msg.optDouble("x", 0.02);
+                    try {
+                        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                        if (pm != null && !pm.isInteractive()) {
+                            @SuppressWarnings("deprecation")
+                            PowerManager.WakeLock screenWake = pm.newWakeLock(
+                                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                                            | PowerManager.ACQUIRE_CAUSES_WAKEUP
+                                            | PowerManager.ON_AFTER_RELEASE,
+                                    "AuraConnect::CrossMouseWake");
+                            screenWake.acquire(3000L);
+                        }
+                    } catch (Exception ignored) {}
+                    mainHandler.post(() -> {
+                        AuraTouchService ts = AuraTouchService.getInstance();
+                        if (ts != null) ts.showCursor(x, y);
+                    });
+                } else if ("cm_move".equals(type)) {
+                    final float x = (float) msg.optDouble("x", 0.5);
+                    final float y = (float) msg.optDouble("y", 0.5);
+                    mainHandler.post(() -> {
+                        AuraTouchService ts = AuraTouchService.getInstance();
+                        if (ts != null) ts.moveCursor(x, y);
+                    });
+                } else if ("cm_leave".equals(type)) {
+                    mainHandler.post(() -> {
+                        AuraTouchService ts = AuraTouchService.getInstance();
+                        if (ts != null) ts.hideCursor();
+                    });
+                } else if ("cm_button".equals(type)) {
+                    final int btn = msg.optInt("btn", 0);
+                    final boolean down = msg.optBoolean("down", false);
+                    final float x = (float) msg.optDouble("x", 0.5);
+                    final float y = (float) msg.optDouble("y", 0.5);
+                    mainHandler.post(() -> {
+                        AuraTouchService ts = AuraTouchService.getInstance();
+                        if (ts != null) ts.handleButton(btn, down, x, y);
+                    });
+                } else if ("cm_scroll".equals(type)) {
+                    final float dx = (float) msg.optDouble("dx", 0.0);
+                    final float dy = (float) msg.optDouble("dy", 0.0);
+                    final float x = (float) msg.optDouble("x", 0.5);
+                    final float y = (float) msg.optDouble("y", 0.5);
+                    mainHandler.post(() -> {
+                        AuraTouchService ts = AuraTouchService.getInstance();
+                        if (ts != null) ts.handleScroll(dx, dy, x, y);
+                    });
+                } else if ("cm_text".equals(type)) {
+                    final String txt = msg.optString("text", "");
+                    mainHandler.post(() -> {
+                        AuraTouchService ts = AuraTouchService.getInstance();
+                        if (ts != null) ts.handleTextInput(txt);
+                    });
+                } else if ("cm_key".equals(type)) {
+                    final String key = msg.optString("key", "");
+                    mainHandler.post(() -> {
+                        AuraTouchService ts = AuraTouchService.getInstance();
+                        if (ts != null) ts.handleSpecialKey(key);
+                    });
                 } else if ("phone_touch".equals(type)) {
                     final String kind = msg.optString("kind", "tap");
                     final float x = (float) msg.optDouble("x", 0.5);
@@ -1528,6 +1589,10 @@ public class AuraConnectService extends Service {
                 if (sockHandle == tcpSocket || sockHandle == btSocket) {
                     isConnected = false;
                     notifyConnectionState();
+                    mainHandler.post(() -> {
+                        AuraTouchService ts = AuraTouchService.getInstance();
+                        if (ts != null) ts.hideCursor();
+                    });
                 }
             }
         }

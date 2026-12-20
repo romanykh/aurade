@@ -27,7 +27,9 @@ typedef struct {
 
     // Close window animation
     bool is_closing;
+    bool close_sent;
     double close_progress;
+    double close_wait_time;
     double close_start_x, close_start_y;
     double close_start_scale;
 
@@ -112,6 +114,10 @@ typedef struct aurade_mission_control {
     double ws_slide_offset;
     double scroll_accum_x;
     uint64_t last_scroll_time_ms;
+
+    // Delayed fade-in for "No Windows Open" card after closing last window
+    double empty_delay[MAX_WORKSPACES];
+    double empty_alpha[MAX_WORKSPACES];
 } aurade_mission_control_t;
 
 aurade_mission_control_t *mission_control_create(aurade_server_t *server);

@@ -1630,7 +1630,7 @@ void launchpad_begin(aurade_launchpad_t *lp) {
     lp->file_count = 0;
     pthread_mutex_unlock(&lp->file_lock);
 
-    if (lp->server) server_check_apps_changed(lp->server);
+    if (lp->server) server_reload_apps(lp->server);
     {
         char lpath[512];
         lp_layout_path(lpath, sizeof(lpath));

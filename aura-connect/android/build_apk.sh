@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
-SDK_DIR="/tmp/android-sdk"
+SDK_DIR="${ANDROID_HOME:-/opt/android-sdk}"
 JDK_DIR="$SDK_DIR/jdk"
 BUILD_TOOLS="$SDK_DIR/build-tools/34.0.0"
 PLATFORM_JAR="$SDK_DIR/platforms/android-34/android.jar"

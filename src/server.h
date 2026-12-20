@@ -416,6 +416,22 @@ typedef struct aurade_server {
     pthread_t sleep_thread;
     bool sleep_thread_running;
     void *sleep_loop;
+
+    // Aura Connect Cross Mouse (Universal Control to phone)
+    bool cm_active;
+    bool cm_enabled;
+    bool cm_phone_connected;
+    int cm_edge; // 0 = right, 1 = left
+    double cm_phone_x;
+    double cm_phone_y;
+    double cm_edge_accum;
+    double cm_edge_resistance;
+    uint64_t cm_last_push_ms;
+    int cm_ipc_fd;
+    bool cm_ipc_init;
+    uint64_t cm_last_move_ms;
+    uint64_t cm_last_poll_ms;
+    struct timespec cm_state_mtim;
 } aurade_server_t;
 
 // View operations
@@ -461,6 +477,7 @@ void schedule_all_outputs(aurade_server_t *server);
 void server_update_blur_config(aurade_server_t *server);
 void server_close_overlay(aurade_server_t *server);
 void server_check_apps_changed(aurade_server_t *server);
+void server_reload_apps(aurade_server_t *server);
 void server_lock_screen(aurade_server_t *server);
 void server_lock_screen_immediate(aurade_server_t *server);
 void server_unlock_screen(aurade_server_t *server);

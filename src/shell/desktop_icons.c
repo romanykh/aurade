@@ -1652,11 +1652,11 @@ aurade_desktop_icons_t *desktop_icons_create(aurade_server_t *server) {
     }
 
     di->ctx_buffer = nvg_buffer_create((int)DI_MENU_W, (int)(12.0 + CTX_BG_COUNT * DI_MENU_ROW));
-    di->ctx_scene = wlr_scene_buffer_create(server->overlay_tree, NULL);
+    di->ctx_scene = wlr_scene_buffer_create(server->popup_tree, NULL);
     wlr_scene_node_set_enabled(&di->ctx_scene->node, false);
 
     di->drag_buffer = nvg_buffer_create((int)di_cell_w(di), (int)di_cell_h(di));
-    di->drag_scene = wlr_scene_buffer_create(server->drag_tree, NULL);
+    di->drag_scene = wlr_scene_buffer_create(server->popup_tree, NULL);
     wlr_scene_node_set_enabled(&di->drag_scene->node, false);
 
     di->inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);

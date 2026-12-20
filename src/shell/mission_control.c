@@ -195,10 +195,36 @@ static void mc_slot_current_rect(aurade_mission_control_t *mc, int idx, double e
     double fy = (1.0 - ep) * s->orig_y + ep * s->target_y;
 
     if (s->is_closing) {
-        double ct = mc_ease_out_cubic(fmin(1.0, s->close_progress));
-        cur_scale = s->close_start_scale * (1.0 - 0.40 * ct);
-        fx_local = s->close_start_x + (s->orig_w * (s->close_start_scale - cur_scale)) / 2.0;
-        fy = s->close_start_y + (s->orig_h * (s->close_start_scale - cur_scale)) / 2.0;
+        double p = fmin(1.0, fmax(0.0, s->close_progress));
+        double ct = p * p; /* ease-in: accelerates smoothly off-screen */
+        cur_scale = s->close_start_scale * (1.0 - 0.08 * ct);
+        double sw = (double)(mc->screen_width > 0 ? mc->screen_width : 1920);
+        double sh = (double)(mc->screen_height > 0 ? mc->screen_height : 1080);
+        double start_w = s->orig_w * s->close_start_scale;
+        double start_h = s->orig_h * s->close_start_scale;
+        double start_cx = s->close_start_x + start_w * 0.5;
+        double start_cy = s->close_start_y + start_h * 0.5;
+
+        double d_left = start_cx;
+        double d_right = sw - start_cx;
+        double d_top = start_cy;
+        double d_bottom = sh - start_cy;
+
+        double end_x = s->close_start_x;
+        double end_y = s->close_start_y;
+        double min_d = d_left;
+        int dir = 0; /* 0=left, 1=right, 2=top, 3=bottom */
+        if (d_right < min_d)  { min_d = d_right;  dir = 1; }
+        if (d_top < min_d)    { min_d = d_top;    dir = 2; }
+        if (d_bottom < min_d) { min_d = d_bottom; dir = 3; }
+
+        if (dir == 0)      end_x = -start_w - 60.0;
+        else if (dir == 1) end_x = sw + 60.0;
+        else if (dir == 2) end_y = -start_h - 60.0;
+        else               end_y = sh + 60.0;
+
+        fx_local = mc_lerp(s->close_start_x, end_x, ct);
+        fy = mc_lerp(s->close_start_y, end_y, ct);
     } else if (s->is_appearing) {
         double at = mc_ease_out_cubic(fmin(1.0, s->appear_progress));
         double target_sc = cur_scale;
@@ -478,8 +504,10 @@ void mission_control_forget_view(aurade_mission_control_t *mc, aurade_view_t *vi
         mc->drop_anim.active = false;
         mc->drop_anim.view = NULL;
     }
+    int removed_ws = -1;
     for (int i = 0; i < mc->slot_count; i++) {
         if (mc->slots[i].view != view) continue;
+        removed_ws = mc->slots[i].workspace;
         for (int j = i; j < mc->slot_count - 1; j++) {
             mc->slots[j] = mc->slots[j + 1];
         }
@@ -492,7 +520,24 @@ void mission_control_forget_view(aurade_mission_control_t *mc, aurade_view_t *vi
         }
         i--;
     }
+    if (removed_ws >= 0 && removed_ws < MAX_WORKSPACES) {
+        bool any_left = false;
+        for (int i = 0; i < mc->slot_count; i++) {
+            if (mc->slots[i].workspace == removed_ws) {
+                any_left = true;
+                break;
+            }
+        }
+        if (!any_left) {
+            mc->empty_delay[removed_ws] = 1.0;
+            mc->empty_alpha[removed_ws] = 0.0;
+        }
+    }
     mc->spaces_bar_dirty = true;
+    if (mc->active || mc->progress > 0.001) {
+        mission_control_render(mc);
+        if (mc->server) schedule_all_outputs(mc->server);
+    }
 }
 
 void mission_control_notify_view_mapped(aurade_mission_control_t *mc, aurade_view_t *view) {
@@ -602,6 +647,10 @@ void mission_control_resize(aurade_mission_control_t *mc, int width, int height)
         if (mc->nvg_buf) nvg_buffer_resize(mc->nvg_buf, width, height);
     }
     mc->spaces_bar_dirty = true;
+    if (mc->active || mc->progress > 0.001) {
+        mission_control_render(mc);
+        if (mc->server) schedule_all_outputs(mc->server);
+    }
 }
 
 bool mission_control_is_animating(const aurade_mission_control_t *mc) {
@@ -612,11 +661,18 @@ bool mission_control_is_animating(const aurade_mission_control_t *mc) {
     for (int i = 0; i < mc->slot_count; i++) {
         if (mc->slots[i].is_closing || mc->slots[i].is_relayout || mc->slots[i].is_appearing) return true;
     }
+    for (int w = 0; w < MAX_WORKSPACES; w++) {
+        if (mc->empty_delay[w] > 0.0 || mc->empty_alpha[w] < 0.999) return true;
+    }
     return false;
 }
 
 void mission_control_begin(aurade_mission_control_t *mc) {
     if (!mc || !mc->server) return;
+    for (int w = 0; w < MAX_WORKSPACES; w++) {
+        mc->empty_delay[w] = 0.0;
+        mc->empty_alpha[w] = 1.0;
+    }
     if (mc->server->notifications && notifications_nc_is_open(mc->server->notifications)) {
         notifications_nc_close(mc->server->notifications);
     }
@@ -1261,7 +1317,9 @@ bool mission_control_handle_release(aurade_mission_control_t *mc, double x, doub
             mc->slots[i].close_start_y = (double)ry_pos;
             mc->slots[i].close_start_scale = cur_scale;
             mc->slots[i].is_closing = true;
+            mc->slots[i].close_sent = false;
             mc->slots[i].close_progress = 0.0;
+            mc->slots[i].close_wait_time = 0.0;
             mc->hovered_view = NULL;
             mc->hovered_close_view = NULL;
 
@@ -1638,30 +1696,58 @@ void mission_control_tick(aurade_mission_control_t *mc, double dt) {
     for (int i = 0; i < mc->slot_count; i++) {
         mc_window_slot_t *s = &mc->slots[i];
         if (s->is_closing) {
-            s->close_progress += dt / 0.26;
-            if (s->close_progress >= 1.0) {
-                aurade_view_t *v = s->view;
-                s->is_closing = false;
-                view_set_opacity(v, 1.0f);
-                view_close(v);
-                mission_control_forget_view(mc, v);
-                i--;
-                continue;
+            if (s->close_progress < 1.0) {
+                s->close_progress += dt / 0.28;
+                if (s->close_progress >= 1.0) {
+                    s->close_progress = 1.0;
+                    if (!s->close_sent && s->view) {
+                        s->close_sent = true;
+                        view_close(s->view);
+                    }
+                }
+            } else {
+                /* Wait briefly at opacity 0 for the client to unmap cleanly;
+                 * if it refuses to close (e.g. unsaved prompt or hung app),
+                 * smoothly restore it back into the grid. */
+                s->close_wait_time += dt;
+                if (s->close_wait_time >= 0.35) {
+                    aurade_view_t *v = s->view;
+                    int ws = s->workspace;
+                    s->is_closing = false;
+                    s->close_sent = false;
+                    s->close_progress = 0.0;
+                    s->close_wait_time = 0.0;
+                    s->is_appearing = true;
+                    s->appear_progress = 0.0;
+                    if (v) view_set_opacity(v, 1.0f);
+                    mc_start_relayout_animation(mc, ws);
+                    continue;
+                }
             }
         }
         if (s->is_appearing) {
-            s->appear_progress += dt / 0.28;
+            s->appear_progress += dt / 0.32;
             if (s->appear_progress >= 1.0) {
                 s->is_appearing = false;
                 s->appear_progress = 1.0;
             }
         }
         if (s->is_relayout) {
-            s->relayout_progress += dt / 0.28;
+            s->relayout_progress += dt / 0.42;
             if (s->relayout_progress >= 1.0) {
                 s->is_relayout = false;
                 s->relayout_progress = 1.0;
             }
+        }
+    }
+
+    for (int w = 0; w < MAX_WORKSPACES; w++) {
+        if (mc->empty_delay[w] > 0.0) {
+            mc->empty_delay[w] -= dt;
+            if (mc->empty_delay[w] < 0.0) mc->empty_delay[w] = 0.0;
+        } else if (mc->empty_alpha[w] < 1.0) {
+            mc->empty_alpha[w] += dt / 0.30;
+            if (mc->empty_alpha[w] > 1.0) mc->empty_alpha[w] = 1.0;
         }
     }
 
@@ -2449,45 +2535,15 @@ void mission_control_render(aurade_mission_control_t *mc) {
                                             ? app->name : mc->slots[i].display_title;
                 if (!display_title || !*display_title) display_title = "Window";
 
-                // Frosted glass caption pill centered along the bottom edge of the card
-                float icon_sz = 20.0f;
-                float pill_h = 30.0f;
-                float pill_pad_l = 8.0f;
-                float pill_pad_r = 12.0f;
-                float icon_gap = 8.0f;
-                float text_w = nvg_text_width(vg, display_title, 12.0f, true);
-                float max_pill_w = fminf(fmaxf(cw - 12.0f, 110.0f), 260.0f);
-                float pill_w = pill_pad_l + icon_sz + icon_gap + text_w + pill_pad_r;
-                if (pill_w > max_pill_w) pill_w = max_pill_w;
-                float pill_x = cx + (cw - pill_w) * 0.5f;
-                float pill_y = cy + ch - 10.0f;
-                float pill_r = pill_h * 0.5f;
-
-                nvg_draw_drop_shadow(vg, pill_x, pill_y, pill_w, pill_h, pill_r, 10.0f, 0.34f * slot_alpha);
-                nvg_draw_glass_panel(vg, pill_x, pill_y, pill_w, pill_h, pill_r,
-                                     theme.dark ? 0.13f : 0.90f,
-                                     theme.dark ? 0.14f : 0.91f,
-                                     theme.dark ? 0.19f : 0.95f,
-                                     (is_hover ? 0.90f : 0.80f) * slot_alpha);
-
-                if (is_hover || is_focused) {
-                    nvgBeginPath(vg);
-                    nvgRoundedRect(vg, pill_x + 0.5f, pill_y + 0.5f, pill_w - 1.0f, pill_h - 1.0f, pill_r);
-                    nvgStrokeColor(vg, nvgRGBAf(ar + (1.0f - ar) * 0.25f,
-                                                ag + (1.0f - ag) * 0.25f,
-                                                ab + (1.0f - ab) * 0.25f,
-                                                (is_hover ? 0.65f : 0.40f) * slot_alpha));
-                    nvgStrokeWidth(vg, 1.1f);
-                    nvgStroke(vg);
-                } else {
-                    nvg_draw_refractive_glass_rim(vg, pill_x, pill_y, pill_w, pill_h, pill_r,
-                                                  (theme.dark ? 0.45f : 0.65f) * slot_alpha);
-                }
-
-                float icon_x = pill_x + pill_pad_l;
-                float icon_y = pill_y + (pill_h - icon_sz) * 0.5f;
+                // App icon badge centered along the bottom edge of the card
+                float icon_sz = 54.0f;
+                float icon_x = cx + (cw - icon_sz) * 0.5f;
+                float icon_y = cy + ch - icon_sz * 0.5f;
                 float icon_cx = icon_x + icon_sz * 0.5f;
                 float icon_cy = icon_y + icon_sz * 0.5f;
+
+                nvg_draw_drop_shadow(vg, icon_x, icon_y, icon_sz, icon_sz,
+                                     icon_sz * 0.24f, 12.0f, 0.42f * slot_alpha);
 
                 int icon_img = (app && app->icon_surface)
                                ? nvg_icon_image_from_aura(vg, app->icon_surface) : 0;
@@ -2512,19 +2568,9 @@ void mission_control_render(aurade_mission_control_t *mc) {
                         }
                     }
                     char init[2] = { ch_init, '\0' };
-                    nvg_draw_text(vg, init, 11.0f, true, 1.0f, 1.0f, 1.0f, 0.96f * slot_alpha,
+                    nvg_draw_text(vg, init, 22.0f, true, 1.0f, 1.0f, 1.0f, 0.96f * slot_alpha,
                                   icon_cx, icon_cy, true, true);
                 }
-
-                float text_x = icon_x + icon_sz + icon_gap;
-                float text_max_w = pill_w - (pill_pad_l + icon_sz + icon_gap + pill_pad_r);
-                float text_cy = pill_y + pill_h * 0.5f;
-                nvg_draw_text_clamped(vg, display_title, 12.0f, true,
-                                      theme.dark ? 1.0f : (float)theme.text.r,
-                                      theme.dark ? 1.0f : (float)theme.text.g,
-                                      theme.dark ? 1.0f : (float)theme.text.b,
-                                      (is_hover ? 0.98f : 0.90f) * slot_alpha,
-                                      text_x, text_cy, text_max_w);
             }
 
             int num_ws = mc->server->num_workspaces > 0 ? mc->server->num_workspaces : DEFAULT_WORKSPACES;
@@ -2553,13 +2599,17 @@ void mission_control_render(aurade_mission_control_t *mc) {
                 }
                 if (has_slots) continue;
 
+                float ea = (ws >= 0 && ws < MAX_WORKSPACES) ? (float)mc_ease_out_cubic(mc->empty_alpha[ws]) : 1.0f;
+                if (ea <= 0.005f) continue;
+                float epf = pf * ea;
+
                 float ws_cx = (float)(mc->screen_width * 0.5 +
                                       (double)(ws - mc->server->current_workspace) * mc->screen_width +
                                       mc->ws_slide_offset);
                 float card_w = 284.0f;
                 float card_h = 94.0f;
                 float card_x = ws_cx - card_w * 0.5f;
-                float card_y = (sh - card_h) * 0.5f + 24.0f;
+                float card_y = (sh - card_h) * 0.5f + 24.0f + (1.0f - ea) * 14.0f;
                 float card_r = 22.0f;
                 if (card_x + card_w < -20.0f || card_x > sw + 20.0f) continue;
 
@@ -2575,44 +2625,44 @@ void mission_control_render(aurade_mission_control_t *mc) {
                 float card_fill_alpha = can_empty_blur
                     ? (theme.dark ? 0.24f : 0.42f)
                     : 0.78f;
-                nvg_draw_drop_shadow(vg, card_x, card_y, card_w, card_h, card_r, 22.0f, 0.36f * pf);
+                nvg_draw_drop_shadow(vg, card_x, card_y, card_w, card_h, card_r, 22.0f, 0.36f * epf);
                 nvg_draw_glass_panel(vg, card_x, card_y, card_w, card_h, card_r,
                                      theme.dark ? 0.12f : 0.94f,
                                      theme.dark ? 0.13f : 0.95f,
                                      theme.dark ? 0.18f : 0.98f,
-                                     card_fill_alpha * pf);
+                                     card_fill_alpha * epf);
                 nvg_draw_refractive_glass_rim(vg, card_x, card_y, card_w, card_h, card_r,
-                                              (theme.dark ? 0.55f : 0.75f) * pf);
+                                              (theme.dark ? 0.55f : 0.75f) * epf);
 
                 // Minimalist layered windows glyph tinted with accent color
                 float gx = ws_cx;
                 float gy = card_y + 27.0f;
                 nvgBeginPath(vg);
                 nvgRoundedRect(vg, gx - 11.0f, gy - 8.0f, 16.0f, 12.0f, 3.0f);
-                nvgFillColor(vg, nvgRGBAf(ar, ag, ab, 0.28f * pf));
+                nvgFillColor(vg, nvgRGBAf(ar, ag, ab, 0.28f * epf));
                 nvgFill(vg);
                 nvgStrokeColor(vg, nvgRGBAf(ar + (1.0f - ar) * 0.25f,
                                             ag + (1.0f - ag) * 0.25f,
-                                            ab + (1.0f - ab) * 0.25f, 0.85f * pf));
+                                            ab + (1.0f - ab) * 0.25f, 0.85f * epf));
                 nvgStrokeWidth(vg, 1.3f);
                 nvgStroke(vg);
 
                 nvgBeginPath(vg);
                 nvgRoundedRect(vg, gx - 4.0f, gy - 2.0f, 16.0f, 12.0f, 3.0f);
                 nvgFillColor(vg, theme.dark
-                                 ? nvgRGBAf(0.16f, 0.18f, 0.24f, 0.92f * pf)
-                                 : nvgRGBAf(0.96f, 0.97f, 0.99f, 0.94f * pf));
+                                 ? nvgRGBAf(0.16f, 0.18f, 0.24f, 0.92f * epf)
+                                 : nvgRGBAf(0.96f, 0.97f, 0.99f, 0.94f * epf));
                 nvgFill(vg);
-                nvgStrokeColor(vg, nvgRGBAf((float)theme.text.r, (float)theme.text.g, (float)theme.text.b, 0.75f * pf));
+                nvgStrokeColor(vg, nvgRGBAf((float)theme.text.r, (float)theme.text.g, (float)theme.text.b, 0.75f * epf));
                 nvgStrokeWidth(vg, 1.3f);
                 nvgStroke(vg);
 
                 nvg_draw_text(vg, "No Windows Open", 14.5f, true,
-                              (float)theme.text.r, (float)theme.text.g, (float)theme.text.b, 0.94f * pf,
+                              (float)theme.text.r, (float)theme.text.g, (float)theme.text.b, 0.94f * epf,
                               ws_cx, card_y + 54.0f, true, true);
                 nvg_draw_text(vg, "Click anywhere to return to Desktop", 11.5f, false,
                               (float)theme.text_dim.r, (float)theme.text_dim.g, (float)theme.text_dim.b,
-                              (float)theme.text_dim.a * pf,
+                              (float)theme.text_dim.a * epf,
                               ws_cx, card_y + 74.0f, true, true);
             }
 
