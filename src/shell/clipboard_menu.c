@@ -1001,13 +1001,28 @@ void clipboard_menu_receive_data_source(aurade_clipboard_menu_t *cb,
     cb_receive_data_source_internal(cb, source, true);
 }
 
+static int cb_sel_defer_cb(void *data) {
+    aurade_clipboard_menu_t *cb = data;
+    if (!cb || !cb->server || !cb->server->seat) return 0;
+    struct wlr_data_source *src = cb->server->seat->selection_source;
+    if (!src || src->impl == &cb_data_source_impl) return 0;
+    cb_receive_data_source_internal(cb, src, false);
+    return 0;
+}
+
 static void cb_handle_set_selection(struct wl_listener *listener, void *data) {
     (void)data;
     aurade_clipboard_menu_t *cb = wl_container_of(listener, cb, set_selection);
     if (!cb || !cb->server || !cb->server->seat) return;
     struct wlr_data_source *src = cb->server->seat->selection_source;
     if (!src || src->impl == &cb_data_source_impl) return;
-    cb_receive_data_source_internal(cb, src, false);
+    if (!cb->sel_defer_timer) {
+        struct wl_event_loop *loop = wl_display_get_event_loop(cb->server->wl_display);
+        cb->sel_defer_timer = wl_event_loop_add_timer(loop, cb_sel_defer_cb, cb);
+    }
+    if (cb->sel_defer_timer) {
+        wl_event_source_timer_update(cb->sel_defer_timer, 40);
+    }
 }
 
 /* -------------------------------------------------------------------------
@@ -1718,6 +1733,10 @@ void clipboard_menu_destroy(aurade_clipboard_menu_t *cb) {
         cb->sync_inotify_fd = -1;
     }
     cb_dnd_leave(cb);
+    if (cb->sel_defer_timer) {
+        wl_event_source_remove(cb->sel_defer_timer);
+        cb->sel_defer_timer = NULL;
+    }
     if (cb->set_selection.link.next) {
         wl_list_remove(&cb->set_selection.link);
     }

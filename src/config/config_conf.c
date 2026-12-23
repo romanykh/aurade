@@ -424,6 +424,7 @@ static bool write_fresh_conf(const aurade_config_t *cfg, const char *tmp_path) {
     fprintf(f, "    intellihide = %s                  # ховати док, коли його перекриває вікно\n", cfg->dock_intellihide ? "true" : "false");
     fprintf(f, "    icon_size = %d                    # розмір іконок (16..128)\n", cfg->dock_icon_size);
     fprintf(f, "    magnification = %s                # збільшення іконок при наведенні\n", cfg->dock_magnification ? "true" : "false");
+    fprintf(f, "    hover_highlight = %s              # підсвічування фону іконки при наведенні\n", cfg->dock_hover_highlight ? "true" : "false");
     fprintf(f, "    max_scale = %.2f                  # макс. масштаб збільшення (1.00..2.20)\n", cfg->dock_max_scale);
     fprintf(f, "    mag_radius = %.0f                 # радіус ефекту збільшення (40..300)\n", cfg->dock_mag_radius);
     fprintf(f, "    theme = %s                        # modern | table_3d | plank\n", cfg->dock_theme[0] ? cfg->dock_theme : "modern");

@@ -1,10 +1,10 @@
 CC ?= gcc
 PREFIX ?= /usr/local
 DATADIR ?= /usr/share
-CFLAGS ?= -Wall -Wextra -O2 -pipe -g -D_GNU_SOURCE -DWLR_USE_UNSTABLE -MMD -MP
+CFLAGS ?= -Wall -Wextra -O2 -pipe -g -D_GNU_SOURCE -DWLR_USE_UNSTABLE -MMD -MP -ffunction-sections -fdata-sections
 
 PKG_PATHS := $(CURDIR)/deps/local/lib/pkgconfig:$(CURDIR)/deps/local/lib64/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:$(HOME)/.local/lib/pkgconfig:$(PKG_CONFIG_PATH)
-PKGS := scenefx-0.5 wlroots-0.20 wayland-server xkbcommon json-c libinput libdrm gdk-pixbuf-2.0 gio-2.0 gio-unix-2.0 xcb xcb-icccm xcb-ewmh pixman-1
+PKGS := scenefx-0.5 wlroots-0.20 wayland-server xkbcommon json-c libinput libdrm gdk-pixbuf-2.0 gio-2.0 gio-unix-2.0 xcb xcb-icccm xcb-ewmh pixman-1 lua
 
 SKIP_DEP_CHECK_GOALS := clean deps uninstall settings screenshot polkit aura-connect install-whitesur
 ifeq ($(filter $(SKIP_DEP_CHECK_GOALS),$(MAKECMDGOALS)),)
@@ -16,7 +16,7 @@ endif
 endif
 
 INCLUDES = -Isrc -Ideps/nanovg $(shell PKG_CONFIG_PATH="$(PKG_PATHS)" pkg-config --cflags $(PKGS))
-LIBS = $(shell PKG_CONFIG_PATH="$(PKG_PATHS)" pkg-config --libs $(PKGS)) -lGLESv2 -Wl,-rpath,$(CURDIR)/deps/local/lib -Wl,-rpath,$(PREFIX)/lib -lm -lpthread -lpam -ldl -rdynamic
+LIBS = $(shell PKG_CONFIG_PATH="$(PKG_PATHS)" pkg-config --libs $(PKGS)) -lGLESv2 -Wl,--gc-sections -Wl,-rpath,$(CURDIR)/deps/local/lib -Wl,-rpath,$(PREFIX)/lib -lm -lpthread -lpam -ldl -rdynamic
 
 SCENEFX_INC_DIR := $(shell PKG_CONFIG_PATH="$(PKG_PATHS)" pkg-config --variable=includedir scenefx-0.5 2>/dev/null)
 HAS_LIQUID_GLASS := $(shell grep -q 'wlr_scene_blur_set_liquid_glass' "$(SCENEFX_INC_DIR)/scenefx-0.5/scenefx/types/wlr_scene.h" 2>/dev/null && echo 1 || echo 0)
@@ -117,6 +117,7 @@ install: all
 	install -Dm644 assets/icons/aurade-settings.svg "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/aurade-settings.svg"
 	install -Dm644 assets/icons/aurade-settings.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/aurade-settings.svg"
 	install -Dm644 assets/icons/aura-connect.svg "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/aura-connect.svg"
+	install -Dm644 assets/design.lua "$(DESTDIR)$(DATADIR)/aurade/design.lua"
 	install -Dm644 assets/icons/aura-connect.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/aura-connect.svg"
 	@if [ -f aura-connect/AuraConnect.apk ]; then \
 		install -Dm644 aura-connect/AuraConnect.apk "$(DESTDIR)$(PREFIX)/share/aura-connect/AuraConnect.apk"; \

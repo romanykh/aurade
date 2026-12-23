@@ -385,21 +385,21 @@ static cc_layout_t cc_layout_for_page(const aurade_control_center_t *cc, cc_page
         bool explicit_box = (sr_cc && ((sr_cc->has_bg && sr_cc->bg.a >= 0.02f) ||
             (sr_cc->has_layout && strcasecmp(sr_cc->layout, "grid") == 0)));
         L.floating_container = !explicit_box;
-        L.slider_thin = (sr_sl && sr_sl->has_slider_style) ? sr_sl->slider_thin : L.floating_container;
+        L.slider_thin = (sr_sl && sr_sl->has_slider_style) ? sr_sl->slider_thin : false;
 
         int cols = (sr_cc && sr_cc->has_grid_cols) ? sr_cc->grid_cols : 4;
-        double gap = (sr_cc && sr_cc->has_gap) ? (double)sr_cc->gap : 12.0;
-        double pad = (sr_cc && sr_cc->has_pad_left) ? (double)sr_cc->pad_left : 10.0;
+        double gap = (sr_cc && sr_cc->has_gap) ? (double)sr_cc->gap : 10.0;
+        double pad = (sr_cc && sr_cc->has_pad_left) ? (double)sr_cc->pad_left : 14.0;
         double cell_w = (CC_WIDTH - pad * 2.0 - gap * (cols - 1)) / (double)cols;
         double row_h = cell_w;
         double max_b = pad;
 
-        L.wifi_row = cc_css_grid_rect(st, "cc-wifi", 1, 2, 1, 1, pad, gap, cell_w, row_h, &max_b);
+        L.wifi_row = cc_css_grid_rect(st, "cc-wifi", 1, 2, 3, 1, pad, gap, cell_w, row_h, &max_b);
         if (L.wifi_row.w > 0) {
             double bsz = fmin(42.0, L.wifi_row.h - 18.0);
             L.wifi_badge = (cc_rect_t){L.wifi_row.x + 12.0, L.wifi_row.y + (L.wifi_row.h - bsz) * 0.5, bsz, bsz};
         }
-        L.bt_row = cc_css_grid_rect(st, "cc-bluetooth", 1, 2, 2, 1, pad, gap, cell_w, row_h, &max_b);
+        L.bt_row = cc_css_grid_rect(st, "cc-bluetooth", 3, 2, 3, 1, pad, gap, cell_w, row_h, &max_b);
         if (L.bt_row.w > L.bt_row.h * 1.25) {
             double bsz = fmin(42.0, L.bt_row.h - 18.0);
             L.bt_badge = (cc_rect_t){L.bt_row.x + 12.0, L.bt_row.y + (L.bt_row.h - bsz) * 0.5, bsz, bsz};
@@ -418,7 +418,7 @@ static cc_layout_t cc_layout_for_page(const aurade_control_center_t *cc, cc_page
         L.airdrop_row = L.hotspot_row;
         L.airdrop_badge = L.hotspot_badge;
 
-        L.np = cc_css_grid_rect(st, "cc-media", 3, 2, 1, 2, pad, gap, cell_w, row_h, &max_b);
+        L.np = cc_css_grid_rect(st, "cc-media", 3, 2, 4, 2, pad, gap, cell_w, row_h, &max_b);
         L.show_now_playing = (L.np.w > 0 && L.np.h > 0);
         if (L.show_now_playing) {
             double by = L.np.y + L.np.h - 36.0;
@@ -428,38 +428,42 @@ static cc_layout_t cc_layout_for_page(const aurade_control_center_t *cc, cc_page
             L.np_next = (cc_rect_t){cx + 24.0, by, 28.0, 28.0};
         }
 
-        L.focus = cc_css_grid_rect(st, "cc-dnd", 1, 2, 3, 1, pad, gap, cell_w, row_h, &max_b);
+        L.focus = cc_css_grid_rect(st, "cc-dnd", 1, 2, 4, 1, pad, gap, cell_w, row_h, &max_b);
         if (L.focus.w > 0) {
             double bsz = fmin(40.0, L.focus.h - 20.0);
             L.focus_badge = (cc_rect_t){L.focus.x + 12.0, L.focus.y + (L.focus.h - bsz) * 0.5, bsz, bsz};
         }
-        L.aura_connect_tile = cc_css_grid_rect(st, "cc-connect", 3, 1, 3, 1, pad, gap, cell_w, row_h, &max_b);
+        L.aura_connect_tile = cc_css_grid_rect(st, "cc-connect", 1, 1, 5, 1, pad, gap, cell_w, row_h, &max_b);
         L.aura_connect_badge = L.aura_connect_tile;
-        L.screen_kbd_tile = cc_css_grid_rect(st, "cc-osk", 4, 1, 3, 1, pad, gap, cell_w, row_h, &max_b);
+        L.screen_kbd_tile = cc_css_grid_rect(st, "cc-osk", 2, 1, 5, 1, pad, gap, cell_w, row_h, &max_b);
         L.screen_kbd_badge = L.screen_kbd_tile;
 
-        L.display = cc_css_grid_rect(st, "cc-display", 1, 4, 4, 1, pad, gap, cell_w, row_h, &max_b);
+        L.display = cc_css_grid_rect(st, "cc-display", 1, 4, 1, 1, pad, gap, cell_w, row_h, &max_b);
         if (L.display.w > 0) {
             if (L.slider_thin) {
                 L.display_track = (cc_rect_t){L.display.x + 42.0, L.display.y + L.display.h - 32.0, L.display.w - 84.0, 24.0};
                 L.display_detail = (cc_rect_t){0, 0, 0, 0};
             } else {
-                double det = 28.0;
-                L.display_track = (cc_rect_t){L.display.x + 12.0, L.display.y + 28.0, L.display.w - 24.0 - det - 8.0, 28.0};
-                L.display_detail = (cc_rect_t){L.display.x + L.display.w - 12.0 - det, L.display.y + 28.0, det, det};
+                double det = 32.0;
+                double tr_h = 32.0;
+                double tr_y = L.display.y + (L.display.h - tr_h) * 0.5;
+                L.display_track = (cc_rect_t){L.display.x + 14.0, tr_y, L.display.w - 28.0 - det - 10.0, tr_h};
+                L.display_detail = (cc_rect_t){L.display.x + L.display.w - 14.0 - det, tr_y, det, det};
             }
         }
 
-        L.sound = cc_css_grid_rect(st, "cc-sound", 1, 4, 5, 1, pad, gap, cell_w, row_h, &max_b);
+        L.sound = cc_css_grid_rect(st, "cc-sound", 1, 4, 2, 1, pad, gap, cell_w, row_h, &max_b);
         if (L.sound.w > 0) {
             if (L.slider_thin) {
                 double det = 30.0;
                 L.sound_detail = (cc_rect_t){L.sound.x + L.sound.w - 16.0 - det, L.sound.y + L.sound.h - 35.0, det, det};
                 L.sound_track = (cc_rect_t){L.sound.x + 42.0, L.sound.y + L.sound.h - 32.0, L.sound.w - 84.0 - det - 12.0, 24.0};
             } else {
-                double det = 28.0;
-                L.sound_track = (cc_rect_t){L.sound.x + 12.0, L.sound.y + 28.0, L.sound.w - 24.0 - det - 8.0, 28.0};
-                L.sound_detail = (cc_rect_t){L.sound.x + L.sound.w - 12.0 - det, L.sound.y + 28.0, det, det};
+                double det = 32.0;
+                double tr_h = 32.0;
+                double tr_y = L.sound.y + (L.sound.h - tr_h) * 0.5;
+                L.sound_track = (cc_rect_t){L.sound.x + 14.0, tr_y, L.sound.w - 28.0 - det - 10.0, tr_h};
+                L.sound_detail = (cc_rect_t){L.sound.x + L.sound.w - 14.0 - det, tr_y, det, det};
             }
         }
 
@@ -2484,14 +2488,21 @@ static void cc_apply_transform(aurade_control_center_t *cc, double p) {
     if (ax < 0.04) ax = 0.04;
     if (ax > 0.96) ax = 0.96;
 
+    bool is_bottom_pos = (cc->server && cc->server->topbar && topbar_is_bottom(cc->server->topbar));
+    if (sr_cc && sr_cc->has_position) {
+        is_bottom_pos = (sr_cc->position == STYLE_POS_BOTTOM_RIGHT ||
+                         sr_cc->position == STYLE_POS_BOTTOM_LEFT ||
+                         sr_cc->position == STYLE_POS_BOTTOM);
+    }
+
     double node_x = settled_open ? rest_x : (rest_x + ax * (double)bw * (1.0 - sx) + dx);
     double node_y;
     if (settled_open) {
         node_y = rest_y;
-    } else if (css_anim && sr_cc->has_translate_y && sr_cc->anim_ty > 0.0) {
+    } else if (is_bottom_pos || (css_anim && sr_cc->has_translate_y && sr_cc->anim_ty > 0.0)) {
         // Anchor to bottom edge of panel so it rises smoothly up from the bottom shelf
         double ph = (cc->anim_panel_h > 100.0) ? cc->anim_panel_h : (double)bh;
-        node_y = rest_y + ph * (1.0 - sy) + dy;
+        node_y = rest_y + ph * (1.0 - sy) + (1.0 - opacity) * 20.0;
     } else {
         node_y = rest_y + dy;
     }
@@ -2534,8 +2545,8 @@ static void cc_apply_transform(aurade_control_center_t *cc, double p) {
                 { L.focus,             "cc-dnd",        (float)(L.focus.h * 0.5) },
                 { L.aura_connect_tile, "cc-connect",    (float)(L.aura_connect_tile.w * 0.5) },
                 { L.screen_kbd_tile,   "cc-osk",        (float)(L.screen_kbd_tile.w * 0.5) },
-                { L.display,           "cc-display",    26.0f },
-                { L.sound,             "cc-sound",      26.0f },
+                { L.display,           "cc-display",    (float)(L.display.h * 0.5) },
+                { L.sound,             "cc-sound",      (float)(L.sound.h * 0.5) },
                 { L.darkmode_tile,     "cc-darkmode",   (float)(L.darkmode_tile.w * 0.5) },
                 { L.footer_battery,    "cc-battery",    (float)(L.footer_battery.w * 0.5) },
                 { L.footer_settings,   "cc-settings",   (float)(L.footer_settings.w * 0.5) },
@@ -2930,14 +2941,22 @@ static void nvg_cc_draw_conn_item(NVGcontext *vg, cc_rect_t row, cc_rect_t badge
     }
 }
 
+static void nvg_cc_tahoe_glass_shape(NVGcontext *vg, cc_rect_t r, float rad,
+                                     const style_rule_t *sr, const style_rule_t *sr_card,
+                                     const cc_theme_t *t, bool hov, bool pre, bool active);
+
 static void nvg_cc_draw_slider_card(NVGcontext *vg, cc_rect_t r, cc_rect_t tr, cc_rect_t det,
                                     const cc_theme_t *t, cc_icon_kind_t slider_icon,
                                     cc_icon_kind_t detail_icon, const char *title,
                                     double value, bool muted, bool available,
                                     bool det_hov, bool det_pre) {
-    nvg_cc_card(vg, r, t->card, t->card_border);
-    nvg_draw_text(vg, title, 12.0f, true, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
-                  (float)r.x + 14.0f, (float)r.y + 14.0f, false, true);
+    float card_r = (float)(r.h * 0.5);
+    nvg_cc_tahoe_glass_shape(vg, r, card_r, NULL, NULL, t, false, false, false);
+
+    if (title && *title) {
+        nvg_draw_text(vg, title, 12.0f, true, (float)t->text.r, (float)t->text.g, (float)t->text.b, (float)t->text.a,
+                      (float)r.x + 18.0f, (float)r.y + 14.0f, false, true);
+    }
 
     if (value < 0.0) value = 0.0;
     if (value > 1.0) value = 1.0;
@@ -2946,10 +2965,13 @@ static void nvg_cc_draw_slider_card(NVGcontext *vg, cc_rect_t r, cc_rect_t tr, c
     float cap_r = th * 0.5f;
     nvgBeginPath(vg);
     nvgRoundedRect(vg, tx, ty, tw, th, cap_r);
-    nvgFillColor(vg, nvg_cc_col(t->track));
+    nvgFillColor(vg, t->dark ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.14f) : nvgRGBAf(0.0f, 0.0f, 0.0f, 0.10f));
     nvgFill(vg);
 
-    float knob_cx = tx + cap_r + (tw - th) * (float)value;
+    float min_knob_x = tx + 36.0f;
+    float max_knob_x = tx + tw - cap_r;
+    if (min_knob_x > max_knob_x) min_knob_x = tx + cap_r;
+    float knob_cx = min_knob_x + (max_knob_x - min_knob_x) * (float)value;
     float knob_cy = ty + cap_r;
     float knob_r = cap_r - 2.0f;
 
@@ -2959,43 +2981,45 @@ static void nvg_cc_draw_slider_card(NVGcontext *vg, cc_rect_t r, cc_rect_t tr, c
         if (fill_w > tw) fill_w = tw;
         nvgBeginPath(vg);
         nvgRoundedRect(vg, tx, ty, fill_w, th, cap_r);
-        nvgFillColor(vg, nvg_cc_col(muted ? t->fill_muted : t->accent));
+        nvgFillColor(vg, muted
+                         ? nvg_cc_col(t->fill_muted)
+                         : (t->dark ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.88f)
+                                    : nvgRGBAf(1.0f, 1.0f, 1.0f, 0.96f)));
         nvgFill(vg);
     }
 
-    nvg_draw_refractive_glass_rim(vg, tx, ty, tw, th, cap_r, t->dark ? 0.38f : 0.50f);
+    nvg_draw_refractive_glass_rim(vg, tx, ty, tw, th, cap_r, t->dark ? 0.34f : 0.48f);
 
     if (available) {
         nvgBeginPath(vg);
         nvgCircle(vg, knob_cx, knob_cy + 1.0f, knob_r);
-        nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.18f));
+        nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.16f));
         nvgFill(vg);
 
         nvgBeginPath(vg);
         nvgCircle(vg, knob_cx, knob_cy, knob_r);
         nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 1.0f));
         nvgFill(vg);
-        nvgStrokeColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.08f));
+        nvgStrokeColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.10f));
         nvgStrokeWidth(vg, 0.8f);
         nvgStroke(vg);
     }
 
-    float icon_cx = tx + 14.0f;
-    bool over_fill = available && (knob_cx > icon_cx + 9.0f) && !muted;
-    double accent_lum = 0.299 * t->accent.r + 0.587 * t->accent.g + 0.114 * t->accent.b;
-    cc_color_t on_accent = (accent_lum > 0.68) ? cc_rgba(0.10, 0.10, 0.13, 0.92) : cc_rgba(1.0, 1.0, 1.0, 0.96);
+    float icon_cx = tx + 16.0f;
+    bool over_fill = available && (knob_cx > icon_cx + 8.0f) && !muted;
+    cc_color_t on_fill = cc_rgba(0.10, 0.12, 0.14, 0.92);
     cc_color_t ic = !available ? cc_fade(t->text_faint, 0.8)
                     : (muted ? cc_fade(t->text_dim, 0.6)
-                             : (over_fill ? on_accent : t->badge_off_glyph));
+                             : (over_fill ? on_fill : t->badge_off_glyph));
     nvg_cc_icon(vg, slider_icon, icon_cx, knob_cy, 16.0f, ic);
 
+    float det_r = (float)(det.h * 0.5);
     nvgBeginPath(vg);
-    nvgRoundedRect(vg, (float)det.x, (float)det.y, (float)det.w, (float)det.h, 7.0f);
+    nvgRoundedRect(vg, (float)det.x, (float)det.y, (float)det.w, (float)det.h, det_r);
     nvgFillColor(vg, nvg_cc_col((det_hov || det_pre) ? (det_pre ? t->card_pressed : t->card_hover) : t->badge_off));
     nvgFill(vg);
-    nvgStrokeColor(vg, nvg_cc_col(t->card_border));
-    nvgStrokeWidth(vg, 1.0f);
-    nvgStroke(vg);
+    nvg_draw_refractive_glass_rim(vg, (float)det.x, (float)det.y, (float)det.w, (float)det.h, det_r,
+                                  t->dark ? 0.36f : 0.50f);
     nvg_cc_icon(vg, detail_icon, (float)(det.x + det.w * 0.5), (float)(det.y + det.h * 0.5), 15.0f,
                 det_hov ? t->text : t->badge_off_glyph);
 }
@@ -3171,14 +3195,22 @@ static void nvg_cc_draw_grid_main(NVGcontext *vg, const cc_layout_t *L, const cc
         float br = (float)(L->wifi_badge.w * 0.5);
         nvgBeginPath(vg);
         nvgCircle(vg, bcx, bcy, br);
-        nvgFillColor(vg, cc->wifi_enabled ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.96f) : badge_off);
+        if (cc->wifi_enabled) {
+            NVGpaint bp = nvgLinearGradient(vg, bcx - br, bcy - br, bcx + br, bcy + br,
+                                            nvgRGBAf(0.30f, 0.62f, 1.0f, 0.86f),
+                                            nvgRGBAf(0.10f, 0.40f, 0.90f, 0.78f));
+            nvgFillPaint(vg, bp);
+        } else {
+            nvgFillColor(vg, badge_off);
+        }
         nvgFill(vg);
-        cc_color_t ic = cc->wifi_enabled ? t->accent : cc_rgba(fg_r, fg_g, fg_b, 0.85);
+        nvg_draw_refractive_glass_rim(vg, bcx - br, bcy - br, br * 2.0f, br * 2.0f, br, 0.55f);
+        cc_color_t ic = cc->wifi_enabled ? cc_rgba(1.0, 1.0, 1.0, 0.98) : cc_rgba(fg_r, fg_g, fg_b, 0.85);
         nvg_cc_icon(vg, CC_ICON_WIFI, bcx, bcy, 19.0f, ic);
         float tx = (float)(L->wifi_badge.x + L->wifi_badge.w + 10.0);
         float mw = (float)(L->wifi_row.x + L->wifi_row.w - tx - 14.0);
-        nvg_draw_text_clamped(vg, "Wi-Fi", 13.0f, true, fg_r, fg_g, fg_b, 0.96f, tx, bcy - 8.0f, mw);
-        nvg_draw_text_clamped(vg, cc_wifi_status(cc), 11.0f, false, fg_r, fg_g, fg_b, 0.72f, tx, bcy + 9.0f, mw);
+        nvg_draw_text_clamped(vg, "Wi-Fi", 13.0f, true, fg_r, fg_g, fg_b, 0.98f, tx, bcy - 8.0f, mw);
+        nvg_draw_text_clamped(vg, cc_wifi_status(cc), 11.0f, false, fg_r, fg_g, fg_b, 0.84f, tx, bcy + 9.0f, mw);
     }
 
     // 2. Bluetooth Pill (2x1 like Wi-Fi) or Circle (1x1 if customized via CSS)
@@ -3194,14 +3226,22 @@ static void nvg_cc_draw_grid_main(NVGcontext *vg, const cc_layout_t *L, const cc
             float br = (float)(L->bt_badge.w * 0.5);
             nvgBeginPath(vg);
             nvgCircle(vg, bcx, bcy, br);
-            nvgFillColor(vg, on ? nvgRGBAf(1.0f, 1.0f, 1.0f, 0.96f) : badge_off);
+            if (on) {
+                NVGpaint bp = nvgLinearGradient(vg, bcx - br, bcy - br, bcx + br, bcy + br,
+                                                nvgRGBAf(0.30f, 0.62f, 1.0f, 0.86f),
+                                                nvgRGBAf(0.10f, 0.40f, 0.90f, 0.78f));
+                nvgFillPaint(vg, bp);
+            } else {
+                nvgFillColor(vg, badge_off);
+            }
             nvgFill(vg);
-            cc_color_t ic = on ? t->accent : cc_rgba(fg_r, fg_g, fg_b, 0.85);
+            nvg_draw_refractive_glass_rim(vg, bcx - br, bcy - br, br * 2.0f, br * 2.0f, br, 0.55f);
+            cc_color_t ic = on ? cc_rgba(1.0, 1.0, 1.0, 0.98) : cc_rgba(fg_r, fg_g, fg_b, 0.85);
             nvg_cc_icon(vg, CC_ICON_BLUETOOTH, bcx, bcy, 19.0f, ic);
             float tx = (float)(L->bt_badge.x + L->bt_badge.w + 10.0);
             float mw = (float)(L->bt_row.x + L->bt_row.w - tx - 14.0);
-            nvg_draw_text_clamped(vg, "Bluetooth", 13.0f, true, fg_r, fg_g, fg_b, 0.96f, tx, bcy - 8.0f, mw);
-            nvg_draw_text_clamped(vg, cc_bluetooth_status(cc), 11.0f, false, fg_r, fg_g, fg_b, 0.72f, tx, bcy + 9.0f, mw);
+            nvg_draw_text_clamped(vg, "Bluetooth", 13.0f, true, fg_r, fg_g, fg_b, 0.98f, tx, bcy - 8.0f, mw);
+            nvg_draw_text_clamped(vg, cc_bluetooth_status(cc), 11.0f, false, fg_r, fg_g, fg_b, 0.84f, tx, bcy + 9.0f, mw);
         } else {
             nvg_cc_tahoe_glass_shape(vg, L->bt_row, (float)(L->bt_row.w * 0.5), sr, sr_card, t, hov, prs, on);
             nvg_cc_icon(vg, CC_ICON_BLUETOOTH, (float)(L->bt_row.x + L->bt_row.w * 0.5),
@@ -3231,6 +3271,7 @@ static void nvg_cc_draw_grid_main(NVGcontext *vg, const cc_layout_t *L, const cc
                                            nvg_cc_col(t->accent), nvgRGBAf(0.18f, 0.14f, 0.42f, 0.95f)));
         nvgFill(vg);
         nvg_cc_icon(vg, CC_ICON_NOTE, (float)(art.x + art.w * 0.5), (float)(art.y + art.h * 0.5), 22.0f, cc_rgba(1.0, 1.0, 1.0, 0.96));
+        nvg_cc_icon(vg, CC_ICON_AIRPLAY_AUDIO, (float)(L->np.x + L->np.w - 22.0), (float)(L->np.y + 22.0), 16.0f, cc_rgba(fg_r, fg_g, fg_b, 0.58));
 
         float tx = (float)(L->np.x + 14.0);
         float mw = (float)(L->np.w - 28.0);
@@ -3306,7 +3347,7 @@ static void nvg_cc_draw_grid_main(NVGcontext *vg, const cc_layout_t *L, const cc
                                      cc->hover == CC_MODULE_DISPLAY_DETAIL, cc->pressed == CC_MODULE_DISPLAY_DETAIL);
         } else {
             nvg_cc_draw_slider_card(vg, L->display, L->display_track, L->display_detail, t,
-                                    CC_ICON_SUN, CC_ICON_DISPLAY_BADGE, "Display",
+                                    CC_ICON_SUN, CC_ICON_DISPLAY_BADGE, NULL,
                                     cc->brightness, false, cc->brightness_available,
                                     cc->hover == CC_MODULE_DISPLAY_DETAIL, cc->pressed == CC_MODULE_DISPLAY_DETAIL);
         }
@@ -3320,7 +3361,7 @@ static void nvg_cc_draw_grid_main(NVGcontext *vg, const cc_layout_t *L, const cc
                                      cc->hover == CC_MODULE_SOUND_DETAIL, cc->pressed == CC_MODULE_SOUND_DETAIL);
         } else {
             nvg_cc_draw_slider_card(vg, L->sound, L->sound_track, L->sound_detail, t,
-                                    CC_ICON_SPEAKER, CC_ICON_AIRPLAY_AUDIO, "Sound",
+                                    CC_ICON_SPEAKER, CC_ICON_AIRPLAY_AUDIO, NULL,
                                     cc->volume, cc->volume_muted, cc->volume_available,
                                     cc->hover == CC_MODULE_SOUND_DETAIL, cc->pressed == CC_MODULE_SOUND_DETAIL);
         }
@@ -3561,7 +3602,7 @@ static void nvg_cc_draw_main(NVGcontext *vg, const cc_layout_t *L, const cc_them
         cc_module_t mmods[3] = { CC_MODULE_PREV, CC_MODULE_PLAY, CC_MODULE_NEXT };
         float msizes[3] = { 13.0f, 15.0f, 13.0f };
         for (int i = 0; i < 3; i++) {
-            bool h = cc->hover == mmods[i], pr = cc->pressed == mmods[i];
+            bool h = cc->hover == (int)mmods[i], pr = cc->pressed == (int)mmods[i];
             if (h || pr) {
                 nvgBeginPath(vg);
                 nvgCircle(vg, (float)(mbtns[i].x + mbtns[i].w * 0.5), (float)(mbtns[i].y + mbtns[i].h * 0.5), (float)(mbtns[i].w * 0.5));
@@ -3604,8 +3645,8 @@ static void nvg_cc_draw_main(NVGcontext *vg, const cc_layout_t *L, const cc_them
     cc_module_t fmods[1] = { CC_MODULE_SETTINGS };
     cc_icon_kind_t ficons[1] = { CC_ICON_GEAR };
     for (int i = 0; i < 1; i++) {
-        bool fhov = (cc->hover == fmods[i]);
-        bool fpr  = (cc->pressed == fmods[i]);
+        bool fhov = (cc->hover == (int)fmods[i]);
+        bool fpr  = (cc->pressed == (int)fmods[i]);
         float fcx = (float)(fbtns[i].x + fbtns[i].w * 0.5);
         float fcy = (float)(fbtns[i].y + fbtns[i].h * 0.5);
         float fr  = (float)(fbtns[i].w * 0.5);

@@ -92,6 +92,8 @@ typedef struct aurade_view {
     struct wlr_scene_blur *settings_sidebar_blur;
     struct wlr_scene_blur *settings_content_blur;
     struct wlr_xdg_toplevel_decoration_v1 *decoration;
+    struct wlr_ext_foreign_toplevel_handle_v1 *ext_toplevel;
+    struct wlr_ext_image_capture_source_v1 *capture_source;
     int workspace;
 
     // Normal geometry
@@ -432,6 +434,11 @@ typedef struct aurade_server {
     uint64_t cm_last_move_ms;
     uint64_t cm_last_poll_ms;
     struct timespec cm_state_mtim;
+
+    // Window & screen capture (ext-image-copy-capture-v1 + ext-foreign-toplevel-list-v1)
+    struct wlr_ext_foreign_toplevel_list_v1 *ext_toplevel_list;
+    struct wlr_ext_foreign_toplevel_image_capture_source_manager_v1 *ext_toplevel_capture_mgr;
+    struct wl_listener ext_toplevel_capture_request;
 } aurade_server_t;
 
 // View operations
@@ -478,6 +485,9 @@ void server_update_blur_config(aurade_server_t *server);
 void server_close_overlay(aurade_server_t *server);
 void server_check_apps_changed(aurade_server_t *server);
 void server_reload_apps(aurade_server_t *server);
+void view_ext_toplevel_register(aurade_view_t *view);
+void view_ext_toplevel_update(aurade_view_t *view);
+void view_ext_toplevel_destroy(aurade_view_t *view);
 void server_lock_screen(aurade_server_t *server);
 void server_lock_screen_immediate(aurade_server_t *server);
 void server_unlock_screen(aurade_server_t *server);

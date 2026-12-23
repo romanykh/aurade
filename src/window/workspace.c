@@ -31,6 +31,10 @@ void server_set_num_workspaces(aurade_server_t *server, int count) {
 
     int old_count = server->num_workspaces;
     server->num_workspaces = count;
+    if (server->config.num_workspaces != count) {
+        server->config.num_workspaces = count;
+        config_save(&server->config, NULL);
+    }
 
     // If workspaces were reduced, move windows from deleted workspaces to the last available workspace
     if (count < old_count) {
@@ -106,6 +110,8 @@ void server_delete_workspace(aurade_server_t *server, int ws_to_delete) {
     server->workspace_animating = false;
 
     server->num_workspaces = old_count - 1;
+    server->config.num_workspaces = server->num_workspaces;
+    config_save(&server->config, NULL);
     if (server->workspace_trees[old_count - 1]) {
         wlr_scene_node_set_enabled(&server->workspace_trees[old_count - 1]->node, false);
     }

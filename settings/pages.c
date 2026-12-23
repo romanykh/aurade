@@ -4963,7 +4963,7 @@ GtkWidget *build_page_appearance(void) {
     ui_add_row(c_theme, "Tinted App Icons", "Stylize Dock, Launchpad and desktop icons with the selected accent colour", sw_tinted, "preferences-desktop-theme-symbolic", "badge-appearance");
 
     GtkWidget *sw_css = ui_switch(g_config.custom_css_enabled, on_custom_css_toggled, NULL);
-    ui_add_row(c_theme, "Custom CSS Themes", "Apply ~/.config/aurade/configs/*.css overrides (turn off to restore default theme without deleting files)", sw_css, "preferences-desktop-theme-symbolic", "badge-appearance");
+    ui_add_row(c_theme, "Custom Lua Themes", "Apply ~/.config/aurade/lua/*.lua overrides (turn off to restore default theme without deleting files)", sw_css, "preferences-desktop-theme-symbolic", "badge-appearance");
 
     // Cursor Theme & Size Card
     GtkWidget *c_cursor = ui_card(page, "CURSOR & POINTER");
@@ -5152,6 +5152,7 @@ static void on_dock_enabled_toggled(bool active, gpointer user_data) { (void)use
 static void on_dock_autohide_toggled(bool active, gpointer user_data) { (void)user_data; g_config.dock_autohide = active; }
 static void on_dock_intellihide_toggled(bool active, gpointer user_data) { (void)user_data; g_config.dock_intellihide = active; }
 static void on_dock_magnification_toggled(bool active, gpointer user_data) { (void)user_data; g_config.dock_magnification = active; }
+static void on_dock_hover_highlight_toggled(bool active, gpointer user_data) { (void)user_data; g_config.dock_hover_highlight = active; settings_schedule_save(); }
 
 static void on_dock_size_changed(double val, gpointer user_data) { (void)user_data; g_config.dock_icon_size = (int)val; }
 static void on_dock_max_scale_changed(double val, gpointer user_data) { (void)user_data; g_config.dock_max_scale = val; }
@@ -5208,6 +5209,9 @@ GtkWidget *build_page_dock(void) {
 
     GtkWidget *sw_mag = ui_switch(g_config.dock_magnification, on_dock_magnification_toggled, NULL);
     ui_add_row(c_mag, "Magnification", "Grow icons under the pointer", sw_mag, "zoom-in-symbolic", "badge-dock");
+
+    GtkWidget *sw_hov = ui_switch(g_config.dock_hover_highlight, on_dock_hover_highlight_toggled, NULL);
+    ui_add_row(c_mag, "Icon Hover Highlight", "Show a subtle translucent background behind hovered Dock icons", sw_hov, "view-reveal-symbolic", "badge-dock");
 
     GtkWidget *sc_max = ui_scale(g_config.dock_max_scale >= 1.0 ? g_config.dock_max_scale : 1.5, 1.0, 2.2, 0.05, 2, on_dock_max_scale_changed, NULL);
     ui_add_row(c_mag, "Maximum Scale", "How large an icon grows under the pointer", sc_max, "zoom-fit-best-symbolic", "badge-dock");
@@ -5598,6 +5602,24 @@ GtkWidget *build_page_about(void) {
 
     ui_add_row(c_cfg, "Configuration File", "JSON configuration live-reloaded by the AuraDE compositor", path_lbl, "document-properties-symbolic", "badge-about");
     ui_add_row(c_cfg, "Profile Actions", "Save, inspect, or reset all AuraDE settings to factory defaults", buttons, "preferences-system-symbolic", "badge-about");
+
+    // Secret Easter Egg (~1 meter of scrolling down)
+    GtkWidget *secret_spacer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_size_request(secret_spacer, -1, 3200);
+    gtk_box_append(GTK_BOX(page), secret_spacer);
+
+    GtkWidget *c_pro = ui_card(page, "AURA PRO");
+    GtkWidget *pro_btn = gtk_link_button_new_with_label(
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "Claim Free Access"
+    );
+    gtk_widget_add_css_class(pro_btn, "btn-primary");
+    ui_add_row(c_pro,
+               "Subscription Aura Pro",
+               "Free access to Aura AI 900b",
+               pro_btn,
+               "starred-symbolic",
+               "badge-wifi");
 
     return page;
 }

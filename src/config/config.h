@@ -115,6 +115,7 @@ typedef struct {
     bool dock_intellihide;          // hidden only when an active window overlaps the dock
     int dock_icon_size;
     bool dock_magnification;
+    bool dock_hover_highlight;
     double dock_max_scale;
     double dock_mag_radius;
     char dock_theme[32];            // "modern", "table_3d", "plank"

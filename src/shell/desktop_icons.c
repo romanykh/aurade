@@ -1,4 +1,3 @@
-#define _GNU_SOURCE
 #include "desktop_icons.h"
 #include "clipboard_menu.h"
 #include "widgets.h"

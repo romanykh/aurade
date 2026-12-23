@@ -33,6 +33,11 @@ typedef struct {
     GLuint rbo_stencil;
     int width;
     int height;
+    int phys_width;
+    int phys_height;
+    int last_dest_w;
+    int last_dest_h;
+    float scale;
 } nvg_buffer_t;
 
 /**
@@ -46,6 +51,9 @@ NVGcontext *nvg_get_context(void);
 
 void nvg_set_glass_light(double intensity);
 double nvg_get_glass_light(void);
+
+void nvg_set_ui_scale(float scale);
+float nvg_get_ui_scale(void);
 
 /**
  * Offscreen GPU FBO buffer lifecycle.

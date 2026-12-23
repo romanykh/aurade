@@ -28,6 +28,13 @@
 #include <xkbcommon/xkbcommon.h>
 #include <wlr/backend/libinput.h>
 #include <wlr/render/color.h>
+#include <wlr/types/wlr_fractional_scale_v1.h>
+#include <wlr/types/wlr_viewporter.h>
+#include <wlr/types/wlr_ext_foreign_toplevel_list_v1.h>
+#include <wlr/types/wlr_ext_image_capture_source_v1.h>
+#include <wlr/interfaces/wlr_ext_image_capture_source_v1.h>
+#include <wlr/types/wlr_ext_image_copy_capture_v1.h>
+#include <drm_fourcc.h>
 #include <dirent.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -646,6 +653,189 @@ void server_reload_apps(aurade_server_t *server) {
     apps_reload_timer_cb(server);
 }
 
+void view_ext_toplevel_register(aurade_view_t *view) {
+    if (!view || !view->server || !view->server->ext_toplevel_list || view->ext_toplevel) return;
+    const char *title = NULL;
+    const char *app_id = NULL;
+    if (view->xdg_toplevel) {
+        title = view->xdg_toplevel->title;
+        app_id = view->xdg_toplevel->app_id;
+    } else if (view->xwayland_surface) {
+        title = view->xwayland_surface->title;
+        app_id = view->xwayland_surface->class;
+    }
+    struct wlr_ext_foreign_toplevel_handle_v1_state state = {
+        .title = title ? title : "",
+        .app_id = app_id ? app_id : "",
+    };
+    view->ext_toplevel = wlr_ext_foreign_toplevel_handle_v1_create(view->server->ext_toplevel_list, &state);
+    if (view->ext_toplevel) {
+        view->ext_toplevel->data = view;
+    }
+}
+
+void view_ext_toplevel_update(aurade_view_t *view) {
+    if (!view || !view->ext_toplevel) return;
+    const char *title = NULL;
+    const char *app_id = NULL;
+    if (view->xdg_toplevel) {
+        title = view->xdg_toplevel->title;
+        app_id = view->xdg_toplevel->app_id;
+    } else if (view->xwayland_surface) {
+        title = view->xwayland_surface->title;
+        app_id = view->xwayland_surface->class;
+    }
+    struct wlr_ext_foreign_toplevel_handle_v1_state state = {
+        .title = title ? title : "",
+        .app_id = app_id ? app_id : "",
+    };
+    wlr_ext_foreign_toplevel_handle_v1_update_state(view->ext_toplevel, &state);
+}
+
+typedef struct {
+    struct wlr_ext_image_capture_source_v1 base;
+    aurade_view_t *view;
+    struct wl_listener surface_commit;
+    bool started;
+} aurade_view_capture_source_t;
+
+static struct wlr_surface *view_cap_surface(aurade_view_t *view) {
+    if (!view) return NULL;
+    if (view->xdg_toplevel && view->xdg_toplevel->base) return view->xdg_toplevel->base->surface;
+    if (view->xwayland_surface) return view->xwayland_surface->surface;
+    return NULL;
+}
+
+static void view_cap_update_constraints(aurade_view_capture_source_t *src) {
+    struct wlr_surface *surf = view_cap_surface(src->view);
+    if (!surf) return;
+    uint32_t w = (uint32_t)(surf->current.buffer_width > 0 ? surf->current.buffer_width : surf->current.width);
+    uint32_t h = (uint32_t)(surf->current.buffer_height > 0 ? surf->current.buffer_height : surf->current.height);
+    if (w == 0 || h == 0) return;
+
+    bool changed = (src->base.width != w || src->base.height != h || src->base.shm_formats_len == 0);
+    if (!changed) return;
+
+    if (src->base.shm_formats_len == 0) {
+        src->base.shm_formats = calloc(2, sizeof(uint32_t));
+        if (src->base.shm_formats) {
+            src->base.shm_formats[0] = DRM_FORMAT_ARGB8888;
+            src->base.shm_formats[1] = DRM_FORMAT_XRGB8888;
+            src->base.shm_formats_len = 2;
+        }
+    }
+    src->base.width = w;
+    src->base.height = h;
+    wl_signal_emit_mutable(&src->base.events.constraints_update, NULL);
+}
+
+static void view_cap_emit_frame(aurade_view_capture_source_t *src) {
+    if (!src || !src->started) return;
+    view_cap_update_constraints(src);
+    if (src->base.width == 0 || src->base.height == 0) return;
+    pixman_region32_t dmg;
+    pixman_region32_init_rect(&dmg, 0, 0, (int)src->base.width, (int)src->base.height);
+    struct wlr_ext_image_capture_source_v1_frame_event ev = { .damage = &dmg };
+    wl_signal_emit_mutable(&src->base.events.frame, &ev);
+    pixman_region32_fini(&dmg);
+}
+
+static void view_cap_on_commit(struct wl_listener *listener, void *data) {
+    (void)data;
+    aurade_view_capture_source_t *src = wl_container_of(listener, src, surface_commit);
+    view_cap_emit_frame(src);
+}
+
+static void view_cap_start(struct wlr_ext_image_capture_source_v1 *source, bool with_cursors) {
+    (void)with_cursors;
+    aurade_view_capture_source_t *src = wl_container_of(source, src, base);
+    if (src->started) return;
+    struct wlr_surface *surf = view_cap_surface(src->view);
+    if (!surf) return;
+    src->started = true;
+    src->surface_commit.notify = view_cap_on_commit;
+    wl_signal_add(&surf->events.commit, &src->surface_commit);
+    view_cap_update_constraints(src);
+}
+
+static void view_cap_stop(struct wlr_ext_image_capture_source_v1 *source) {
+    aurade_view_capture_source_t *src = wl_container_of(source, src, base);
+    if (!src->started) return;
+    src->started = false;
+    wl_list_remove(&src->surface_commit.link);
+}
+
+static void view_cap_request_frame(struct wlr_ext_image_capture_source_v1 *source, bool schedule_frame) {
+    (void)schedule_frame;
+    aurade_view_capture_source_t *src = wl_container_of(source, src, base);
+    struct wlr_surface *surf = view_cap_surface(src->view);
+    if (surf && surf->buffer) {
+        view_cap_emit_frame(src);
+    }
+}
+
+static void view_cap_copy_frame(struct wlr_ext_image_capture_source_v1 *source,
+                                struct wlr_ext_image_copy_capture_frame_v1 *dst_frame,
+                                struct wlr_ext_image_capture_source_v1_frame_event *frame_event) {
+    (void)frame_event;
+    aurade_view_capture_source_t *src = wl_container_of(source, src, base);
+    struct wlr_surface *surf = view_cap_surface(src->view);
+    if (!surf || !surf->buffer || !src->view || !src->view->server) {
+        wlr_ext_image_copy_capture_frame_v1_fail(dst_frame, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
+        return;
+    }
+    if (!wlr_ext_image_copy_capture_frame_v1_copy_buffer(dst_frame, &surf->buffer->base, src->view->server->renderer)) {
+        return;
+    }
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    wlr_ext_image_copy_capture_frame_v1_ready(dst_frame, WL_OUTPUT_TRANSFORM_NORMAL, &now);
+}
+
+static const struct wlr_ext_image_capture_source_v1_interface view_cap_impl = {
+    .start = view_cap_start,
+    .stop = view_cap_stop,
+    .request_frame = view_cap_request_frame,
+    .copy_frame = view_cap_copy_frame,
+};
+
+void view_ext_toplevel_destroy(aurade_view_t *view) {
+    if (!view) return;
+    if (view->capture_source) {
+        aurade_view_capture_source_t *src = wl_container_of(view->capture_source, src, base);
+        if (src->started) {
+            src->started = false;
+            wl_list_remove(&src->surface_commit.link);
+        }
+        src->view = NULL;
+        wlr_ext_image_capture_source_v1_finish(&src->base);
+        free(src);
+        view->capture_source = NULL;
+    }
+    if (view->ext_toplevel) {
+        view->ext_toplevel->data = NULL;
+        wlr_ext_foreign_toplevel_handle_v1_destroy(view->ext_toplevel);
+        view->ext_toplevel = NULL;
+    }
+}
+
+static void handle_ext_toplevel_capture_request(struct wl_listener *listener, void *data) {
+    (void)listener;
+    struct wlr_ext_foreign_toplevel_image_capture_source_manager_v1_request *req = data;
+    if (!req || !req->toplevel_handle) return;
+    aurade_view_t *view = req->toplevel_handle->data;
+    if (!view || !view_cap_surface(view)) return;
+    if (!view->capture_source) {
+        aurade_view_capture_source_t *src = calloc(1, sizeof(*src));
+        if (!src) return;
+        src->view = view;
+        wlr_ext_image_capture_source_v1_init(&src->base, &view_cap_impl);
+        view_cap_update_constraints(src);
+        view->capture_source = &src->base;
+    }
+    wlr_ext_foreign_toplevel_image_capture_source_manager_v1_request_accept(req, view->capture_source);
+}
+
 static int apps_inotify_handler(int fd, uint32_t mask, void *data) {
     (void)mask;
     aurade_server_t *server = data;
@@ -730,7 +920,7 @@ static int styles_inotify_handler(int fd, uint32_t mask, void *data) {
         char *ptr = buf;
         while (ptr < buf + len) {
             struct inotify_event *ev = (struct inotify_event *)ptr;
-            if (ev->len == 0 || strstr(ev->name, ".css") != NULL) {
+            if (ev->len == 0 || strstr(ev->name, ".lua") != NULL) {
                 changed = true;
             }
             ptr += sizeof(struct inotify_event) + ev->len;
@@ -885,6 +1075,7 @@ static void server_update_output_scale(aurade_server_t *server) {
     if (!server) return;
     double scale = server->config.ui_scale;
     if (scale < 0.5 || scale > 3.0) scale = 1.0;
+    nvg_set_ui_scale((float)scale);
 
     bool any_changed = false;
     aurade_output_t *out;
@@ -937,6 +1128,7 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 
     double scale = server->config.ui_scale;
     if (scale < 0.5 || scale > 3.0) scale = 1.0;
+    nvg_set_ui_scale((float)scale);
     wlr_output_state_set_scale(&state, (float)scale);
 
     struct wlr_output_mode *mode = wlr_output_preferred_mode(wlr_output);
@@ -1663,10 +1855,21 @@ static void cursor_motion(struct wl_listener *listener, void *data) {
         server->cm_phone_x += event->delta_x / CM_PHONE_VIRT_W;
         server->cm_phone_y += event->delta_y / CM_PHONE_VIRT_H;
 
-        if ((server->cm_edge == 0 && server->cm_phone_x < -0.025) ||
-            (server->cm_edge == 1 && server->cm_phone_x > 1.025)) {
-            cm_leave(server);
-            return;
+        bool push_return = (server->cm_edge == 0 && server->cm_phone_x <= 0.0 && event->delta_x < 0.0) ||
+                           (server->cm_edge == 1 && server->cm_phone_x >= 1.0 && event->delta_x > 0.0);
+        if (push_return) {
+            uint64_t now_push = cm_now_ms();
+            if (now_push - server->cm_last_push_ms > 350ULL) {
+                server->cm_edge_accum = 0.0;
+            }
+            server->cm_last_push_ms = now_push;
+            server->cm_edge_accum += fabs(event->delta_x);
+            if (server->cm_edge_accum >= server->cm_edge_resistance) {
+                cm_leave(server);
+                return;
+            }
+        } else {
+            server->cm_edge_accum = 0.0;
         }
 
         if (server->cm_phone_x < 0.0) server->cm_phone_x = 0.0;
@@ -1752,6 +1955,8 @@ static void cursor_motion(struct wl_listener *listener, void *data) {
     // Cross Mouse edge trigger (push cursor against configured screen edge to jump to phone)
     if (!server->active_constraint &&
         server->cursor_mode == CURSOR_PASSTHROUGH &&
+        server->seat->pointer_state.button_count == 0 &&
+        !(server->desktop_icons && desktop_icons_is_dragging(server->desktop_icons)) &&
         !(server->lockscreen && lockscreen_is_active(server->lockscreen)) &&
         !(server->screenshot && screenshot_is_active(server->screenshot))) {
         double sw = server->screen_width > 0 ? (double)server->screen_width : 1920.0;
@@ -5757,6 +5962,18 @@ int main(int argc, char *argv[]) {
     server.compositor = wlr_compositor_create(server.wl_display, 5, server.renderer);
     wlr_subcompositor_create(server.wl_display);
     wlr_data_device_manager_create(server.wl_display);
+    wlr_viewporter_create(server.wl_display);
+    wlr_fractional_scale_manager_v1_create(server.wl_display, 1);
+    wlr_ext_image_copy_capture_manager_v1_create(server.wl_display, 1);
+    wlr_ext_output_image_capture_source_manager_v1_create(server.wl_display, 1);
+    server.ext_toplevel_list = wlr_ext_foreign_toplevel_list_v1_create(server.wl_display, 1);
+    server.ext_toplevel_capture_mgr =
+        wlr_ext_foreign_toplevel_image_capture_source_manager_v1_create(server.wl_display, 1);
+    if (server.ext_toplevel_capture_mgr) {
+        server.ext_toplevel_capture_request.notify = handle_ext_toplevel_capture_request;
+        wl_signal_add(&server.ext_toplevel_capture_mgr->events.new_request,
+                      &server.ext_toplevel_capture_request);
+    }
 
     // Standard desktop protocols: screenshots/recording, clipboard managers,
     // primary selection (select-to-copy, middle-click paste), and presentation-time feedback.
@@ -5942,6 +6159,7 @@ server.styles_inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
 if (server.styles_inotify_fd >= 0 && server.styles && server.styles->dir[0]) {
     uint32_t css_mask = IN_CREATE | IN_DELETE | IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM;
     inotify_add_watch(server.styles_inotify_fd, server.styles->dir, css_mask);
+    inotify_add_watch(server.styles_inotify_fd, "/usr/share/aurade", css_mask);
     server.styles_inotify_source = wl_event_loop_add_fd(event_loop,
         server.styles_inotify_fd,
         WL_EVENT_READABLE,

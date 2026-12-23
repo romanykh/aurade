@@ -194,7 +194,8 @@ static void ensure_page_built(int idx) {
     }
 
     GtkWidget *scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+    GtkPolicyType vpolicy = (strcmp(PAGES[idx].id, "about") == 0) ? GTK_POLICY_EXTERNAL : GTK_POLICY_AUTOMATIC;
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC, vpolicy);
     gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroll), FALSE);
     gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroll), 100);
     gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 100);

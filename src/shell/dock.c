@@ -20,7 +20,16 @@
 
 #define DOCK_FONT "Inter"
 #define DOCK_PAD 10.0
-#define DOCK_GAP 8.0
+static inline double dock_get_gap(const aurade_dock_t *dock) {
+    if (dock && dock->server && dock->server->styles) {
+        const style_rule_t *sr = styles_get(dock->server->styles, "dock", STYLE_STATE_NORMAL);
+        if (sr && sr->has_gap && sr->gap >= 0.0f && sr->gap <= 48.0f) {
+            return (double)sr->gap;
+        }
+    }
+    return 8.0;
+}
+#define DOCK_GAP dock_get_gap(dock)
 #define DOCK_BOTTOM_MARGIN 12.0
 
 // How close to the bottom edge the pointer must be for the hidden dock to
@@ -28,33 +37,6 @@
 #define DOCK_REVEAL_EDGE 1.5
 #define DOCK_HIDE_DELAY_MS 320
 #define DOCK_ANIM_TAU 0.055
-
-// -------------------------------------------------------------
-// Icon artwork
-// -------------------------------------------------------------
-
-typedef struct { double r, g, b; } rgb_t;
-
-static rgb_t icon_color(const char *name) {
-    if (!name || !*name) return (rgb_t){0.42, 0.44, 0.50};
-    if (strcasestr(name, "finder") || strcasestr(name, "nautilus") || strcasestr(name, "thunar")) return (rgb_t){0.16, 0.52, 0.96};
-    if (strcasestr(name, "launchpad")) return (rgb_t){0.42, 0.44, 0.50};
-    if (strcasestr(name, "terminal") || strcasestr(name, "alacritty") || strcasestr(name, "kitty") || strcasestr(name, "foot")) return (rgb_t){0.11, 0.12, 0.16};
-    if (strcasestr(name, "browser") || strcasestr(name, "firefox") || strcasestr(name, "chrome")) return (rgb_t){0.10, 0.45, 0.92};
-    if (strcasestr(name, "settings") || strcasestr(name, "preferences") || strcasestr(name, "control-center")) return (rgb_t){0.52, 0.55, 0.60};
-
-    // Stable, pleasant hue for unknown apps.
-    unsigned hash = 2166136261u;
-    for (const char *p = name; *p; p++) {
-        hash ^= (unsigned char)*p;
-        hash *= 16777619u;
-    }
-    double h = (hash % 360) / 360.0;
-    double r = 0.35 + 0.42 * fabs(sin(h * M_PI));
-    double g = 0.35 + 0.42 * fabs(sin((h + 0.33) * M_PI));
-    double b = 0.45 + 0.40 * fabs(sin((h + 0.66) * M_PI));
-    return (rgb_t){r, g, b};
-}
 
 static uint64_t dock_now_ms(void) {
     struct timespec ts;
@@ -318,19 +300,56 @@ void dock_apply_slide(aurade_dock_t *dock) {
     }
 }
 
+static bool dock_has_maximized_on_ws(const aurade_dock_t *dock) {
+    if (!dock || !dock->server) return false;
+    aurade_view_t *v;
+    wl_list_for_each(v, &dock->server->views, link) {
+        if (v->minimized || v->workspace != dock->server->current_workspace) continue;
+        if (v->maximized || v->is_tiled) return true;
+    }
+    return false;
+}
+
 bool dock_is_sliding(const aurade_dock_t *dock) {
-    if (!dock || (!dock->autohide && !dock->intellihide)) return false;
+    if (!dock) return false;
+    if (dock->server && dock->server->styles) {
+        const style_rule_t *sr_act = styles_get(dock->server->styles, "dock", STYLE_STATE_ACTIVE);
+        if (sr_act && sr_act->has_border_radius) {
+            double ctarget = dock_has_maximized_on_ws(dock) ? 1.0 : 0.0;
+            if (fabs(ctarget - dock->max_corner_anim) >= 0.002) return true;
+        }
+    }
+    if (!dock->autohide && !dock->intellihide) return false;
     if (dock->hide_target && dock->hide_at_ms != 0) return false;
     double target = dock->hide_target ? 1.0 : 0.0;
     return fabs(target - dock->hide_progress) >= 0.0005;
 }
 
 void dock_tick_slide(aurade_dock_t *dock, double dt) {
-    if (!dock || (!dock->autohide && !dock->intellihide)) return;
-    if (dock->hide_target && dock->hide_at_ms != 0) return;
-
+    if (!dock) return;
     if (dt < 0.001) dt = 0.001;
     if (dt > 0.05) dt = 0.05;
+
+    if (dock->server && dock->server->styles) {
+        const style_rule_t *sr_act = styles_get(dock->server->styles, "dock", STYLE_STATE_ACTIVE);
+        if (sr_act && sr_act->has_border_radius) {
+            double ctarget = dock_has_maximized_on_ws(dock) ? 1.0 : 0.0;
+            if (fabs(ctarget - dock->max_corner_anim) >= 0.002) {
+                double step = dt / 0.20;
+                if (ctarget > dock->max_corner_anim) {
+                    dock->max_corner_anim += step;
+                    if (dock->max_corner_anim > 1.0) dock->max_corner_anim = 1.0;
+                } else {
+                    dock->max_corner_anim -= step;
+                    if (dock->max_corner_anim < 0.0) dock->max_corner_anim = 0.0;
+                }
+                dock_render(dock);
+            }
+        }
+    }
+
+    if (!dock->autohide && !dock->intellihide) return;
+    if (dock->hide_target && dock->hide_at_ms != 0) return;
 
     double target = dock->hide_target ? 1.0 : 0.0;
     if (fabs(target - dock->hide_progress) < 0.0005) {
@@ -1309,6 +1328,9 @@ static double dock_target_slot_shift(const aurade_dock_t *dock, int idx) {
 bool dock_is_magnifying(const aurade_dock_t *dock) {
     if (!dock) return false;
     if (fabs(dock->scroll_offset - dock->scroll_target) > 0.25) return true;
+    if (dock->h_bounds_init &&
+        (fabs(dock->h_clip_left - dock->h_clip_left_target) > 0.25 ||
+         fabs(dock->h_clip_right - dock->h_clip_right_target) > 0.25)) return true;
     double gap_target = dock->ext_drag_active ? 1.0 : 0.0;
     if (fabs(dock->ext_drag_gap_anim - gap_target) > 0.002) return true;
     for (int i = 0; i < dock->item_count; i++) {
@@ -1336,6 +1358,26 @@ void dock_tick_mag(aurade_dock_t *dock, double dt) {
     } else if (dock->scroll_offset != dock->scroll_target) {
         dock->scroll_offset = dock->scroll_target;
         changed = true;
+    }
+    if (dock->h_bounds_init) {
+        double b_alpha = 1.0 - exp(-14.0 * dt);
+        if (b_alpha > 1.0) b_alpha = 1.0;
+        double dl = dock->h_clip_left_target - dock->h_clip_left;
+        if (fabs(dl) > 0.25) {
+            dock->h_clip_left += dl * b_alpha;
+            changed = true;
+        } else if (dock->h_clip_left != dock->h_clip_left_target) {
+            dock->h_clip_left = dock->h_clip_left_target;
+            changed = true;
+        }
+        double dr = dock->h_clip_right_target - dock->h_clip_right;
+        if (fabs(dr) > 0.25) {
+            dock->h_clip_right += dr * b_alpha;
+            changed = true;
+        } else if (dock->h_clip_right != dock->h_clip_right_target) {
+            dock->h_clip_right = dock->h_clip_right_target;
+            changed = true;
+        }
     }
     double gap_target = dock->ext_drag_active ? 1.0 : 0.0;
     double gap_diff = gap_target - dock->ext_drag_gap_anim;
@@ -1569,6 +1611,45 @@ static void nvg_draw_dock_item_icon_clipped(NVGcontext *vg, float cx, float cy, 
 
     nvgSave(vg);
     nvgIntersectScissor(vg, x - 4.0f, y0, size + 8.0f, vis_h);
+    nvg_draw_dock_fallback_icon(vg, cx, cy, size, item->name);
+    nvgRestore(vg);
+}
+
+static void nvg_draw_dock_item_icon_clipped_h(NVGcontext *vg, float cx, float cy, float size,
+                                              dock_item_t *item, float clip_left, float clip_right, float clip_r) {
+    float half = size * 0.5f;
+    float x = cx - half;
+    float y = cy - half;
+    bool cut_left = (x < clip_left);
+    bool cut_right = (x + size > clip_right);
+    if (!cut_left && !cut_right) {
+        nvg_draw_dock_item_icon(vg, cx, cy, size, item);
+        return;
+    }
+
+    float x0 = cut_left ? clip_left : x;
+    float x1 = cut_right ? clip_right : (x + size);
+    float vis_w = x1 - x0;
+    if (vis_w <= 1.0f) return;
+
+    float corner = size * 0.235f;
+    float max_r = vis_w * 0.5f;
+    float edge_r = fminf(clip_r, max_r);
+    float lr = cut_left ? edge_r : fminf(corner, max_r);
+    float rr = cut_right ? edge_r : fminf(corner, max_r);
+    float vis_alpha = fminf(1.0f, fmaxf(0.15f, vis_w / size));
+
+    int img = item->icon_surface ? nvg_icon_image_from_aura(vg, item->icon_surface) : 0;
+    if (img > 0) {
+        nvgBeginPath(vg);
+        nvgRoundedRectVarying(vg, x0, y, vis_w, size, lr, rr, rr, lr);
+        nvgFillPaint(vg, nvgImagePattern(vg, x, y, size, size, 0.0f, img, vis_alpha));
+        nvgFill(vg);
+        return;
+    }
+
+    nvgSave(vg);
+    nvgIntersectScissor(vg, x0, y - 4.0f, vis_w, size + 8.0f);
     nvg_draw_dock_fallback_icon(vg, cx, cy, size, item->name);
     nvgRestore(vg);
 }
@@ -2194,23 +2275,100 @@ void dock_render(aurade_dock_t *dock) {
 
     double pill_h = is_3d ? (base + table_h + 2.0) : (is_plank ? (base + plank_bar_h + 4.0) : (base + 18.0));
     if (sr_dock && sr_dock->has_height) pill_h = (double)sr_dock->height;
-    double pill_x = (dock->screen_width - used) / 2.0;
     double bottom_margin = (is_3d || is_plank || css_full_w) ? 0.0 : DOCK_BOTTOM_MARGIN;
     double pill_local_y = dock->buffer_height - pill_h - bottom_margin;
     double bar_local_y = dock->buffer_height - plank_bar_h;
 
-    double draw_pill_x = pill_x;
+    double rim_overhang = 24.0;
+    double draw_pill_x = 0.0;
     double draw_pill_w = used;
+    double scroll_clip_x = 0.0;
+    double scroll_clip_w = (double)dock->screen_width;
+    double avail_w = (double)dock->screen_width;
+
     if (css_full_w) {
         double ml = (sr_dock && sr_dock->has_margin_left) ? (double)sr_dock->margin_left : 0.0;
         double mr = (sr_dock && sr_dock->has_margin_right) ? (double)sr_dock->margin_right : 0.0;
         draw_pill_x = ml;
         draw_pill_w = (double)dock->screen_width - ml - mr;
+
+        double lp_ml = (sr_lp && sr_lp->has_margin_left) ? (double)sr_lp->margin_left : 14.0;
+        double min_left = lp_left ? (draw_pill_x + lp_ml + width[0] + 16.0) : (draw_pill_x + 16.0);
+        if (dock->server && dock->server->topbar && topbar_is_merged(dock->server->topbar) &&
+            dock->server->music_pill &&
+            (dock->server->music_pill->active || dock->server->music_pill->phone_active) &&
+            dock->server->music_pill->pill_w > 1.0 &&
+            dock->server->music_pill->pill_x < (double)dock->screen_width * 0.4) {
+            double mp_right = dock->server->music_pill->pill_x + dock->server->music_pill->pill_w + 12.0;
+            if (mp_right > min_left) min_left = mp_right;
+        }
+        double max_right = draw_pill_x + draw_pill_w - 16.0;
+        if (dock->server && dock->server->topbar && topbar_is_merged(dock->server->topbar)) {
+            aurade_topbar_t *tb = dock->server->topbar;
+            if (tb->right_tray_left_x > 100.0 && tb->right_tray_left_x - 12.0 < max_right) {
+                max_right = tb->right_tray_left_x - 12.0;
+            }
+            if (tb->rec_w > 0.0 && tb->rec_x > 100.0 && tb->rec_x - 12.0 < max_right) {
+                max_right = tb->rec_x - 12.0;
+            }
+        }
+        dock->h_clip_left_target = min_left;
+        dock->h_clip_right_target = max_right;
+        if (!dock->h_bounds_init) {
+            dock->h_clip_left = min_left;
+            dock->h_clip_right = max_right;
+            dock->h_bounds_init = true;
+        } else {
+            min_left = dock->h_clip_left;
+            max_right = dock->h_clip_right;
+            if (dock->server &&
+                (fabs(dock->h_clip_left - dock->h_clip_left_target) > 0.25 ||
+                 fabs(dock->h_clip_right - dock->h_clip_right_target) > 0.25)) {
+                schedule_all_outputs(dock->server);
+            }
+        }
+        avail_w = max_right - min_left;
+        if (avail_w < 120.0) avail_w = 120.0;
+        scroll_clip_x = min_left;
+        scroll_clip_w = avail_w;
+    } else {
+        double edge_margin = is_3d ? (rim_overhang + 16.0) : 20.0;
+        avail_w = (double)dock->screen_width - edge_margin * 2.0;
+        if (avail_w < 120.0) avail_w = 120.0;
+        draw_pill_w = (used < avail_w) ? used : avail_w;
+        draw_pill_x = ((double)dock->screen_width - draw_pill_w) * 0.5;
+        if (draw_pill_x < edge_margin) draw_pill_x = edge_margin;
+        scroll_clip_x = draw_pill_x + 4.0;
+        scroll_clip_w = draw_pill_w - 8.0;
     }
 
-    double rim_overhang = 24.0;
-    double table_bottom_w = used + rim_overhang * 2.0;
-    double table_bottom_x = pill_x - rim_overhang;
+    double pill_x = css_full_w ? ((dock->screen_width - used) / 2.0) : draw_pill_x;
+
+    double max_scroll = used - avail_w;
+    if (max_scroll < 0.0) max_scroll = 0.0;
+    bool scrollable_overflow = (rest_used > avail_w + 0.5);
+    double eff_scroll = 0.0;
+    if (scrollable_overflow) {
+        dock->scroll_max = max_scroll;
+        if (dock->scroll_target < 0.0) dock->scroll_target = 0.0;
+        if (dock->scroll_target > max_scroll) dock->scroll_target = max_scroll;
+        if (dock->scroll_offset < 0.0) dock->scroll_offset = 0.0;
+        if (dock->scroll_offset > max_scroll) dock->scroll_offset = max_scroll;
+        eff_scroll = dock->scroll_offset;
+    } else {
+        dock->scroll_max = 0.0;
+        dock->scroll_target = 0.0;
+        dock->scroll_offset = 0.0;
+        if (max_scroll > 0.0) {
+            double t = (dock->mouse_x - scroll_clip_x) / fmax(1.0, scroll_clip_w);
+            if (t < 0.0) t = 0.0;
+            if (t > 1.0) t = 1.0;
+            eff_scroll = t * max_scroll;
+        }
+    }
+
+    double table_bottom_w = draw_pill_w + rim_overhang * 2.0;
+    double table_bottom_x = draw_pill_x - rim_overhang;
     double perspective_slant = 22.0;
     double table_top_x = table_bottom_x + perspective_slant;
     double table_top_w = table_bottom_w - perspective_slant * 2.0;
@@ -2233,14 +2391,14 @@ void dock_render(aurade_dock_t *dock) {
 
     // Recompute the final icon centres.
     double base_pill_x = pill_x + gap_extra * 0.5;
-    if (css_full_w && dock->server && dock->server->topbar && topbar_is_merged(dock->server->topbar) &&
-        dock->server->topbar->right_tray_left_x > 100.0) {
-        double lp_ml = (sr_lp && sr_lp->has_margin_left) ? (double)sr_lp->margin_left : 14.0;
-        double min_left = lp_left ? (draw_pill_x + lp_ml + width[0] + 56.0) : (draw_pill_x + 48.0);
-        double max_right = dock->server->topbar->right_tray_left_x - 10.0;
+    if (scrollable_overflow || max_scroll > 0.5) {
+        base_pill_x = scroll_clip_x - eff_scroll;
+    } else if (css_full_w && dock->server && dock->server->topbar && topbar_is_merged(dock->server->topbar) &&
+               dock->server->topbar->right_tray_left_x > 100.0) {
+        double max_right = scroll_clip_x + scroll_clip_w;
         if (base_pill_x + used > max_right) {
             base_pill_x = max_right - used;
-            if (base_pill_x < min_left) base_pill_x = min_left;
+            if (base_pill_x < scroll_clip_x) base_pill_x = scroll_clip_x;
         }
     }
     double cur_x = base_pill_x + DOCK_PAD;
@@ -2293,7 +2451,15 @@ void dock_render(aurade_dock_t *dock) {
         int bw = is_3d ? (int)round(table_bottom_w) : (int)round(draw_pill_w);
         int bh = is_3d ? (int)round(table_h) : (is_plank ? (int)round(plank_bar_h) : (int)round(pill_h));
         int br = is_3d ? 6 : (is_plank ? 3 : (css_full_w ? 0 : 22));
-        if (sr_dock && sr_dock->has_border_radius) br = (int)roundf(sr_dock->border_radius);
+        if (sr_dock && sr_dock->has_border_radius) {
+            float brf = sr_dock->border_radius;
+            const style_rule_t *sr_act = (dock->server && dock->server->styles)
+                ? styles_get(dock->server->styles, "dock", STYLE_STATE_ACTIVE) : NULL;
+            if (sr_act && sr_act->has_border_radius) {
+                brf = brf + (sr_act->border_radius - brf) * (float)dock->max_corner_anim;
+            }
+            br = (int)roundf(brf);
+        }
         wlr_scene_blur_set_size(dock->blur_node, bw, bh);
         wlr_scene_blur_set_corner_radius(dock->blur_node, is_3d ? 0 : br);
         wlr_scene_node_set_position(&dock->blur_node->node, bx, by);
@@ -2432,6 +2598,11 @@ void dock_render(aurade_dock_t *dock) {
             } else {
                 // Modern floating glass pill or full-width CSS shelf (dock.css)
                 float pill_r = (sr_dock && sr_dock->has_border_radius) ? sr_dock->border_radius : (css_full_w ? 0.0f : 22.0f);
+                const style_rule_t *sr_dock_act = (dock->server && dock->server->styles)
+                    ? styles_get(dock->server->styles, "dock", STYLE_STATE_ACTIVE) : NULL;
+                if (sr_dock_act && sr_dock_act->has_border_radius) {
+                    pill_r = pill_r + (sr_dock_act->border_radius - pill_r) * (float)dock->max_corner_anim;
+                }
                 if (pill_r > (float)pill_h * 0.5f) pill_r = (float)pill_h * 0.5f;
                 dock->pill_r = pill_r;
                 float px = (float)draw_pill_x, py = (float)pill_local_y;
@@ -2495,6 +2666,11 @@ void dock_render(aurade_dock_t *dock) {
                 }
 
                 if (pinned_sep_x >= 0.0) {
+                    bool clip_sep = (scrollable_overflow || max_scroll > 0.5);
+                    if (clip_sep) {
+                        nvgSave(vg);
+                        nvgScissor(vg, (float)scroll_clip_x, 0.0f, (float)scroll_clip_w, (float)dock->buffer_height);
+                    }
                     nvgBeginPath(vg);
                     nvgRect(vg, (float)pinned_sep_x, py + 14.0f, 1.0f, ph - 28.0f);
                     nvgFillColor(vg, nvgRGBAf(0.0f, 0.0f, 0.0f, 0.22f * fop));
@@ -2503,6 +2679,7 @@ void dock_render(aurade_dock_t *dock) {
                     nvgRect(vg, (float)pinned_sep_x + 1.0f, py + 14.0f, 1.0f, ph - 28.0f);
                     nvgFillColor(vg, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.24f * fop));
                     nvgFill(vg);
+                    if (clip_sep) nvgRestore(vg);
                 }
             }
 
@@ -2511,6 +2688,7 @@ void dock_render(aurade_dock_t *dock) {
             double icon_bottom = is_3d ? (shelf_rim_y - 16.0) : (is_plank ? (bar_local_y + 1.0) : (pill_local_y + pill_h - 10.0));
             int drag_draw_idx = -1;
 
+            bool clip_center = (scrollable_overflow || max_scroll > 0.5);
             for (int i = 0; i < count; i++) {
                 if (dock->is_dragging && i == dock->drag_index) {
                     drag_draw_idx = i;
@@ -2519,6 +2697,15 @@ void dock_render(aurade_dock_t *dock) {
                 float w = (float)dock->items[i].width;
                 float cx = (float)dock->items[i].center_x;
                 float cy = (float)(icon_bottom - w * 0.5 + dock->items[i].bounce_offset);
+                bool is_clipped_item = clip_center && (i >= start_idx);
+                if (is_clipped_item) {
+                    if (cx + w * 0.6f < (float)scroll_clip_x ||
+                        cx - w * 0.6f > (float)(scroll_clip_x + scroll_clip_w)) {
+                        continue;
+                    }
+                    nvgSave(vg);
+                    nvgScissor(vg, (float)scroll_clip_x, 0.0f, (float)scroll_clip_w, (float)dock->buffer_height);
+                }
                 if (lp_left && i == 0 && sr_lp && (sr_lp->has_bg || sr_lp->has_border_color)) {
                     float br = w * 0.58f;
                     nvgBeginPath(vg);
@@ -2538,7 +2725,34 @@ void dock_render(aurade_dock_t *dock) {
                 if (dock->lp_custom_icon && strcasecmp(draw_item.name, "Launchpad") == 0) {
                     draw_item.icon_surface = dock->lp_custom_icon;
                 }
-                nvg_draw_dock_item_icon(vg, cx, cy, w, &draw_item);
+                if (dock->mouse_over_dock && !dock->is_dragging &&
+                    fabs(dock->mouse_x - cx) <= w * 0.5 + DOCK_GAP * 0.5) {
+                    const style_rule_t *sr_hov = (dock->server && dock->server->styles)
+                        ? styles_get(dock->server->styles, "dock-item", STYLE_STATE_HOVER) : NULL;
+                    bool want_hov = (dock->server && dock->server->config.dock_hover_highlight) ||
+                                    (sr_hov && sr_hov->has_bg);
+                    if (want_hov) {
+                        float hw = w + 10.0f;
+                        float hr = (sr_hov && sr_hov->has_border_radius) ? sr_hov->border_radius : hw * 0.26f;
+                        nvgBeginPath(vg);
+                        nvgRoundedRect(vg, cx - hw * 0.5f, cy - hw * 0.5f, hw, hw, hr);
+                        if (sr_hov && sr_hov->has_bg) {
+                            nvgFillColor(vg, nvgRGBAf(sr_hov->bg.r, sr_hov->bg.g, sr_hov->bg.b, sr_hov->bg.a));
+                        } else {
+                            nvgFillColor(vg, nvgRGBAf(0.85f, 0.87f, 0.90f, 0.20f));
+                        }
+                        nvgFill(vg);
+                    }
+                }
+                if (is_clipped_item) {
+                    float h_clip_r = fmaxf(14.0f, dock->pill_r - 2.0f);
+                    nvg_draw_dock_item_icon_clipped_h(vg, cx, cy, w, &draw_item,
+                                                      (float)scroll_clip_x,
+                                                      (float)(scroll_clip_x + scroll_clip_w),
+                                                      h_clip_r);
+                } else {
+                    nvg_draw_dock_item_icon(vg, cx, cy, w, &draw_item);
+                }
 
                 // Running / attention indicator dot
                 if (dock->items[i].demands_attention || dock->items[i].is_running) {
@@ -2594,13 +2808,17 @@ void dock_render(aurade_dock_t *dock) {
                     }
                 }
 
-                if (dock->mouse_over_dock) {
+                if (dock->mouse_over_dock &&
+                    (!is_clipped_item || (dock->mouse_x >= scroll_clip_x && dock->mouse_x <= scroll_clip_x + scroll_clip_w))) {
                     double half = w * 0.5;
                     if (fabs(dock->mouse_x - cx) <= half + DOCK_GAP * 0.5 &&
                         dock->items[i].current_scale >= best_scale) {
                         best_scale = dock->items[i].current_scale;
                         dock->hovered_index = i;
                     }
+                }
+                if (is_clipped_item) {
+                    nvgRestore(vg);
                 }
             }
 

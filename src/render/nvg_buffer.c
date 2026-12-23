@@ -278,9 +278,27 @@ NVGcontext *nvg_get_context(void) {
 // Offscreen FBO management
 // ---------------------------------------------------------------------------
 
+static float g_ui_scale = 1.0f;
+
+void nvg_set_ui_scale(float scale) {
+    if (scale < 0.5f) scale = 0.5f;
+    if (scale > 3.0f) scale = 3.0f;
+    g_ui_scale = scale;
+}
+
+float nvg_get_ui_scale(void) {
+    return g_ui_scale;
+}
+
 static void nvg_fbo_allocate(nvg_buffer_t *buf, int width, int height) {
     if (width < 1) width = 1;
     if (height < 1) height = 1;
+
+    float sc = g_ui_scale >= 0.5f ? g_ui_scale : 1.0f;
+    int pw = (int)roundf((float)width * sc);
+    int ph = (int)roundf((float)height * sc);
+    if (pw < 1) pw = 1;
+    if (ph < 1) ph = 1;
 
     if (!g_wlr_renderer || !fx_renderer_make_current(g_wlr_renderer)) return;
 
@@ -293,11 +311,11 @@ static void nvg_fbo_allocate(nvg_buffer_t *buf, int width, int height) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pw, ph, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     glBindTexture(GL_TEXTURE_2D, 0);
 
     glBindRenderbuffer(GL_RENDERBUFFER, buf->rbo_stencil);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, width, height);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, pw, ph);
     glBindRenderbuffer(GL_RENDERBUFFER, 0);
 
     glBindFramebuffer(GL_FRAMEBUFFER, buf->fbo);
@@ -306,9 +324,9 @@ static void nvg_fbo_allocate(nvg_buffer_t *buf, int width, int height) {
 
     GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (status != GL_FRAMEBUFFER_COMPLETE) {
-        fprintf(stderr, "[AuraDE NanoVG] FBO incomplete (%dx%d): 0x%x\n", width, height, status);
+        fprintf(stderr, "[AuraDE NanoVG] FBO incomplete (%dx%d): 0x%x\n", pw, ph, status);
     } else {
-        glViewport(0, 0, width, height);
+        glViewport(0, 0, pw, ph);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     }
@@ -318,6 +336,9 @@ static void nvg_fbo_allocate(nvg_buffer_t *buf, int width, int height) {
 
     buf->width = width;
     buf->height = height;
+    buf->phys_width = pw;
+    buf->phys_height = ph;
+    buf->scale = sc;
 }
 
 nvg_buffer_t *nvg_buffer_create(int width, int height) {
@@ -331,7 +352,8 @@ void nvg_buffer_resize(nvg_buffer_t *buf, int width, int height) {
     if (!buf) return;
     if (width < 1) width = 1;
     if (height < 1) height = 1;
-    if (buf->width == width && buf->height == height && buf->fbo != 0) return;
+    if (buf->width == width && buf->height == height && buf->fbo != 0 &&
+        fabsf(buf->scale - g_ui_scale) < 0.001f) return;
     nvg_fbo_allocate(buf, width, height);
 }
 
@@ -348,10 +370,13 @@ void nvg_buffer_destroy(nvg_buffer_t *buf) {
 
 NVGcontext *nvg_buffer_begin(nvg_buffer_t *buf) {
     if (!buf || !g_nvg || !g_wlr_renderer || buf->fbo == 0) return NULL;
+    if (fabsf(buf->scale - g_ui_scale) > 0.001f) {
+        nvg_fbo_allocate(buf, buf->width, buf->height);
+    }
     if (!fx_renderer_make_current(g_wlr_renderer)) return NULL;
 
     glBindFramebuffer(GL_FRAMEBUFFER, buf->fbo);
-    glViewport(0, 0, buf->width, buf->height);
+    glViewport(0, 0, buf->phys_width, buf->phys_height);
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_STENCIL_TEST);
     glDisable(GL_DEPTH_TEST);
@@ -361,7 +386,7 @@ NVGcontext *nvg_buffer_begin(nvg_buffer_t *buf) {
     glClearStencil(0);
     glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
-    nvgBeginFrame(g_nvg, (float)buf->width, (float)buf->height, 1.0f);
+    nvgBeginFrame(g_nvg, (float)buf->width, (float)buf->height, buf->scale);
     return g_nvg;
 }
 
@@ -379,13 +404,26 @@ static void nvg_buffer_finish_gl(void) {
     fx_renderer_unset_current(g_wlr_renderer);
 }
 
+static void nvg_apply_scene_dest_size(nvg_buffer_t *buf, struct wlr_scene_buffer *scene_buf) {
+    if (!buf || !scene_buf) return;
+    if (buf->phys_width == buf->width && buf->phys_height == buf->height) return;
+    /* Do not clobber a custom animated dest_size (e.g. Control Center open/close scale) */
+    if (scene_buf->dst_width == 0 ||
+        (scene_buf->dst_width == buf->last_dest_w && scene_buf->dst_height == buf->last_dest_h)) {
+        wlr_scene_buffer_set_dest_size(scene_buf, buf->width, buf->height);
+        buf->last_dest_w = buf->width;
+        buf->last_dest_h = buf->height;
+    }
+}
+
 void nvg_buffer_end(nvg_buffer_t *buf, struct wlr_scene_buffer *scene_buf) {
     if (!buf || !g_nvg || !g_wlr_renderer) return;
     nvg_buffer_finish_gl();
     if (scene_buf) {
         wlr_scene_buffer_set_transform(scene_buf, WL_OUTPUT_TRANSFORM_FLIPPED_180);
         wlr_scene_buffer_set_gl_texture(scene_buf, g_wlr_renderer,
-                                        buf->tex, buf->width, buf->height, NULL);
+                                        buf->tex, buf->phys_width, buf->phys_height, NULL);
+        nvg_apply_scene_dest_size(buf, scene_buf);
     }
 }
 
@@ -393,7 +431,8 @@ void nvg_buffer_bind_scene(nvg_buffer_t *buf, struct wlr_scene_buffer *scene_buf
     if (!buf || !scene_buf || !g_wlr_renderer || buf->tex == 0) return;
     wlr_scene_buffer_set_transform(scene_buf, WL_OUTPUT_TRANSFORM_FLIPPED_180);
     wlr_scene_buffer_set_gl_texture(scene_buf, g_wlr_renderer,
-                                    buf->tex, buf->width, buf->height, NULL);
+                                    buf->tex, buf->phys_width, buf->phys_height, NULL);
+    nvg_apply_scene_dest_size(buf, scene_buf);
 }
 
 void nvg_buffer_end_damage(nvg_buffer_t *buf, struct wlr_scene_buffer *scene_buf,
@@ -405,7 +444,8 @@ void nvg_buffer_end_damage(nvg_buffer_t *buf, struct wlr_scene_buffer *scene_buf
     wlr_scene_buffer_set_transform(scene_buf, WL_OUTPUT_TRANSFORM_FLIPPED_180);
     if (w <= 0 || h <= 0) {
         wlr_scene_buffer_set_gl_texture(scene_buf, g_wlr_renderer,
-                                        buf->tex, buf->width, buf->height, NULL);
+                                        buf->tex, buf->phys_width, buf->phys_height, NULL);
+        nvg_apply_scene_dest_size(buf, scene_buf);
         return;
     }
     if (x < 0) { w += x; x = 0; }
@@ -414,13 +454,23 @@ void nvg_buffer_end_damage(nvg_buffer_t *buf, struct wlr_scene_buffer *scene_buf
     if (y + h > buf->height) h = buf->height - y;
     if (w <= 0 || h <= 0) return;
 
-    // Buffer coordinates are vertically flipped relative to FBO texture coordinates
-    int fy = buf->height - (y + h);
+    // Scale logical damage rect to physical FBO texture coordinates (vertically flipped)
+    float sc = buf->scale >= 0.5f ? buf->scale : 1.0f;
+    int px = (int)floorf((float)x * sc);
+    int py_top = (int)floorf((float)y * sc);
+    int pw = (int)ceilf((float)w * sc) + 2;
+    int ph = (int)ceilf((float)h * sc) + 2;
+    if (px < 0) px = 0;
+    if (py_top < 0) py_top = 0;
+    if (px + pw > buf->phys_width) pw = buf->phys_width - px;
+    if (py_top + ph > buf->phys_height) ph = buf->phys_height - py_top;
+    int fy = buf->phys_height - (py_top + ph);
     if (fy < 0) fy = 0;
     pixman_region32_t damage;
-    pixman_region32_init_rect(&damage, x, fy, w, h);
+    pixman_region32_init_rect(&damage, px, fy, pw, ph);
     wlr_scene_buffer_set_gl_texture(scene_buf, g_wlr_renderer,
-                                    buf->tex, buf->width, buf->height, &damage);
+                                    buf->tex, buf->phys_width, buf->phys_height, &damage);
+    nvg_apply_scene_dest_size(buf, scene_buf);
     pixman_region32_fini(&damage);
 }
 
@@ -684,14 +734,23 @@ void nvg_draw_refractive_glass_rim(NVGcontext *vg, float x, float y, float w, fl
     nvgStrokeWidth(vg, 1.5f);
     nvgStroke(vg);
 
-    // 2. Crisp outer specular boundary hairline
-    NVGpaint outer_rim = nvgLinearGradient(vg, x, y, x + w, y + h,
-                                           nvgRGBAf(1.0f, 1.0f, 1.0f, 0.52f * edge_a),
-                                           nvgRGBAf(1.0f, 1.0f, 1.0f, 0.08f * edge_a));
+    // 2. Crisp 45-degree dual directional specular rim highlights (top-left + bottom-right bounce)
+    NVGpaint outer_tl = nvgLinearGradient(vg, x, y, x + w * 0.65f, y + h * 0.65f,
+                                          nvgRGBAf(1.0f, 1.0f, 1.0f, 0.72f * edge_a),
+                                          nvgRGBAf(1.0f, 1.0f, 1.0f, 0.04f * edge_a));
     nvgBeginPath(vg);
     nvgRoundedRect(vg, x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, r > 0.5f ? r - 0.5f : r);
-    nvgStrokePaint(vg, outer_rim);
-    nvgStrokeWidth(vg, 1.0f);
+    nvgStrokePaint(vg, outer_tl);
+    nvgStrokeWidth(vg, 1.25f);
+    nvgStroke(vg);
+
+    NVGpaint outer_br = nvgLinearGradient(vg, x + w, y + h, x + w * 0.35f, y + h * 0.35f,
+                                          nvgRGBAf(1.0f, 1.0f, 1.0f, 0.50f * edge_a),
+                                          nvgRGBAf(1.0f, 1.0f, 1.0f, 0.02f * edge_a));
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, r > 0.5f ? r - 0.5f : r);
+    nvgStrokePaint(vg, outer_br);
+    nvgStrokeWidth(vg, 1.1f);
     nvgStroke(vg);
 
     // 3. Top specular crest
@@ -926,14 +985,28 @@ void nvg_draw_speaker_icon(NVGcontext *vg, float cx, float cy, float size, NVGco
 }
 
 void nvg_draw_moon_icon(NVGcontext *vg, float cx, float cy, float size, NVGcolor col) {
+    /* Crisp single-path crescent moon using two intersecting arcs (no NVG_HOLE artifacts) */
     float r = size * 0.42f;
+    float ox = cx + r * 0.38f;
+    float oy = cy - r * 0.24f;
+    float r2 = r * 0.78f;
+    float dx = ox - cx, dy = oy - cy;
+    float d = sqrtf(dx * dx + dy * dy);
+    float base_a = atan2f(dy, dx);
+    float cos_a1 = (r * r + d * d - r2 * r2) / (2.0f * r * d);
+    float cos_a2 = (r2 * r2 + d * d - r * r) / (2.0f * r2 * d);
+    if (cos_a1 < -1.0f) cos_a1 = -1.0f; if (cos_a1 > 1.0f) cos_a1 = 1.0f;
+    if (cos_a2 < -1.0f) cos_a2 = -1.0f; if (cos_a2 > 1.0f) cos_a2 = 1.0f;
+    float a1 = acosf(cos_a1);
+    float a2 = acosf(cos_a2);
+    float opp_a = base_a + (float)M_PI;
+
     nvgSave(vg);
     nvgFillColor(vg, col);
     nvgBeginPath(vg);
-    nvgCircle(vg, cx, cy, r);
-    nvgPathWinding(vg, NVG_SOLID);
-    nvgCircle(vg, cx + r * 0.42f, cy - r * 0.22f, r * 0.80f);
-    nvgPathWinding(vg, NVG_HOLE);
+    nvgArc(vg, cx, cy, r, base_a + a1, base_a - a1 + (float)(2.0 * M_PI), NVG_CW);
+    nvgArc(vg, ox, oy, r2, opp_a + a2, opp_a - a2, NVG_CCW);
+    nvgClosePath(vg);
     nvgFill(vg);
     nvgRestore(vg);
 }

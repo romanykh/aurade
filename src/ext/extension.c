@@ -1,4 +1,3 @@
-#define _GNU_SOURCE
 #include "extension.h"
 #include "aurade_ext.h"
 #include "../render/nvg_buffer.h"

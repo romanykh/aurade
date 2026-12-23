@@ -103,6 +103,9 @@ typedef struct aurade_dock {
     double scroll_offset;
     double scroll_target;
     double scroll_max;
+    bool h_bounds_init;
+    double h_clip_left, h_clip_left_target;
+    double h_clip_right, h_clip_right_target;
 
     // Custom Launchpad icon override (via CSS dock-launchpad { icon: ...; icon-size: ...; })
     char lp_custom_icon_path[256];
@@ -117,6 +120,7 @@ typedef struct aurade_dock {
     int menu_hover_row;
     dock_menu_row_t menu_rows[8];
     int menu_row_count;
+    double max_corner_anim;
 } aurade_dock_t;
 
 aurade_dock_t *dock_create(aurade_server_t *server);

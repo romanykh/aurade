@@ -4,6 +4,7 @@
 #include "widgets.h"
 #include "desktop_icons.h"
 #include "notifications.h"
+#include "music_pill.h"
 #include "../shell/wallpaper.h"
 #include "../util/apps.h"
 #include "../window/xdg_shell.h"
@@ -492,7 +493,7 @@ static void mc_apply_slots_scene_state(aurade_mission_control_t *mc, double ep) 
             double at = mc_ease_out_cubic(fmin(1.0, mc->slots[i].appear_progress));
             want_alpha = (float)at;
         }
-        if (fabsf(view->anim_alpha - want_alpha) > 0.002f) {
+        if (fabs(view->anim_alpha - want_alpha) > 0.002) {
             view_set_opacity(view, want_alpha);
         }
     }
@@ -675,6 +676,9 @@ void mission_control_begin(aurade_mission_control_t *mc) {
     }
     if (mc->server->notifications && notifications_nc_is_open(mc->server->notifications)) {
         notifications_nc_close(mc->server->notifications);
+    }
+    if (mc->server->music_pill && music_pill_is_expanded(mc->server->music_pill)) {
+        music_pill_collapse(mc->server->music_pill);
     }
 
     // Settle any in-progress workspace transition

@@ -1,4 +1,5 @@
 #include "launchpad.h"
+#include "topbar.h"
 #include <glib.h>
 #include "dock.h"
 #include "desktop_icons.h"
@@ -325,10 +326,11 @@ static void lp_compute_geom(const aurade_launchpad_t *lp, lp_geom_t *g) {
         g->clear_x = g->search_x + g->search_w - 18.0;
         g->clear_y = g->search_y + g->search_h * 0.5;
 
+        double eff_bottom_pad = (sr_lp && sr_lp->has_pad_bottom) ? (double)sr_lp->pad_bottom : bottom_pad;
         g->grid_x = g->win_x + pad;
         g->grid_y = g->search_y + g->search_h + search_gap;
         g->grid_w = g->win_w - 2.0 * pad;
-        g->grid_h = g->win_h - (g->grid_y - g->win_y) - bottom_pad;
+        g->grid_h = g->win_h - (g->grid_y - g->win_y) - eff_bottom_pad;
         g->cols = use_cols;
         g->rows = use_rows;
         double eff_ch = g->grid_h / (double)use_rows;
@@ -1385,6 +1387,38 @@ void launchpad_render(aurade_launchpad_t *lp) {
                 }
             }
 
+            {
+                const style_rule_t *sr_lp_pwr = (lp->server && lp->server->styles)
+                    ? styles_get(lp->server->styles, "launchpad-power", STYLE_STATE_NORMAL) : NULL;
+                bool show_power = (g.window_mode && !lp->open_folder &&
+                                   sr_lp_pwr && sr_lp_pwr->has_display && !sr_lp_pwr->display_none);
+                if (show_power) {
+                    /* Single Power Menu button in bottom-right of Launchpad (Lua-opt-in) */
+                    float pbtn_r = 15.0f;
+                    float px = (float)(g.win_x + g.win_w - 18.0 - pbtn_r);
+                    float py = (float)(g.win_y + g.win_h - 24.0);
+                    nvgBeginPath(vg);
+                    nvgCircle(vg, px, py, pbtn_r);
+                    nvgFillColor(vg, nvgRGBAf(tr, tg, tb, 0.11f));
+                    nvgFill(vg);
+                    nvgStrokeColor(vg, nvgRGBAf(tr, tg, tb, 0.20f));
+                    nvgStrokeWidth(vg, 1.0f);
+                    nvgStroke(vg);
+
+                    NVGcolor ic = nvgRGBAf(tr, tg, tb, 0.90f);
+                    nvgStrokeColor(vg, ic);
+                    nvgStrokeWidth(vg, 1.6f);
+                    nvgLineCap(vg, NVG_ROUND);
+                    nvgBeginPath(vg);
+                    nvgArc(vg, px, py + 0.5f, 5.5f, -0.95f, (float)(M_PI + 0.95f + 1.15f), NVG_CW);
+                    nvgStroke(vg);
+                    nvgBeginPath(vg);
+                    nvgMoveTo(vg, px, py - 6.5f);
+                    nvgLineTo(vg, px, py - 0.5f);
+                    nvgStroke(vg);
+                }
+            }
+
             nvgRestore(vg);
             nvg_buffer_end(lp->nvg_buf, lp->fg_scene_buffer);
             return;
@@ -1630,7 +1664,7 @@ void launchpad_begin(aurade_launchpad_t *lp) {
     lp->file_count = 0;
     pthread_mutex_unlock(&lp->file_lock);
 
-    if (lp->server) server_reload_apps(lp->server);
+    if (lp->server) server_check_apps_changed(lp->server);
     {
         char lpath[512];
         lp_layout_path(lpath, sizeof(lpath));
@@ -1678,16 +1712,36 @@ void launchpad_update_progress(aurade_launchpad_t *lp, double progress) {
     lp_geom_t g;
     lp_compute_geom(lp, &g);
     const style_rule_t *sr_lp = lp->server ? styles_get(lp->server->styles, "launchpad", STYLE_STATE_NORMAL) : NULL;
-    bool css_anim = sr_lp && (sr_lp->has_translate_y || sr_lp->has_translate_x || sr_lp->has_scale);
-    double s0 = (css_anim && sr_lp->has_scale) ? sr_lp->anim_scale : (g.window_mode ? 0.92 : 1.06);
+    bool custom_anim = sr_lp && ((sr_lp->has_layout && strcasecmp(sr_lp->layout, "fullscreen") == 0) ||
+                                 sr_lp->has_translate_y || sr_lp->has_translate_x || sr_lp->has_scale);
+    bool btn_anchored = g.window_mode && !custom_anim && sr_lp && sr_lp->has_position;
+
+    double s0 = (custom_anim && sr_lp->has_scale) ? sr_lp->anim_scale
+                : (btn_anchored ? 0.72 : (g.window_mode ? 0.92 : 1.06));
     if (s0 < 0.1) s0 = 0.1;
     double scale = s0 + (1.0 - s0) * e;
-    double tx = (css_anim && sr_lp->has_translate_x) ? (sr_lp->anim_tx * (1.0 - e)) : 0.0;
-    double ty = (css_anim && sr_lp->has_translate_y) ? (sr_lp->anim_ty * (1.0 - e)) : 0.0;
-    bool bottom_anchor = g.window_mode && css_anim && sr_lp->has_translate_y && sr_lp->anim_ty > 0.0;
+    double tx = (custom_anim && sr_lp->has_translate_x) ? (sr_lp->anim_tx * (1.0 - e)) : 0.0;
+    double ty = (custom_anim && sr_lp->has_translate_y) ? (sr_lp->anim_ty * (1.0 - e)) : 0.0;
+    bool bottom_anchor = g.window_mode && custom_anim && sr_lp->has_translate_y && sr_lp->anim_ty > 0.0;
 
     double cx = g.window_mode ? (g.win_x + g.win_w * 0.5) : (sw * 0.5);
     double cy = g.window_mode ? (g.win_y + g.win_h * 0.5) : (sh * 0.5);
+    double ax = 0.5, ay = 0.5;
+    if (btn_anchored) {
+        if (sr_lp->position == STYLE_POS_BOTTOM_LEFT) {
+            ax = 0.05; ay = 1.0;
+            ty = 22.0 * (1.0 - e);
+        } else if (sr_lp->position == STYLE_POS_BOTTOM_RIGHT) {
+            ax = 0.95; ay = 1.0;
+            ty = 22.0 * (1.0 - e);
+        } else if (sr_lp->position == STYLE_POS_TOP_LEFT) {
+            ax = 0.05; ay = 0.0;
+            ty = -18.0 * (1.0 - e);
+        } else if (sr_lp->position == STYLE_POS_TOP_RIGHT) {
+            ax = 0.95; ay = 0.0;
+            ty = -18.0 * (1.0 - e);
+        }
+    }
 
     if (lp->fg_scene_buffer) {
         int bw = (lp->nvg_buf && lp->nvg_buf->width > 0) ? lp->nvg_buf->width : sw;
@@ -1696,8 +1750,10 @@ void launchpad_update_progress(aurade_launchpad_t *lp, double progress) {
         int dh = (int)lround(bh * scale);
         if (dw < 1) dw = 1;
         if (dh < 1) dh = 1;
-        double nx = cx - dw * 0.5 + tx;
-        double ny = bottom_anchor ? (g.win_y + g.win_h + 16.0 - dh + ty) : (cy - dh * 0.5 + ty);
+        double rest_x = cx - bw * 0.5;
+        double rest_y = cy - bh * 0.5;
+        double nx = rest_x + ax * (bw - dw) + tx;
+        double ny = bottom_anchor ? (g.win_y + g.win_h + 16.0 - dh + ty) : (rest_y + ay * (bh - dh) + ty);
         wlr_scene_buffer_set_dest_size(lp->fg_scene_buffer, dw, dh);
         wlr_scene_buffer_set_opacity(lp->fg_scene_buffer, (float)e);
         wlr_scene_node_set_position(&lp->fg_scene_buffer->node,
@@ -2253,6 +2309,16 @@ bool launchpad_handle_context_click(aurade_launchpad_t *lp, double x, double y) 
 void launchpad_handle_motion(aurade_launchpad_t *lp, double x, double y) {
     if (!lp || !lp->active) return;
 
+    if (lp->server && lp->server->topbar && topbar_power_menu_is_open(lp->server->topbar)) {
+        if (lp->hovered_index != -1 || lp->hovered_file_idx != -1) {
+            lp->hovered_index = -1;
+            lp->hovered_file_idx = -1;
+            launchpad_render(lp);
+        }
+        topbar_handle_motion(lp->server->topbar, x, y);
+        return;
+    }
+
     if (lp->ctx_open) {
         int r = lp_ctx_hit_row(lp, x, y);
         if (r != lp->ctx_hover_idx) {
@@ -2413,6 +2479,30 @@ bool launchpad_handle_press(aurade_launchpad_t *lp, double x, double y) {
             }
         }
         return true;
+    }
+
+    /* Power Menu button click in Launchpad (Lua-opt-in via launchpad-power) */
+    {
+        const style_rule_t *sr_lp_pwr = (lp->server && lp->server->styles)
+            ? styles_get(lp->server->styles, "launchpad-power", STYLE_STATE_NORMAL) : NULL;
+        lp_geom_t g;
+        lp_compute_geom(lp, &g);
+        if (g.window_mode && !lp->open_folder &&
+            sr_lp_pwr && sr_lp_pwr->has_display && !sr_lp_pwr->display_none) {
+            double pbtn_r = 15.0;
+            double px = g.win_x + g.win_w - 18.0 - pbtn_r;
+            double py = g.win_y + g.win_h - 24.0;
+            if (hypot(x - px, y - py) <= pbtn_r + 4.0) {
+                if (lp->server && lp->server->topbar) {
+                    if (topbar_power_menu_is_open(lp->server->topbar)) {
+                        topbar_close_power_menu(lp->server->topbar);
+                    } else {
+                        topbar_open_power_menu_at(lp->server->topbar, (int)px, (int)py);
+                    }
+                }
+                return true;
+            }
+        }
     }
 
     if (lp->open_folder) {

@@ -2331,6 +2331,7 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
     dock_refresh(view->server);
     if (view->server && view->server->mission_control) {
         mission_control_notify_view_mapped(view->server->mission_control, view);
+        view_ext_toplevel_register(view);
     }
     server_export_running_windows(view->server);
     if (view->server && view->server->ext) {
@@ -2432,6 +2433,7 @@ static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
     // Overviews hold raw pointers to windows: drop them before the view dies.
     if (view->server->mission_control) {
         mission_control_forget_view(view->server->mission_control, view);
+        view_ext_toplevel_destroy(view);
     }
 
     // The scene tree is owned by the compositor, not by wlroots. Destroying
@@ -2543,6 +2545,11 @@ static void xdg_toplevel_set_title(struct wl_listener *listener, void *data) {
     (void)data;
     aurade_view_t *view = wl_container_of(listener, view, set_title);
     if (!view || !view->xdg_toplevel) return;
+
+    view_ext_toplevel_update(view);
+    if (view->scene_tree && view->anim_type == VIEW_ANIM_NONE) {
+        view_set_opacity(view, 1.0f);
+    }
 
     if (view->server->focused_view == view && view->server->topbar) {
         const char *app_name = view->xdg_toplevel->title;

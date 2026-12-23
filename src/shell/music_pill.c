@@ -38,22 +38,27 @@ static void *phone_media_cmd_worker(void *arg) {
         inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
         struct timeval tv = {0, 400000};
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+            char req[416];
             char body[160];
             int blen = snprintf(body, sizeof(body),
                 "{\"action\":\"phone_media_control\",\"media_action\":\"%s\"}", action);
-            char hdr[256];
-            int hlen = snprintf(hdr, sizeof(hdr),
+            int rlen = snprintf(req, sizeof(req),
                 "POST /api/action HTTP/1.1\r\n"
                 "Host: 127.0.0.1:%d\r\n"
                 "Content-Type: application/json\r\n"
                 "Content-Length: %d\r\n"
-                "Connection: close\r\n\r\n",
-                CONNECT_API_PORT, blen);
-            ssize_t w = send(fd, hdr, (size_t)hlen, MSG_NOSIGNAL);
-            (void)w;
-            w = send(fd, body, (size_t)blen, MSG_NOSIGNAL);
-            (void)w;
+                "Connection: close\r\n\r\n%s",
+                CONNECT_API_PORT, blen, body);
+            if (rlen > 0) {
+                ssize_t w = send(fd, req, (size_t)rlen, MSG_NOSIGNAL);
+                if (w > 0) {
+                    char resp[64];
+                    ssize_t r = recv(fd, resp, sizeof(resp), 0);
+                    (void)r;
+                }
+            }
         }
         close(fd);
     }
@@ -286,17 +291,18 @@ static void music_pill_audio_start(aurade_music_pill_t *pill) {
 static void music_pill_audio_stop(aurade_music_pill_t *pill) {
     if (!pill || !pill->audio_running) return;
     pill->audio_running = false;
-    if (pill->audio_pid > 0) {
-        kill(pill->audio_pid, SIGTERM);
+    pid_t pid = pill->audio_pid;
+    pill->audio_pid = -1;
+    if (pid > 0) {
+        kill(pid, SIGKILL);
     }
     if (pill->audio_pipe_fd >= 0) {
         close(pill->audio_pipe_fd);
         pill->audio_pipe_fd = -1;
     }
-    pthread_join(pill->audio_thread, NULL);
-    if (pill->audio_pid > 0) {
-        waitpid(pill->audio_pid, NULL, 0);
-        pill->audio_pid = -1;
+    pthread_detach(pill->audio_thread);
+    if (pid > 0) {
+        waitpid(pid, NULL, WNOHANG);
     }
     pthread_mutex_lock(&pill->audio_lock);
     pill->audio_live = false;
@@ -374,28 +380,66 @@ static void music_pill_load_artwork(aurade_music_pill_t *pill) {
     snprintf(pill->loaded_art_path, sizeof(pill->loaded_art_path), "%s", filepath);
 }
 
+static uint64_t s_resume_ignore_until_ms = 0;
+
+typedef struct {
+    GDBusConnection *conn;
+    char bus_name[256];
+    char cmd[64];
+} mpris_cmd_req_t;
+
+static void *mpris_cmd_worker(void *arg) {
+    mpris_cmd_req_t *req = arg;
+    if (req && req->conn && req->bus_name[0] && req->cmd[0]) {
+        GVariant *res = g_dbus_connection_call_sync(
+            req->conn,
+            req->bus_name,
+            "/org/mpris/MediaPlayer2",
+            "org.mpris.MediaPlayer2.Player",
+            req->cmd,
+            NULL,
+            NULL,
+            G_DBUS_CALL_FLAGS_NONE,
+            500,
+            NULL,
+            NULL);
+        if (res) g_variant_unref(res);
+    }
+    if (req) {
+        if (req->conn) g_object_unref(req->conn);
+        free(req);
+    }
+    return NULL;
+}
+
 // Send MPRIS player method call ("PlayPause", "Previous", "Next")
 static void music_pill_send_cmd(aurade_music_pill_t *pill, const char *cmd) {
-    if (!pill || !pill->dbus_conn || !pill->player_bus_name[0]) return;
-    g_dbus_connection_call(pill->dbus_conn,
-                           pill->player_bus_name,
-                           "/org/mpris/MediaPlayer2",
-                           "org.mpris.MediaPlayer2.Player",
-                           cmd,
-                           NULL,
-                           NULL,
-                           G_DBUS_CALL_FLAGS_NONE,
-                           500,
-                           NULL,
-                           NULL,
-                           NULL);
+    if (!pill || !pill->dbus_conn || !pill->player_bus_name[0] || !cmd || !cmd[0]) return;
+    mpris_cmd_req_t *req = calloc(1, sizeof(*req));
+    if (req) {
+        req->conn = g_object_ref(pill->dbus_conn);
+        snprintf(req->bus_name, sizeof(req->bus_name), "%s", pill->player_bus_name);
+        snprintf(req->cmd, sizeof(req->cmd), "%s", cmd);
+        pthread_t th;
+        if (pthread_create(&th, NULL, mpris_cmd_worker, req) == 0) {
+            pthread_detach(th);
+        } else {
+            g_object_unref(req->conn);
+            free(req);
+        }
+    }
 
     if (strcmp(cmd, "PlayPause") == 0) {
         pill->playing = !pill->playing;
         pill->last_pos_update_ms = get_time_ms();
+        if (pill->playing) {
+            s_resume_ignore_until_ms = pill->last_pos_update_ms + 2000;
+        }
     }
 
-    music_pill_update(pill);
+    if (pill->overlay_open) {
+        music_pill_render_overlay(pill);
+    }
     if (pill->anim_timer) {
         wl_event_source_timer_update(pill->anim_timer, 16);
     }
@@ -550,14 +594,25 @@ static bool music_pill_query_player(aurade_music_pill_t *pill, const char *name)
                 pill->track_id[0] = '\0';
             }
 
+            static int64_t s_last_dbus_pos = -1;
             uint64_t now_ms = get_time_ms();
+            bool was_playing = pill->playing;
+            if (!was_playing && is_playing) {
+                s_resume_ignore_until_ms = now_ms + 2000;
+            }
             if (track_changed || !pill->active) {
                 pill->track_position = cur_pos;
-            } else if (is_playing) {
-                pill->track_position = cur_pos;
-            } else if (cur_pos < pill->track_position - 1000000) {
-                // Only accept backward seeks while paused; never advance forward while paused!
-                pill->track_position = cur_pos;
+                s_last_dbus_pos = cur_pos;
+            } else if (cur_pos != s_last_dbus_pos) {
+                s_last_dbus_pos = cur_pos;
+                if (is_playing && was_playing && now_ms >= s_resume_ignore_until_ms) {
+                    if (llabs(cur_pos - pill->track_position) > 1500000) {
+                        pill->track_position = cur_pos;
+                    }
+                } else if (cur_pos < pill->track_position - 1000000) {
+                    // Only accept backward seeks while paused or right on resume; never jump forward on resume!
+                    pill->track_position = cur_pos;
+                }
             }
 
             pill->last_pos_update_ms = now_ms;
@@ -670,6 +725,9 @@ static int music_pill_anim_tick(void *data) {
     aurade_music_pill_t *pill = data;
     if (!pill) return 0;
 
+    // Pump GLib default main context so GDBus PropertiesChanged / NameOwnerChanged signals fire immediately!
+    while (g_main_context_iteration(NULL, FALSE)) {}
+
     uint64_t now_ms = get_time_ms();
     static uint64_t last_mpris_poll_ms = 0;
     // D-Bus signals (PropertiesChanged, NameOwnerChanged) update state reactively.
@@ -713,6 +771,7 @@ static int music_pill_anim_tick(void *data) {
     // Advance track position smoothly between queries when playing
     if (pill->playing && pill->last_pos_update_ms > 0) {
         uint64_t diff_ms = now_ms - pill->last_pos_update_ms;
+        if (diff_ms > 250) diff_ms = 250;
         pill->track_position += (int64_t)diff_ms * 1000;
         if (pill->track_length > 0 && pill->track_position > pill->track_length) {
             pill->track_position = pill->track_length;
@@ -726,7 +785,12 @@ static int music_pill_anim_tick(void *data) {
         music_pill_audio_stop(pill);
     }
 
-    if (pill->playing || pill->is_animating || pill->overlay_open) {
+    bool tb_hidden = (pill->server && pill->server->topbar &&
+                      pill->server->topbar->hide_anim >= 0.995);
+    bool visible_anim = pill->is_animating || pill->overlay_open ||
+                        (pill->playing && !tb_hidden);
+
+    if (visible_anim) {
         pill->waveform_phase += 0.055;
         if (pill->waveform_phase > 2.0 * M_PI * 100.0) {
             pill->waveform_phase = 0.0;
@@ -757,7 +821,9 @@ static int music_pill_anim_tick(void *data) {
 
         music_pill_pos_t pos = music_pill_get_pos(pill);
         if (pos == MUSIC_PILL_POS_TOPBAR_CENTER && pill->server && pill->server->topbar) {
-            topbar_render(pill->server->topbar);
+            if (!tb_hidden && (!pill->overlay_open || pill->is_animating)) {
+                topbar_render(pill->server->topbar);
+            }
         } else if ((pos == MUSIC_PILL_POS_DOCK_LEFT || pos == MUSIC_PILL_POS_DOCK_RIGHT) &&
                    pill->server && pill->server->dock) {
             dock_render(pill->server->dock);
@@ -774,10 +840,12 @@ static int music_pill_anim_tick(void *data) {
     }
 
     int next_delay;
-    if (pill->is_animating || pill->playing) {
+    if (pill->is_animating || (pill->playing && !tb_hidden) || (pill->playing && pill->overlay_open)) {
         next_delay = 16;
     } else if (pill->overlay_open) {
         next_delay = 100;
+    } else if (pill->playing) {
+        next_delay = 250;
     } else {
         next_delay = 1000;
     }
@@ -802,8 +870,9 @@ aurade_music_pill_t *music_pill_create(aurade_server_t *server) {
     if (nvg_renderer_available()) {
         pill->overlay_nvg_buf = nvg_buffer_create((int)OVERLAY_WIDTH, (int)OVERLAY_HEIGHT);
     }
-    pill->overlay_scene = wlr_scene_buffer_create(server->overlay_tree, NULL);
-    pill->blur_node = wlr_scene_blur_create(server->overlay_tree, (int)OVERLAY_WIDTH, (int)OVERLAY_HEIGHT);
+    struct wlr_scene_tree *mp_tree = server->popup_tree ? server->popup_tree : server->overlay_tree;
+    pill->overlay_scene = wlr_scene_buffer_create(mp_tree, NULL);
+    pill->blur_node = wlr_scene_blur_create(mp_tree, (int)OVERLAY_WIDTH, (int)OVERLAY_HEIGHT);
     if (pill->blur_node) {
         wlr_scene_node_place_below(&pill->blur_node->node, &pill->overlay_scene->node);
         wlr_scene_blur_set_corner_radius(pill->blur_node, (int)OVERLAY_RADIUS);
@@ -933,6 +1002,32 @@ static void nvg_draw_mp_button(NVGcontext *vg, float cx, float cy, float r, int 
     }
 }
 
+static void nvg_draw_marquee_text(NVGcontext *vg, const char *text, float size, bool bold,
+                                  float r, float g, float b, float a,
+                                  float x, float cy, float max_w, double phase_rad) {
+    if (!vg || !text || !text[0] || max_w <= 4.0f) return;
+    float tw = nvg_text_width(vg, text, size, bold);
+    if (tw <= max_w) {
+        nvg_draw_text_clamped(vg, text, size, bold, r, g, b, a, x, cy, max_w);
+        return;
+    }
+    nvgSave(vg);
+    nvgIntersectScissor(vg, x, cy - size, max_w, size * 2.0f);
+    float gap = 36.0f;
+    float cycle_dist = tw + gap;
+    float speed = 28.0f;
+    double t = phase_rad / (0.055 * 60.0); // seconds from 60fps waveform_phase
+    double pause_s = 1.6;
+    double cycle_s = pause_s + (double)(cycle_dist / speed);
+    double ph = fmod(t, cycle_s);
+    float off = (ph > pause_s) ? (float)((ph - pause_s) * speed) : 0.0f;
+    nvg_draw_text(vg, text, size, bold, r, g, b, a, x - off, cy, false, true);
+    if (off > 0.0f) {
+        nvg_draw_text(vg, text, size, bold, r, g, b, a, x - off + cycle_dist, cy, false, true);
+    }
+    nvgRestore(vg);
+}
+
 static void nvg_draw_compact_pill_content(NVGcontext *vg, aurade_music_pill_t *pill,
                                           float fx, float fy, float fw, float fh, float alpha) {
     if (!vg || !pill || alpha <= 0.01f) return;
@@ -945,10 +1040,10 @@ static void nvg_draw_compact_pill_content(NVGcontext *vg, aurade_music_pill_t *p
     if (c_artist[0]) snprintf(label, sizeof(label), "%s  •  %s", c_title, c_artist);
     else snprintf(label, sizeof(label), "%s", c_title[0] ? c_title : "Media");
 
-    double icon_sz = 15.0, wave_w = 22.0, pad = 8.0;
+    double icon_sz = 15.0, wave_w = 22.0, pad = 8.0, gap = 8.0;
     double text_w = use_phone
-        ? ((double)fw - (pad + icon_sz + 7.0 + pad))
-        : ((double)fw - (pad + icon_sz + 7.0 + 9.0 + wave_w + pad));
+        ? ((double)fw - (pad + icon_sz + gap + pad))
+        : ((double)fw - (pad + icon_sz + gap + gap + wave_w + pad));
     if (text_w < 20.0) text_w = 20.0;
 
     nvgSave(vg);
@@ -971,11 +1066,11 @@ static void nvg_draw_compact_pill_content(NVGcontext *vg, aurade_music_pill_t *p
         nvg_draw_music_note_icon(vg, ix + isz * 0.5f, iy + isz * 0.5f, isz * 0.75f, nvgRGBAf(1, 1, 1, 0.95f));
     }
 
-    float tx = ix + isz + 7.0f;
-    nvg_draw_text_clamped(vg, label, 11.5f, true, 1.0f, 1.0f, 1.0f, 0.94f,
-                          tx, fy + fh * 0.5f, (float)text_w);
+    float tx = ix + isz + (float)gap;
+    nvg_draw_marquee_text(vg, label, 11.5f, true, 1.0f, 1.0f, 1.0f, 0.94f,
+                          tx, fy + fh * 0.5f, (float)text_w, pill->waveform_phase);
     if (!use_phone) {
-        nvg_draw_equalizer_waveform(vg, tx + (float)text_w + 9.0f + (float)wave_w * 0.5f,
+        nvg_draw_equalizer_waveform(vg, tx + (float)text_w + (float)gap + (float)wave_w * 0.5f,
                                     fy + (fh - 11.0f) * 0.5f, 11.0f, pill);
     }
     nvgRestore(vg);
@@ -1007,40 +1102,25 @@ void music_pill_render_topbar_nvg(aurade_music_pill_t *pill, NVGcontext *vg, int
     if (text_w > 180.0) text_w = 180.0;
     if (text_w < 60.0) text_w = 60.0;
 
-    double icon_sz = 15.0, wave_w = 22.0, pad = 8.0;
+    double icon_sz = 15.0, wave_w = 22.0, pad = 8.0, gap = 8.0;
     double w = use_phone
-        ? (pad + icon_sz + 7.0 + text_w + pad)
-        : (pad + icon_sz + 7.0 + text_w + 9.0 + wave_w + pad);
+        ? (pad + icon_sz + gap + text_w + pad)
+        : (pad + icon_sz + gap + text_w + gap + wave_w + pad);
     double x = (topbar_w - w) / 2.0;
 
     if (merged && pill->server && pill->server->topbar) {
         // Place cleanly in the empty left area of the merged shelf so it never overlaps centered dock icons
         aurade_topbar_t *tb = pill->server->topbar;
-        double left_x = (tb->sysmenu_w > 0.0) ? (tb->sysmenu_x + tb->sysmenu_w + 12.0) : 104.0;
-        double max_right = (double)topbar_w * 0.36;
-        if (pill->server->dock && pill->server->dock->item_count > 1) {
+        double left_x = 14.0;
+        if (tb->sysmenu_w > 0.0) {
+            left_x = tb->sysmenu_x + tb->sysmenu_w + 12.0;
+        } else if (pill->server->dock && pill->server->dock->item_count > 0) {
             aurade_dock_t *dk = pill->server->dock;
-            double first_center_left = (double)topbar_w;
-            for (int i = 0; i < dk->item_count; i++) {
-                if (dk->items[i].center_x > left_x + 40.0) {
-                    double edge = dk->items[i].center_x - dk->items[i].width * 0.5;
-                    if (edge < first_center_left) first_center_left = edge;
-                }
+            double rcx = dk->items[0].rest_center_x > 0.0 ? dk->items[0].rest_center_x : dk->items[0].center_x;
+            double rsz = dk->base_icon_size > 0 ? (double)dk->base_icon_size : dk->items[0].width;
+            if (rcx > 0.0 && rcx < (double)topbar_w * 0.25 && rsz > 0.0) {
+                left_x = rcx + rsz * 0.5 + 14.0;
             }
-            if (first_center_left < (double)topbar_w) {
-                max_right = first_center_left - 14.0;
-            }
-        }
-        double avail = max_right - left_x;
-        if (avail < 90.0) {
-            // Too narrow for pill next to icons — hide cleanly instead of overlapping
-            pill->pill_w = 0.0;
-            return;
-        }
-        if (w > avail) {
-            w = avail;
-            text_w = w - (pad + icon_sz + 7.0 + 9.0 + wave_w + pad);
-            if (text_w < 24.0) text_w = 24.0;
         }
         x = left_x;
     }
@@ -1104,14 +1184,20 @@ static void music_pill_render_overlay(aurade_music_pill_t *pill) {
                       (double)pill->server->screen_width : 1920.0;
     bool tb_bottom = (pill->server && pill->server->topbar && topbar_is_bottom(pill->server->topbar));
     bool tb_merged = (pill->server && pill->server->topbar && topbar_is_merged(pill->server->topbar));
+    double tb_hide = (pill->server && pill->server->topbar) ? pill->server->topbar->hide_anim : 0.0;
+    double tb_h = (pill->server && pill->server->topbar) ? (double)pill->server->topbar->height : 28.0;
     int scene_x = (int)((screen_w - OVERLAY_WIDTH) / 2.0);
-    int scene_y = 3;
+    int scene_y = 3 - (int)lround(tb_h * tb_hide);
     double bx = (OVERLAY_WIDTH - curr_w) / 2.0;
     double by = 0.0;
     if (tb_bottom && pill->server && pill->server->topbar) {
-        scene_y = topbar_effective_y(pill->server->topbar) - (int)target_h - 8;
+        double tb_y = (double)topbar_effective_y(pill->server->topbar) + tb_h * tb_hide;
+        double end_bottom = tb_y - 8.0;
+        double start_bottom = tb_y + pill->pill_y + start_h;
+        double cur_bottom = start_bottom + (end_bottom - start_bottom) * p;
+        scene_y = (int)lround(cur_bottom - curr_h);
         if (scene_y < 8) scene_y = 8;
-        by = target_h - curr_h;
+        by = 0.0;
         if (tb_merged && pill->pill_w > 0.0) {
             scene_x = (int)lround(pill->pill_x);
             if (scene_x < 10) scene_x = 10;
@@ -1145,6 +1231,7 @@ static void music_pill_render_overlay(aurade_music_pill_t *pill) {
             wlr_scene_blur_set_corner_radius(pill->blur_node, br);
             wlr_scene_blur_set_liquid_glass(pill->blur_node, gmp.liquid_glass);
             wlr_scene_blur_set_strength(pill->blur_node, (float)gmp.blur);
+            wlr_scene_node_raise_to_top(&pill->overlay_scene->node);
             wlr_scene_node_place_below(&pill->blur_node->node, &pill->overlay_scene->node);
             wlr_scene_node_set_enabled(&pill->blur_node->node, true);
         } else {
@@ -1180,9 +1267,10 @@ static void music_pill_render_overlay(aurade_music_pill_t *pill) {
                 nvgStrokeWidth(vg, sr_mp->has_border_width ? sr_mp->border_width : 1.0f);
                 nvgStroke(vg);
             } else if (glass_enabled) {
+                float fop = (float)gmp.opacity;
                 nvgFillPaint(vg, nvgLinearGradient(vg, fbx, fby, fbx, fby + fch,
-                                                   nvgRGBAf(0.14f, 0.16f, 0.22f, 0.28f),
-                                                   nvgRGBAf(0.06f, 0.07f, 0.10f, 0.40f)));
+                                                   nvgRGBAf(0.22f, 0.22f, 0.24f, 0.12f * fop),
+                                                   nvgRGBAf(0.10f, 0.10f, 0.12f, 0.20f * fop)));
                 nvgFill(vg);
                 nvg_draw_refractive_glass_rim(vg, fbx, fby, fcw, fch, fcr, 0.85f);
             } else {
@@ -1233,8 +1321,8 @@ static void music_pill_render_overlay(aurade_music_pill_t *pill) {
                     }
 
                     float tx = art_x + art_sz + 12.0f;
-                    nvg_draw_text_clamped(vg, pill->title[0] ? pill->title : "Music", 13.5f, true, 1.0f, 1.0f, 1.0f, 0.98f, tx, fby + 22.0f, 145.0f);
-                    nvg_draw_text_clamped(vg, pill->artist[0] ? pill->artist : "Media Player", 11.0f, false, 1.0f, 1.0f, 1.0f, 0.65f, tx, fby + 38.0f, 145.0f);
+                    nvg_draw_marquee_text(vg, pill->title[0] ? pill->title : "Music", 13.5f, true, 1.0f, 1.0f, 1.0f, 0.98f, tx, fby + 22.0f, 145.0f, pill->waveform_phase);
+                    nvg_draw_marquee_text(vg, pill->artist[0] ? pill->artist : "Media Player", 11.0f, false, 1.0f, 1.0f, 1.0f, 0.65f, tx, fby + 38.0f, 145.0f, pill->waveform_phase);
 
                     float sy = fby + 52.0f;
                     nvgBeginPath(vg);
@@ -1435,31 +1523,31 @@ bool music_pill_handle_overlay_click(aurade_music_pill_t *pill, double x, double
     double lx = x - pill->overlay_x;
     double ly = y - pill->overlay_y;
 
-    if (pill->prev_btn_r > 0 && hypot(lx - pill->prev_btn_x, ly - pill->prev_btn_y) <= pill->prev_btn_r + 4.0) {
+    if (pill->prev_btn_r > 0 && hypot(lx - pill->prev_btn_x, ly - pill->prev_btn_y) <= pill->prev_btn_r + 8.0) {
         music_pill_send_cmd(pill, "Previous");
         return true;
     }
-    if (pill->play_btn_r > 0 && hypot(lx - pill->play_btn_x, ly - pill->play_btn_y) <= pill->play_btn_r + 4.0) {
+    if (pill->play_btn_r > 0 && hypot(lx - pill->play_btn_x, ly - pill->play_btn_y) <= pill->play_btn_r + 8.0) {
         music_pill_send_cmd(pill, "PlayPause");
         return true;
     }
-    if (pill->next_btn_r > 0 && hypot(lx - pill->next_btn_x, ly - pill->next_btn_y) <= pill->next_btn_r + 4.0) {
+    if (pill->next_btn_r > 0 && hypot(lx - pill->next_btn_x, ly - pill->next_btn_y) <= pill->next_btn_r + 8.0) {
         music_pill_send_cmd(pill, "Next");
         return true;
     }
 
-    if (pill->p_prev_r > 0 && hypot(lx - pill->p_prev_x, ly - pill->p_prev_y) <= pill->p_prev_r + 4.0) {
+    if (pill->p_prev_r > 0 && hypot(lx - pill->p_prev_x, ly - pill->p_prev_y) <= pill->p_prev_r + 8.0) {
         music_pill_send_phone_cmd("previous");
         return true;
     }
-    if (pill->p_play_r > 0 && hypot(lx - pill->p_play_x, ly - pill->p_play_y) <= pill->p_play_r + 4.0) {
+    if (pill->p_play_r > 0 && hypot(lx - pill->p_play_x, ly - pill->p_play_y) <= pill->p_play_r + 8.0) {
         pill->phone_playing = !pill->phone_playing;
         music_pill_send_phone_cmd("play_pause");
         music_pill_render_overlay(pill);
         if (pill->server) schedule_all_outputs(pill->server);
         return true;
     }
-    if (pill->p_next_r > 0 && hypot(lx - pill->p_next_x, ly - pill->p_next_y) <= pill->p_next_r + 4.0) {
+    if (pill->p_next_r > 0 && hypot(lx - pill->p_next_x, ly - pill->p_next_y) <= pill->p_next_r + 8.0) {
         music_pill_send_phone_cmd("next");
         return true;
     }

@@ -846,6 +846,11 @@ void topbar_render(aurade_topbar_t *bar) {
 
             // System menu sun logo (far left normally, or tucked neatly beside Launchpad when lp_left)
             {
+                const style_rule_t *sr_pwr = bar->server ? styles_get(bar->server->styles, "topbar-power", STYLE_STATE_NORMAL) : NULL;
+                if (sr_pwr && sr_pwr->has_display && sr_pwr->display_none) {
+                    bar->sysmenu_x = 0; bar->sysmenu_y = 0;
+                    bar->sysmenu_w = 0; bar->sysmenu_h = 0;
+                } else {
                 double sm_h = merged ? fmin((double)h - 12.0, 30.0 * ui_sc) : (double)(h - 6);
                 double sm_w = merged ? sm_h : 28.0;
                 double sm_x = merged ? 8.0 : 4.0;
@@ -870,6 +875,7 @@ void topbar_render(aurade_topbar_t *bar) {
                 }
                 nvg_draw_sun_icon(vg, (float)(bar->sysmenu_x + bar->sysmenu_w * 0.5),
                                   fh * 0.5f + 0.5f, 14.0f * ui_sc, nvgRGBAf(1.0f, 1.0f, 1.0f, 0.94f));
+                }
             }
 
             // Clock (compact date + time when merged into ChromeOS shelf)
@@ -1084,6 +1090,7 @@ void topbar_render(aurade_topbar_t *bar) {
                 double rec_w = 8.0 + 8.0 + 5.0 + dur_w + 6.0 + 8.0 + 8.0, rec_h = 20.0;
                 cursor_x -= rec_w;
                 bar->rec_x = cursor_x; bar->rec_y = (h - rec_h) * 0.5; bar->rec_w = rec_w; bar->rec_h = rec_h;
+                bar->right_tray_left_x = cursor_x;
 
                 nvgBeginPath(vg);
                 nvgRoundedRect(vg, (float)bar->rec_x, (float)bar->rec_y, (float)rec_w, (float)rec_h, (float)(rec_h * 0.5));
@@ -1138,6 +1145,24 @@ void topbar_render(aurade_topbar_t *bar) {
                 nvgRestore(vg);
             }
             nvg_buffer_end(bar->nvg_buf, bar->scene_buffer);
+
+            if (merged && bar->server && bar->server->dock) {
+                static double s_prev_right_x = -1.0;
+                static double s_prev_mp_right = -1.0;
+                double cur_right_x = bar->right_tray_left_x;
+                double cur_mp_right = 0.0;
+                if (bar->server->music_pill &&
+                    (bar->server->music_pill->active || bar->server->music_pill->phone_active) &&
+                    bar->server->music_pill->pill_w > 0.0) {
+                    cur_mp_right = bar->server->music_pill->pill_x + bar->server->music_pill->pill_w;
+                }
+                if (fabs(cur_right_x - s_prev_right_x) > 0.5 || fabs(cur_mp_right - s_prev_mp_right) > 0.5) {
+                    s_prev_right_x = cur_right_x;
+                    s_prev_mp_right = cur_mp_right;
+                    bar->server->dock->needs_render = true;
+                    dock_render(bar->server->dock);
+                }
+            }
         }
     }
 
@@ -1157,6 +1182,9 @@ void topbar_render(aurade_topbar_t *bar) {
 // -------------------------------------------------------------
 
 static int power_menu_scene_x(const aurade_topbar_t *bar) {
+    if (bar && bar->power_menu_custom_pos) {
+        return bar->power_menu_custom_x;
+    }
     if (bar && bar->sysmenu_w > 0.0 && bar->sysmenu_x > (double)bar->width * 0.5) {
         int x = (int)lround(bar->sysmenu_x + bar->sysmenu_w * 0.5 - POWER_MENU_BUFFER_W * 0.5);
         int max_x = bar->width - POWER_MENU_BUFFER_W - 4;
@@ -1168,6 +1196,9 @@ static int power_menu_scene_x(const aurade_topbar_t *bar) {
 }
 
 static int power_menu_scene_y(const aurade_topbar_t *bar) {
+    if (bar && bar->power_menu_custom_pos) {
+        return bar->power_menu_custom_y;
+    }
     if (topbar_is_bottom(bar)) {
         int ty = topbar_effective_y(bar);
         int y = ty - POWER_MENU_BUFFER_H - 4;
@@ -2225,6 +2256,27 @@ static void topbar_close_res_menu(aurade_topbar_t *bar) {
 }
 
 void topbar_open_power_menu(aurade_topbar_t *bar) {
+    if (!bar) return;
+    topbar_open_power_menu_at(bar, -1, -1);
+}
+
+void topbar_open_power_menu_at(aurade_topbar_t *bar, int anchor_x, int anchor_y) {
+    if (!bar) return;
+    if (anchor_x >= 0 && anchor_y >= 0) {
+        int sw = (bar->server && bar->server->screen_width > 0) ? bar->server->screen_width : bar->width;
+        int sh = (bar->server && bar->server->screen_height > 0) ? bar->server->screen_height : 1080;
+        int x = anchor_x - POWER_MENU_BUFFER_W + 24;
+        int y = anchor_y - POWER_MENU_BUFFER_H - 8;
+        if (x < 8) x = 8;
+        if (x + POWER_MENU_BUFFER_W > sw - 8) x = sw - POWER_MENU_BUFFER_W - 8;
+        if (y < 8) y = 8;
+        if (y + POWER_MENU_BUFFER_H > sh - 8) y = sh - POWER_MENU_BUFFER_H - 8;
+        bar->power_menu_custom_pos = true;
+        bar->power_menu_custom_x = x;
+        bar->power_menu_custom_y = y;
+    } else {
+        bar->power_menu_custom_pos = false;
+    }
     if (bar->bat_menu_open) topbar_close_bat_menu(bar);
     if (bar->res_menu_open) topbar_close_res_menu(bar);
     bar->power_menu_state = POWER_MENU_OPEN;
@@ -2480,7 +2532,8 @@ bool topbar_handle_click(aurade_topbar_t *bar, double x, double y) {
     }
 
     // Sun logo toggles the system power menu.
-    if (x >= bar->sysmenu_x && x <= bar->sysmenu_x + bar->sysmenu_w &&
+    if (bar->sysmenu_w > 0 &&
+        x >= bar->sysmenu_x && x <= bar->sysmenu_x + bar->sysmenu_w &&
         y >= bar->sysmenu_y && y <= bar->sysmenu_y + bar->sysmenu_h) {
         if (bar->power_menu_state == POWER_MENU_CLOSED) {
             topbar_open_power_menu(bar);

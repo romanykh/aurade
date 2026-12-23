@@ -209,6 +209,7 @@ static void xwayland_surface_map(struct wl_listener *listener, void *data) {
     server_export_running_windows(server);
     if (!xsurface->override_redirect && server->mission_control) {
         mission_control_notify_view_mapped(server->mission_control, view);
+        view_ext_toplevel_register(view);
     }
 }
 
@@ -232,6 +233,7 @@ static void xwayland_surface_unmap(struct wl_listener *listener, void *data) {
 
     if (server->mission_control) {
         mission_control_forget_view(server->mission_control, view);
+        view_ext_toplevel_destroy(view);
     }
 
     if (xsurface && !xsurface->override_redirect) {
@@ -287,6 +289,7 @@ static void xwayland_surface_destroy(struct wl_listener *listener, void *data) {
 
     if (server->mission_control) {
         mission_control_forget_view(server->mission_control, view);
+        view_ext_toplevel_destroy(view);
     }
 
     if (server->active_constraint && view->xwayland_surface &&

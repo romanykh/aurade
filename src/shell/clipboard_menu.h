@@ -56,6 +56,7 @@ typedef struct aurade_clipboard_menu {
     struct wl_resource *dnd_offer;
 
     struct wl_listener set_selection;
+    struct wl_event_source *sel_defer_timer;
     struct wl_list pending_reads;
 
     // Aura Connect shared clipboard bridge (~/.cache/aurade/clip_sync/)

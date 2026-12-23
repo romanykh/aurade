@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define STYLE_MAX_RULES 128
+#define STYLE_MAX_RULES 256
 #define STYLE_MAX_VARS  64
 
 typedef enum {

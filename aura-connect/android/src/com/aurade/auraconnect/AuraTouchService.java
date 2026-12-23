@@ -328,7 +328,7 @@ public class AuraTouchService extends AccessibilityService {
         scrollAccumX += dx;
         scrollAccumY += dy;
         long now = SystemClock.uptimeMillis();
-        if (now - lastScrollDispatchMs < 85L) return;
+        if (now - lastScrollDispatchMs < 140L) return;
         lastScrollDispatchMs = now;
 
         float sx = scrollAccumX;
@@ -345,16 +345,39 @@ public class AuraTouchService extends AccessibilityService {
         float moveX = 0f;
         float moveY = 0f;
         if (Math.abs(sy) >= Math.abs(sx)) {
-            float mag = Math.max(sz[1] * 0.14f, Math.min(sz[1] * 0.34f, Math.abs(sy) * 18f));
+            float mag = Math.max(sz[1] * 0.14f, Math.min(sz[1] * 0.26f, Math.abs(sy) * 14f));
             // Wheel down (sy > 0) scrolls page down => swipe finger UP
             moveY = sy > 0f ? -mag : mag;
         } else {
-            float mag = Math.max(sz[0] * 0.18f, Math.min(sz[0] * 0.45f, Math.abs(sx) * 18f));
+            float mag = Math.max(sz[0] * 0.16f, Math.min(sz[0] * 0.32f, Math.abs(sx) * 14f));
             moveX = sx > 0f ? -mag : mag;
         }
         float x2 = Math.max(10f, Math.min(sz[0] - 10f, cx + moveX));
         float y2 = Math.max(10f, Math.min(sz[1] - 10f, cy + moveY));
-        dispatchGestureClean(cx, cy, x2, y2, 120L);
+        // Swipe smoothly and briefly hold at the end so Android's VelocityTracker
+        // registers near-zero release velocity (strong scroll, minimal fling inertia).
+        try {
+            Path p1 = new Path();
+            p1.moveTo(cx, cy);
+            p1.lineTo(x2, y2);
+            GestureDescription.StrokeDescription s1 =
+                    new GestureDescription.StrokeDescription(p1, 0L, 190L, true);
+            Path p2 = new Path();
+            p2.moveTo(x2, y2);
+            p2.lineTo(x2, y2);
+            GestureDescription.StrokeDescription s2 = s1.continueStroke(p2, 190L, 70L, false);
+            GestureDescription.Builder b1 = new GestureDescription.Builder().addStroke(s1);
+            dispatchGesture(b1.build(), new GestureResultCallback() {
+                @Override
+                public void onCompleted(GestureDescription gd) {
+                    try {
+                        dispatchGesture(new GestureDescription.Builder().addStroke(s2).build(), null, null);
+                    } catch (Exception ignored) {}
+                }
+            }, null);
+        } catch (Exception e) {
+            dispatchGestureClean(cx, cy, x2, y2, 240L);
+        }
     }
 
     public void handleTextInput(String text) {

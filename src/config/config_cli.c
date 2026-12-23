@@ -1,4 +1,3 @@
-#define _GNU_SOURCE
 #include "config.h"
 
 #include <ctype.h>
@@ -84,6 +83,7 @@ static const key_def_t KEYS[] = {
     KB("dock.enabled", dock_enabled), KB("dock.autohide", dock_autohide),
     KB("dock.intellihide", dock_intellihide), KI("dock.icon_size", dock_icon_size, 16, 128),
     KB("dock.magnification", dock_magnification),
+    KB("dock.hover_highlight", dock_hover_highlight),
     KD("dock.max_scale", dock_max_scale, 1.0, 2.2), KD("dock.mag_radius", dock_mag_radius, 40, 300),
     KS("dock.theme", dock_theme, "modern|table_3d|plank"),
     KS("dock.position", dock_position, "bottom|left|right"),

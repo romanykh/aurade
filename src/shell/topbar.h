@@ -59,6 +59,9 @@ typedef struct aurade_topbar {
     power_action_t pm_last_confirm;
     int power_menu_hover_row;      // -1 = no row hovered
     int power_menu_confirm_hover;  // 0 = none, 1 = cancel, 2 = confirm
+    bool power_menu_custom_pos;
+    int power_menu_custom_x;
+    int power_menu_custom_y;
     double pm_anim;
     bool pm_target;
     double pm_view_anim;           // 0.0 = main menu list, 1.0 = confirm screen
@@ -138,6 +141,7 @@ void topbar_destroy(aurade_topbar_t *bar);
 // System/power menu. Clicks anywhere on screen are consumed while this is open.
 bool topbar_power_menu_is_open(aurade_topbar_t *bar);
 void topbar_open_power_menu(aurade_topbar_t *bar);
+void topbar_open_power_menu_at(aurade_topbar_t *bar, int anchor_x, int anchor_y);
 void topbar_close_power_menu(aurade_topbar_t *bar);
 bool topbar_handle_power_menu_click(aurade_topbar_t *bar, double x, double y);
 
