@@ -1762,12 +1762,45 @@ void mission_control_tick(aurade_mission_control_t *mc, double dt) {
 
 void mission_control_handle_axis(aurade_mission_control_t *mc, enum wl_pointer_axis orientation,
                                  double delta, int32_t delta_discrete) {
-    // Workspace switching only responds to 3-finger horizontal touchpad gestures,
-    // never mouse wheel up/down or 2-finger touchpad scrolling.
-    (void)mc;
     (void)orientation;
-    (void)delta;
-    (void)delta_discrete;
+    if (!mc || !mc->server || !mc->active || mc->is_dragging) return;
+
+    int num_ws = mc->server->num_workspaces > 0 ? mc->server->num_workspaces : DEFAULT_WORKSPACES;
+    if (num_ws <= 1) return;
+
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now_ms = (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+
+    static uint64_t last_switch_ms = 0;
+    static double scroll_accum = 0.0;
+
+    if (now_ms - last_switch_ms < 120) {
+        return;
+    }
+
+    int dir = 0;
+    if (delta_discrete != 0) {
+        dir = (delta_discrete > 0) ? 1 : -1;
+        scroll_accum = 0.0;
+    } else if (fabs(delta) > 0.001) {
+        scroll_accum += delta;
+        if (fabs(scroll_accum) >= 35.0) {
+            dir = (scroll_accum > 0.0) ? 1 : -1;
+            scroll_accum = 0.0;
+        }
+    }
+
+    if (dir != 0) {
+        int cur = mc->server->current_workspace;
+        int target = cur + dir;
+        if (target < 0) target = 0;
+        if (target >= num_ws) target = num_ws - 1;
+        if (target != cur) {
+            last_switch_ms = now_ms;
+            mission_control_switch_workspace(mc, target);
+        }
+    }
 }
 
 
@@ -1880,6 +1913,27 @@ static aura_image_t *mc_downscale_buffer(const uint8_t *src, uint32_t fmt,
     return img;
 }
 
+typedef struct {
+    struct wlr_surface *root;
+    struct wlr_surface *best_sub;
+    int best_area;
+} mc_subsurface_pick_t;
+
+static void mc_pick_subsurface_cb(struct wlr_surface *surface, int sx, int sy, void *data) {
+    (void)sx; (void)sy;
+    mc_subsurface_pick_t *pick = data;
+    if (!surface || surface == pick->root) return;
+    int w = surface->current.width;
+    int h = surface->current.height;
+    if (w <= 0 || h <= 0) return;
+    if (!surface->buffer && !wlr_surface_get_texture(surface)) return;
+    int area = w * h;
+    if (area > pick->best_area) {
+        pick->best_area = area;
+        pick->best_sub = surface;
+    }
+}
+
 static aura_image_t *mc_get_view_thumb(aurade_view_t *v) {
     if (!v) return NULL;
     struct wlr_surface *surf = NULL;
@@ -1895,28 +1949,43 @@ static aura_image_t *mc_get_view_thumb(aurade_view_t *v) {
     }
 
     if (!surf) return v->thumb_surface;
-    if (v->thumb_surface && !v->thumb_dirty && v->thumb_seq == surf->current.seq) {
+
+    // Apps like Firefox (WebRender) render their real content in a Wayland
+    // subsurface while keeping the root xdg_surface as a blank/gray backdrop.
+    // If a child subsurface covers most of the window, capture it instead.
+    struct wlr_surface *cap_surf = surf;
+    int root_w = crop_w > 0 ? crop_w : surf->current.width;
+    int root_h = crop_h > 0 ? crop_h : surf->current.height;
+    int root_area = (root_w > 0 && root_h > 0) ? (root_w * root_h) : 0;
+    mc_subsurface_pick_t pick = { .root = surf, .best_sub = NULL, .best_area = 0 };
+    wlr_surface_for_each_surface(surf, mc_pick_subsurface_cb, &pick);
+    if (pick.best_sub && (root_area == 0 || pick.best_area >= root_area / 2)) {
+        cap_surf = pick.best_sub;
+        crop_x = 0; crop_y = 0; crop_w = 0; crop_h = 0;
+    }
+
+    if (v->thumb_surface && !v->thumb_dirty && v->thumb_seq == cap_surf->current.seq) {
         return v->thumb_surface;
     }
 
     aura_image_t *next_thumb = NULL;
 
-    if (surf->buffer) {
+    if (cap_surf->buffer) {
         void *src_data = NULL;
         uint32_t fmt = 0;
         size_t src_stride = 0;
-        if (wlr_buffer_begin_data_ptr_access(&surf->buffer->base,
+        if (wlr_buffer_begin_data_ptr_access(&cap_surf->buffer->base,
                 WLR_BUFFER_DATA_PTR_ACCESS_READ, &src_data, &fmt, &src_stride)) {
             next_thumb = mc_downscale_buffer(
                 (const uint8_t *)src_data, fmt,
-                surf->buffer->base.width, surf->buffer->base.height, src_stride,
+                cap_surf->buffer->base.width, cap_surf->buffer->base.height, src_stride,
                 crop_x, crop_y, crop_w, crop_h);
-            wlr_buffer_end_data_ptr_access(&surf->buffer->base);
+            wlr_buffer_end_data_ptr_access(&cap_surf->buffer->base);
         }
     }
 
     if (!next_thumb) {
-        struct wlr_texture *tex = wlr_surface_get_texture(surf);
+        struct wlr_texture *tex = wlr_surface_get_texture(cap_surf);
         if (tex && tex->width > 0 && tex->height > 0) {
             uint32_t raw_stride = (uint32_t)tex->width * 4;
             uint8_t *raw = malloc((size_t)raw_stride * (size_t)tex->height);
@@ -1940,7 +2009,7 @@ static aura_image_t *mc_get_view_thumb(aurade_view_t *v) {
     if (next_thumb) {
         if (v->thumb_surface) aura_image_unref(v->thumb_surface);
         v->thumb_surface = next_thumb;
-        v->thumb_seq = surf->current.seq;
+        v->thumb_seq = cap_surf->current.seq;
         v->thumb_dirty = false;
     }
     return v->thumb_surface;

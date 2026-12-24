@@ -121,6 +121,10 @@ static const int PAGES_COUNT = sizeof(PAGES) / sizeof(PAGES[0]);
 
 void apply_theme(bool dark_mode) {
     if (!g_css_provider) return;
+    GtkSettings *gs = gtk_settings_get_default();
+    if (gs) {
+        g_object_set(gs, "gtk-application-prefer-dark-theme", dark_mode ? TRUE : FALSE, NULL);
+    }
     const char *base_css = settings_get_css(dark_mode);
     const char *acc = (g_config.accent_color[0] == '#') ? g_config.accent_color : "#007AFF";
     char accent_css[1024];
@@ -376,6 +380,8 @@ static void on_app_activate(GtkApplication *app, gpointer user_data) {
     GtkWidget *htitle = gtk_label_new("System Settings");
     gtk_widget_add_css_class(htitle, "header-title");
     gtk_header_bar_set_title_widget(GTK_HEADER_BAR(header), htitle);
+    gtk_header_bar_set_show_title_buttons(GTK_HEADER_BAR(header), TRUE);
+    gtk_header_bar_set_decoration_layout(GTK_HEADER_BAR(header), "close,minimize,maximize:");
 
     g_status_label = gtk_label_new("Saved");
     gtk_widget_set_valign(g_status_label, GTK_ALIGN_CENTER);

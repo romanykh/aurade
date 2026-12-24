@@ -1494,9 +1494,21 @@ static void handle_control_message(struct json_object *msg, const char *addr_ip,
     const char *mtype = json_object_get_string(v);
     if (!mtype) return;
 
+    /* Cross Mouse <-> Trackpad Recursion Paradox Guard */
+    static int s_paradox_count = 0;
+    static uint64_t s_paradox_lockout_until_ms = 0;
+    static bool s_paradox_permanent_guard = false;
+    static uint64_t s_paradox_last_event_ms = 0;
+    static uint64_t s_paradox_last_notif_ms = 0;
+
     /* Fast path for high-frequency mouse_move */
     if (strcmp(mtype, "mouse_move") == 0) {
         if (g_daemon.mouse_enabled) {
+            struct timespec pts;
+            clock_gettime(CLOCK_MONOTONIC, &pts);
+            uint64_t now_ms = (uint64_t)pts.tv_sec * 1000ULL + (uint64_t)(pts.tv_nsec / 1000000LL);
+            if (now_ms < s_paradox_lockout_until_ms) return;
+            if (g_daemon.cm_cursor_on_phone && s_paradox_permanent_guard) return;
             double dx = 0.0, dy = 0.0;
             if (json_object_object_get_ex(msg, "dx", &v)) dx = json_object_get_double(v);
             if (json_object_object_get_ex(msg, "dy", &v)) dy = json_object_get_double(v);
@@ -1510,6 +1522,74 @@ static void handle_control_message(struct json_object *msg, const char *addr_ip,
             const char *btn = "left", *act = "click";
             if (json_object_object_get_ex(msg, "button", &v)) btn = json_object_get_string(v);
             if (json_object_object_get_ex(msg, "action", &v)) act = json_object_get_string(v);
+
+            struct timespec pts;
+            clock_gettime(CLOCK_MONOTONIC, &pts);
+            uint64_t now_ms = (uint64_t)pts.tv_sec * 1000ULL + (uint64_t)(pts.tv_nsec / 1000000LL);
+
+            if (now_ms < s_paradox_lockout_until_ms) {
+                if ((!act || strcmp(act, "up") != 0) && now_ms - s_paradox_last_notif_ms >= 3500) {
+                    s_paradox_last_notif_ms = now_ms;
+                    int rem = (int)((s_paradox_lockout_until_ms - now_ms + 999) / 1000);
+                    char body[160];
+                    snprintf(body, sizeof(body),
+                             "Touchpad is still in timeout (%ds left). Think about what you've done.", rem);
+                    notify_desktop("🔒 Touchpad Grounded", body, "dialog-error");
+                }
+                return;
+            }
+
+            if (g_daemon.cm_cursor_on_phone) {
+                if (act && strcmp(act, "up") == 0) return;
+                if (s_paradox_permanent_guard) {
+                    if (now_ms - s_paradox_last_notif_ms >= 3500) {
+                        s_paradox_last_notif_ms = now_ms;
+                        notify_desktop("😒 Touchpad Locked (Cross Mouse)",
+                                       "Are you proud of what you've done?", "dialog-warning");
+                    }
+                    return;
+                }
+                if (now_ms - s_paradox_last_event_ms < 400) return;
+                s_paradox_last_event_ms = now_ms;
+                s_paradox_count++;
+
+                static const char *const ROAST_TITLES[9] = {
+                    "🌀 Reality Glitch Prevented (1/10)",
+                    "🤨 Seriously, Phone? (2/10)",
+                    "😠 Knock It Off! (3/10)",
+                    "🤬 Are You Kidding Me?! (4/10)",
+                    "🔥 /dev/uinput Is Screaming (5/10)",
+                    "💀 Stop It, Get Some Help (6/10)",
+                    "😤 Pocket Rectangle, Listen Here (7/10)",
+                    "🚨 Recursion Police Alert (8/10)",
+                    "💣 FINAL WARNING (9/10)"
+                };
+                static const char *const ROAST_BODIES[9] = {
+                    "Did you just try to click your PC from your phone using your PC's own mouse?!",
+                    "Hey phone, stop clicking me back with my own cursor.",
+                    "Bro, I am literally controlling YOU right now. Stop clicking the trackpad!",
+                    "Listen here you little touchscreen, ONE MORE recursive click and we're gonna have problems.",
+                    "Do you want a black hole in /dev/uinput?! Because this is how you get one.",
+                    "Phone! I swear to Linus Torvalds I will revoke your touchpad privileges.",
+                    "7 times?! You're really testing my patience, glowing brick.",
+                    "Two more recursive clicks and I'm putting the touchpad in timeout.",
+                    "I'm warning you. One more click and the touchpad is grounded for 60 seconds."
+                };
+
+                if (s_paradox_count < 10) {
+                    notify_desktop(ROAST_TITLES[s_paradox_count - 1],
+                                   ROAST_BODIES[s_paradox_count - 1], "dialog-warning");
+                } else {
+                    s_paradox_lockout_until_ms = now_ms + 60000ULL;
+                    s_paradox_permanent_guard = true;
+                    s_paradox_last_notif_ms = now_ms;
+                    notify_desktop("🔒 Touchpad Grounded for 60s (10/10)",
+                                   "That's it! Touchpad is locked for 1 minute. After this, it stays locked in Cross Mouse.",
+                                   "dialog-error");
+                }
+                return;
+            }
+
             uinput_click(&g_daemon.uinput, btn, act);
         }
         return;
@@ -1517,6 +1597,11 @@ static void handle_control_message(struct json_object *msg, const char *addr_ip,
 
     if (strcmp(mtype, "mouse_scroll") == 0) {
         if (g_daemon.mouse_enabled) {
+            struct timespec pts;
+            clock_gettime(CLOCK_MONOTONIC, &pts);
+            uint64_t now_ms = (uint64_t)pts.tv_sec * 1000ULL + (uint64_t)(pts.tv_nsec / 1000000LL);
+            if (now_ms < s_paradox_lockout_until_ms) return;
+            if (g_daemon.cm_cursor_on_phone && s_paradox_permanent_guard) return;
             double dx = 0.0, dy = 0.0;
             if (json_object_object_get_ex(msg, "dx", &v)) dx = json_object_get_double(v);
             if (json_object_object_get_ex(msg, "dy", &v)) dy = json_object_get_double(v);

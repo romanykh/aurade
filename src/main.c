@@ -4243,11 +4243,15 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
                 mission_control_switch_workspace(server->mission_control, server->current_workspace + 1);
                 return;
             }
-            if (sym >= XKB_KEY_1 && sym <= XKB_KEY_4) {
-                mission_control_switch_workspace(server->mission_control, sym - XKB_KEY_1);
+            if (sym >= XKB_KEY_1 && sym <= XKB_KEY_9) {
+                int idx = (int)(sym - XKB_KEY_1);
+                int max_ws = server->num_workspaces > 0 ? server->num_workspaces : DEFAULT_WORKSPACES;
+                if (idx < max_ws) {
+                    mission_control_switch_workspace(server->mission_control, idx);
+                }
                 return;
             }
-            if (sym == XKB_KEY_Escape) {
+            if (sym == XKB_KEY_Escape || sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
                 close_overlay(server);
                 return;
             }
@@ -5172,57 +5176,111 @@ static bool query_hardware_brightness(double *out_br) {
     return false;
 }
 
+// Asynchronous coalesced audio volume/mute worker so media keys NEVER block
+// the Wayland compositor main loop (eliminates video stutter on volume change).
+static pthread_mutex_t g_vol_mtx = PTHREAD_MUTEX_INITIALIZER;
+static bool g_vol_worker_running = false;
+static bool g_vol_pending = false;
+static double g_vol_target = 0.5;
+static bool g_vol_muted_target = false;
+static bool g_vol_set_level = false;
+
+static void *vol_apply_worker(void *arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&g_vol_mtx);
+        if (!g_vol_pending) {
+            g_vol_worker_running = false;
+            pthread_mutex_unlock(&g_vol_mtx);
+            return NULL;
+        }
+        double target = g_vol_target;
+        bool muted = g_vol_muted_target;
+        bool set_level = g_vol_set_level;
+        g_vol_pending = false;
+        g_vol_set_level = false;
+        pthread_mutex_unlock(&g_vol_mtx);
+
+        char cmd[256];
+        if (set_level) {
+            int pct = (int)round(target * 100.0);
+            if (pct < 0) pct = 0;
+            if (pct > 100) pct = 100;
+            snprintf(cmd, sizeof(cmd),
+                     "wpctl set-mute @DEFAULT_AUDIO_SINK@ %d 2>/dev/null || pactl set-sink-mute @DEFAULT_SINK@ %d 2>/dev/null; "
+                     "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ %.2f 2>/dev/null || pactl set-sink-volume @DEFAULT_SINK@ %d%% 2>/dev/null",
+                     muted ? 1 : 0, muted ? 1 : 0, target, pct);
+        } else {
+            snprintf(cmd, sizeof(cmd),
+                     "wpctl set-mute @DEFAULT_AUDIO_SINK@ %d 2>/dev/null || pactl set-sink-mute @DEFAULT_SINK@ %d 2>/dev/null",
+                     muted ? 1 : 0, muted ? 1 : 0);
+        }
+        int rc = system(cmd);
+        (void)rc;
+    }
+}
+
+static void vol_queue_async(double target_vol, bool muted, bool set_level) {
+    pthread_mutex_lock(&g_vol_mtx);
+    g_vol_target = target_vol;
+    g_vol_muted_target = muted;
+    if (set_level) g_vol_set_level = true;
+    g_vol_pending = true;
+    if (!g_vol_worker_running) {
+        g_vol_worker_running = true;
+        pthread_t tid;
+        if (pthread_create(&tid, NULL, vol_apply_worker, NULL) == 0) {
+            pthread_detach(tid);
+        } else {
+            g_vol_worker_running = false;
+        }
+    }
+    pthread_mutex_unlock(&g_vol_mtx);
+}
+
 void server_adjust_volume(aurade_server_t *server, double delta) {
     if (!server) return;
-    int step = (int)round(fabs(delta) * 100.0);
-    if (step < 1) step = 5;
+    double vol = session_state_get_sink_volume(&server->state, server->current_audio_sink, server->state.volume);
+    if (vol < 0.0) vol = 0.0;
+    if (vol > 1.0) vol = 1.0;
 
-    char cmd[256];
-    if (delta > 0) {
-        snprintf(cmd, sizeof(cmd),
-                 "wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 2>/dev/null || pactl set-sink-mute @DEFAULT_SINK@ 0 2>/dev/null; "
-                 "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ %d%%+ 2>/dev/null || pactl set-sink-volume @DEFAULT_SINK@ +%d%% 2>/dev/null",
-                 step, step);
-    } else {
-        snprintf(cmd, sizeof(cmd),
-                 "wpctl set-volume @DEFAULT_AUDIO_SINK@ %d%%- 2>/dev/null || pactl set-sink-volume @DEFAULT_SINK@ -%d%% 2>/dev/null",
-                 step, step);
-    }
-    int rc = system(cmd);
-    (void)rc;
+    vol += delta;
+    if (vol < 0.0) vol = 0.0;
+    if (vol > 1.0) vol = 1.0;
+    // Snap cleanly to integer percent
+    vol = round(vol * 100.0) / 100.0;
 
-    double vol = 0.0;
-    bool muted = false;
-    if (query_hardware_volume(&vol, &muted)) {
-        session_state_set_sink_volume(&server->state, server->current_audio_sink, vol, muted);
-        if (server->osd) {
-            osd_show_volume(server->osd, vol, muted);
-        }
-        if (server->control_center) {
-            control_center_sync_audio(server->control_center, vol, muted);
-        }
-        schedule_all_outputs(server);
+    bool muted = (delta > 0) ? false : server->state.volume_muted;
+
+    session_state_set_sink_volume(&server->state, server->current_audio_sink, vol, muted);
+    if (server->osd) {
+        osd_show_volume(server->osd, vol, muted);
     }
+    if (server->control_center) {
+        control_center_sync_audio(server->control_center, vol, muted);
+    }
+    schedule_all_outputs(server);
+
+    vol_queue_async(vol, muted, true);
 }
 
 void server_toggle_mute(aurade_server_t *server) {
     if (!server) return;
-    const char *cmd = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle 2>/dev/null || pactl set-sink-mute @DEFAULT_SINK@ toggle 2>/dev/null";
-    int rc = system(cmd);
-    (void)rc;
+    double vol = session_state_get_sink_volume(&server->state, server->current_audio_sink, server->state.volume);
+    if (vol < 0.0) vol = 0.0;
+    if (vol > 1.0) vol = 1.0;
+    bool muted = !server->state.volume_muted;
 
-    double vol = 0.0;
-    bool muted = false;
-    if (query_hardware_volume(&vol, &muted)) {
-        session_state_set_sink_volume(&server->state, server->current_audio_sink, vol, muted);
-        if (server->osd) {
-            osd_show_volume(server->osd, vol, muted);
-        }
-        if (server->control_center) {
-            control_center_sync_audio(server->control_center, vol, muted);
-        }
-        schedule_all_outputs(server);
+    session_state_set_sink_volume(&server->state, server->current_audio_sink, vol, muted);
+    if (server->osd) {
+        osd_show_volume(server->osd, vol, muted);
     }
+    if (server->control_center) {
+        control_center_sync_audio(server->control_center, vol, muted);
+    }
+    schedule_all_outputs(server);
+
+    vol_queue_async(vol, muted, false);
 }
 
 void server_adjust_brightness(aurade_server_t *server, double delta) {

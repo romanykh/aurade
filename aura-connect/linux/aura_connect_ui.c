@@ -232,7 +232,13 @@ static const char *connect_get_css(bool dark) {
             "}\n"
             "headerbar > windowhandle > box { padding: 0; margin: 0; }\n"
             "headerbar windowcontrols { padding: 0; margin: 0; border-spacing: 8px; }\n"
-            "headerbar windowcontrols button { padding: 0; margin: 0; }\n"
+            "headerbar windowcontrols button { padding: 0; margin: 13px 0; min-width: 14px; min-height: 14px; border-radius: 999px; border: none; box-shadow: none; background-image: none; color: transparent; }\n"
+            "headerbar windowcontrols button > image { opacity: 0; -gtk-icon-size: 8px; color: rgba(0, 0, 0, 0.65); }\n"
+            "headerbar windowcontrols:hover button > image { opacity: 1; }\n"
+            "headerbar windowcontrols button.close { background-color: #ff5f57; }\n"
+            "headerbar windowcontrols button.minimize { background-color: #febc2e; }\n"
+            "headerbar windowcontrols button.maximize { background-color: #28c840; }\n"
+            "headerbar windowcontrols button:hover { filter: brightness(1.12); }\n"
             "headerbar .header-title {\n"
             "    font-size: 14px;\n"
             "    font-weight: 700;\n"
@@ -425,7 +431,13 @@ static const char *connect_get_css(bool dark) {
             "}\n"
             "headerbar > windowhandle > box { padding: 0; margin: 0; }\n"
             "headerbar windowcontrols { padding: 0; margin: 0; border-spacing: 8px; }\n"
-            "headerbar windowcontrols button { padding: 0; margin: 0; }\n"
+            "headerbar windowcontrols button { padding: 0; margin: 13px 0; min-width: 14px; min-height: 14px; border-radius: 999px; border: none; box-shadow: none; background-image: none; color: transparent; }\n"
+            "headerbar windowcontrols button > image { opacity: 0; -gtk-icon-size: 8px; color: rgba(0, 0, 0, 0.65); }\n"
+            "headerbar windowcontrols:hover button > image { opacity: 1; }\n"
+            "headerbar windowcontrols button.close { background-color: #ff5f57; }\n"
+            "headerbar windowcontrols button.minimize { background-color: #febc2e; }\n"
+            "headerbar windowcontrols button.maximize { background-color: #28c840; }\n"
+            "headerbar windowcontrols button:hover { filter: brightness(1.12); }\n"
             "headerbar .header-title {\n"
             "    font-size: 14px;\n"
             "    font-weight: 700;\n"
@@ -590,6 +602,10 @@ static const char *connect_get_css(bool dark) {
 
 static void apply_theme(bool dark_mode, const char *accent) {
     if (!g_ui.css_provider) return;
+    GtkSettings *gs = gtk_settings_get_default();
+    if (gs) {
+        g_object_set(gs, "gtk-application-prefer-dark-theme", dark_mode ? TRUE : FALSE, NULL);
+    }
     const char *base_css = connect_get_css(dark_mode);
     const char *acc = (accent && accent[0] == '#') ? accent : "#007AFF";
     char accent_css[1024];
@@ -1475,6 +1491,7 @@ static void on_activate(GtkApplication *app, gpointer user_data) {
     /* Headerbar matching System Settings */
     GtkWidget *hdr = gtk_header_bar_new();
     gtk_header_bar_set_show_title_buttons(GTK_HEADER_BAR(hdr), TRUE);
+    gtk_header_bar_set_decoration_layout(GTK_HEADER_BAR(hdr), "close,minimize,maximize:");
 
     GtkWidget *htitle = gtk_label_new("Aura Connect");
     gtk_widget_add_css_class(htitle, "header-title");
@@ -1964,6 +1981,7 @@ static void on_mirror_activate(GtkApplication *app, gpointer user_data) {
     GtkWidget *hdr = gtk_header_bar_new();
     gtk_widget_add_css_class(hdr, "mirror-hdr");
     gtk_header_bar_set_show_title_buttons(GTK_HEADER_BAR(hdr), TRUE);
+    gtk_header_bar_set_decoration_layout(GTK_HEADER_BAR(hdr), "close,minimize,maximize:");
     g_mirror.lbl_meta = gtk_label_new("Phone Mirror");
     gtk_widget_add_css_class(g_mirror.lbl_meta, "mirror-meta");
     gtk_header_bar_set_title_widget(GTK_HEADER_BAR(hdr), g_mirror.lbl_meta);
